@@ -1,0 +1,145 @@
+import type { AssistantMessage, AssistantPart, RunEvent, ToolPart } from "./types";
+
+function appendText(
+  parts: AssistantPart[],
+  type: "text" | "reasoning",
+  delta: string,
+): AssistantPart[] {
+  const last = parts.at(-1);
+  if (last && last.type === type) {
+    return [...parts.slice(0, -1), { ...last, text: last.text + delta }];
+  }
+  return [...parts, { type, text: delta }];
+}
+
+function updateTool(
+  parts: AssistantPart[],
+  callId: string,
+  update: (part: ToolPart) => ToolPart,
+): AssistantPart[] {
+  return parts.map((part) =>
+    part.type === "tool" && part.callId === callId ? update(part) : part,
+  );
+}
+
+/**
+ * Apply one run event to the streaming assistant message. The main process and the
+ * renderer both use this, so the saved thread and the UI never disagree.
+ * `run_started` is handled by the caller (it creates the message).
+ */
+export function applyRunEvent(message: AssistantMessage, event: RunEvent): AssistantMessage {
+  switch (event.type) {
+    case "run_started":
+    case "queue_changed":
+      return message;
+    case "text_delta":
+      return { ...message, parts: appendText(message.parts, "text", event.delta) };
+    case "reasoning_delta":
+      return { ...message, parts: appendText(message.parts, "reasoning", event.delta) };
+    case "tool_started": {
+      const exists = message.parts.some(
+        (part) => part.type === "tool" && part.callId === event.callId,
+      );
+      if (exists) {
+        return message;
+      }
+      return {
+        ...message,
+        parts: [
+          ...message.parts,
+          {
+            type: "tool",
+            callId: event.callId,
+            name: event.name,
+            title: event.title,
+            status: "running",
+          },
+        ],
+      };
+    }
+    case "tool_output":
+      return {
+        ...message,
+        parts: updateTool(message.parts, event.callId, (part) => ({
+          ...part,
+          output: event.output,
+        })),
+      };
+    case "approval_requested":
+      return {
+        ...message,
+        parts: updateTool(message.parts, event.callId, (part) => ({
+          ...part,
+          status: "pending_approval",
+          note: event.note,
+          approvalId: event.approvalId,
+        })),
+      };
+    case "approval_resolved":
+      return {
+        ...message,
+        parts: updateTool(message.parts, event.callId, (part) =>
+          part.status === "pending_approval"
+            ? { ...part, status: event.approved ? "running" : "denied", approvalId: undefined }
+            : part,
+        ),
+      };
+    case "tool_finished":
+      return {
+        ...message,
+        parts: updateTool(message.parts, event.callId, (part) => ({
+          ...part,
+          status: event.status,
+          output: event.output,
+          note: event.note ?? part.note,
+        })),
+      };
+    case "checkpoint":
+      return {
+        ...message,
+        checkpoint: {
+          before: event.before ?? message.checkpoint?.before,
+          after: event.after ?? message.checkpoint?.after,
+          stateMark: event.stateMark ?? message.checkpoint?.stateMark,
+        },
+      };
+    case "usage":
+      return {
+        ...message,
+        usage: {
+          inputTokens: event.inputTokens ?? message.usage?.inputTokens,
+          outputTokens: event.outputTokens ?? message.usage?.outputTokens,
+          costUsd: event.costUsd ?? message.usage?.costUsd,
+        },
+      };
+    case "run_finished":
+      return {
+        ...message,
+        status: event.status,
+        error: event.error,
+        // A run that stops while a tool waits or runs leaves that tool unfinished.
+        parts: message.parts.map((part) =>
+          part.type === "tool" && (part.status === "running" || part.status === "pending_approval")
+            ? {
+                ...part,
+                status: event.status === "completed" ? "done" : "failed",
+                approvalId: undefined,
+              }
+            : part,
+        ),
+      };
+  }
+}
+
+/** First non-empty line of the first prompt, shortened, as a thread title. */
+export function deriveThreadTitle(prompt: string): string {
+  const line =
+    prompt
+      .split(/\r?\n/)
+      .map((value) => value.trim())
+      .find(Boolean) ?? "";
+  if (!line) {
+    return "New thread";
+  }
+  return line.length > 60 ? `${line.slice(0, 57)}…` : line;
+}

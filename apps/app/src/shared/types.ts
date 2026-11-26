@@ -1,0 +1,385 @@
+/** Providers built into the app. ACP agents the user adds get `acp:<id>`. */
+export type BuiltinProviderId =
+  | "flixa"
+  | "codex"
+  | "claude-code"
+  | "anthropic"
+  | "openai"
+  | "google"
+  | "openrouter"
+  | "openai-compatible";
+
+export type AcpProviderId = `acp:${string}`;
+
+export type ProviderId = BuiltinProviderId | AcpProviderId;
+
+/** Providers that call a model API with the user's key and run Flixa's own tools. */
+export type ApiProviderId = Extract<
+  BuiltinProviderId,
+  "anthropic" | "openai" | "google" | "openrouter" | "openai-compatible"
+>;
+
+export const API_PROVIDER_IDS: readonly ApiProviderId[] = [
+  "anthropic",
+  "openai",
+  "google",
+  "openrouter",
+  "openai-compatible",
+];
+
+export const BUILTIN_PROVIDER_IDS: readonly BuiltinProviderId[] = [
+  "flixa",
+  "codex",
+  "claude-code",
+  ...API_PROVIDER_IDS,
+];
+
+export const BUILTIN_PROVIDER_LABELS: Readonly<Record<BuiltinProviderId, string>> = {
+  flixa: "Deni AI Flixa",
+  codex: "Codex",
+  "claude-code": "Claude Code",
+  anthropic: "Anthropic API",
+  openai: "OpenAI API",
+  google: "Google Gemini API",
+  openrouter: "OpenRouter",
+  "openai-compatible": "OpenAI-compatible",
+};
+
+export function isBuiltinProviderId(value: unknown): value is BuiltinProviderId {
+  return BUILTIN_PROVIDER_IDS.includes(value as BuiltinProviderId);
+}
+
+export function isApiProviderId(value: unknown): value is ApiProviderId {
+  return API_PROVIDER_IDS.includes(value as ApiProviderId);
+}
+
+export function isAcpProviderId(value: unknown): value is AcpProviderId {
+  return typeof value === "string" && /^acp:[A-Za-z0-9-]{1,64}$/.test(value);
+}
+
+/**
+ * - `flixa`: the Deni AI Flixa API.
+ * - `agent`: an agent program on this computer that runs its own tools (Codex, Claude
+ *   Code, ACP agents), signed in on its own.
+ * - `api`: a model API with the user's key, running Flixa's tools.
+ */
+export type ProviderKind = "flixa" | "agent" | "api";
+
+export interface ProviderInfo {
+  id: ProviderId;
+  label: string;
+  kind: ProviderKind;
+}
+
+/** An Agent Client Protocol agent the user added (for example Gemini CLI). */
+export interface AcpAgentConfig {
+  /** Letters, digits, and dashes. The provider id is `acp:<id>`. */
+  id: string;
+  name: string;
+  /** Executable to start, for example `gemini` or `npx`. */
+  command: string;
+  args: string[];
+}
+
+/**
+ * How much the agent may do without asking. Mirrors the Flixa clients' modes:
+ * - `manual`: every tool call asks.
+ * - `safe`: reads and edits run; shell commands and network calls ask.
+ * - `auto`: everything runs; shell commands get an AI safety review first (Flixa) or
+ *   Claude Code's auto mode classifier. Providers without a reviewer ask instead.
+ * - `full`: everything runs without asking (blocked commands still never run).
+ */
+export type ApprovalLevel = "manual" | "safe" | "auto" | "full";
+
+export const APPROVAL_LEVELS: readonly ApprovalLevel[] = ["manual", "safe", "auto", "full"];
+
+export interface ModelOption {
+  id: string;
+  label: string;
+  /** Reasoning efforts the model accepts, in the provider's order. */
+  efforts?: string[];
+  /** The effort the model uses when the thread sets none, when the provider reports it. */
+  defaultEffort?: string;
+  /** One-line description from the provider. */
+  description?: string;
+  /** Flixa usage tier (1-5) and how many times each token counts toward the usage pool. */
+  usageTier?: number;
+  usageMultiplier?: number;
+  /** Maximum tokens in one request, and in one reply. */
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  /** Lowest Deni AI plan that can use the model (Go unlocks the `free` models). */
+  plan?: ModelPlan;
+}
+
+export type ModelPlan = "free" | "plus" | "pro";
+
+export type AccountPlan = "free" | "go" | "plus" | "pro";
+
+/** The signed-in Deni AI account's plan and monthly usage pool (shared with chat and Run). */
+export interface FlixaUsage {
+  plan: AccountPlan;
+  isTeam: boolean;
+  /** Pool size and spend in US dollars; `limitUsd` is null when the pool is unlimited. */
+  limitUsd: number | null;
+  usedUsd: number;
+  /** 0-100, or null when unlimited or unknown. */
+  usedPercent: number | null;
+  /** ISO time the pool resets, when known. */
+  periodEnd: string | null;
+  maxModeEnabled: boolean;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  /** Absolute workspace folder. */
+  path: string;
+  createdAt: number;
+}
+
+export type ToolStatus = "pending_approval" | "running" | "done" | "failed" | "denied";
+
+export interface ToolPart {
+  type: "tool";
+  callId: string;
+  name: string;
+  /** Short title such as `Edit src/a.ts`. */
+  title: string;
+  status: ToolStatus;
+  /** Tool output (or streamed shell output while running). */
+  output?: string;
+  /** Why the call needs approval, or why it was denied. */
+  note?: string;
+  /** Set while the call waits for the user. */
+  approvalId?: string;
+}
+
+export type AssistantPart =
+  | { type: "text"; text: string }
+  | { type: "reasoning"; text: string }
+  | ToolPart;
+
+export type RunStatus = "running" | "completed" | "cancelled" | "failed";
+
+/** An image attached to a message. The file lives in the app data folder. */
+export interface ImageAttachment {
+  id: string;
+  name: string;
+  mediaType: string;
+  /** Bytes. */
+  size: number;
+}
+
+/** An image the renderer sends along with a new message. */
+export interface NewImage {
+  name: string;
+  mediaType: string;
+  dataBase64: string;
+}
+
+export interface UserMessage {
+  id: string;
+  role: "user";
+  text: string;
+  createdAt: number;
+  images?: ImageAttachment[];
+}
+
+export interface MessageUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  costUsd?: number;
+}
+
+export interface AssistantMessage {
+  id: string;
+  role: "assistant";
+  provider: ProviderId;
+  providerLabel: string;
+  model: string;
+  parts: AssistantPart[];
+  status: RunStatus;
+  error?: string;
+  createdAt: number;
+  usage?: MessageUsage;
+  /** Snapshots of the project folder around the turn, when the project is a git repository. */
+  checkpoint?: TurnCheckpoint;
+}
+
+/** Git tree ids of the project folder before and after a turn (see `snapshotTree`). */
+export interface TurnCheckpoint {
+  before?: string;
+  after?: string;
+  /**
+   * How many items the provider's saved conversation (Flixa items, API messages) held when
+   * the turn began; a rewind cuts the list back to here.
+   */
+  stateMark?: number;
+}
+
+export interface GitFileChange {
+  /** Path from the repository root, with forward slashes. */
+  path: string;
+  status: "modified" | "added" | "deleted" | "renamed" | "untracked" | "conflicted";
+}
+
+export interface GitStatus {
+  /** False when the project is not a git repository, or git is not installed. */
+  isRepo: boolean;
+  /** Current branch; null on a detached HEAD. */
+  branch: string | null;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  files: GitFileChange[];
+}
+
+/** Which changes the diff panel shows. */
+export type DiffSource =
+  | { kind: "uncommitted" }
+  | { kind: "turn"; threadId: string; messageId: string };
+
+export interface DiffResult {
+  /** Unified diff text (`git diff`). */
+  diff: string;
+  /** The diff was too long and its end was cut. */
+  truncated: boolean;
+}
+
+export type ChatMessage = UserMessage | AssistantMessage;
+
+/** Conversation state each provider needs to continue a thread. Kept on disk only. */
+export interface ProviderState {
+  /** Flixa Responses API items. */
+  flixaItems?: unknown[];
+  /** AI SDK model messages for the API-key providers. */
+  apiMessages?: unknown[];
+  /** Claude Code session to resume. */
+  claudeSessionId?: string;
+  /** Codex thread to resume. */
+  codexThreadId?: string;
+  /** ACP session to load after a restart, when the agent supports it. */
+  acpSessionId?: string;
+  /**
+   * The conversation so far as text, for an agent whose session was dropped by a rewind.
+   * Sent ahead of the next message, then cleared.
+   */
+  carryOver?: string;
+}
+
+export interface ThreadSummary {
+  id: string;
+  projectId: string;
+  title: string;
+  provider: ProviderId;
+  providerLabel: string;
+  model: string;
+  createdAt: number;
+  updatedAt: number;
+  running: boolean;
+  /** Kept at the top of its project. */
+  pinned: boolean;
+  /** Hidden from the project's list; shown under "Archived". */
+  archived: boolean;
+}
+
+/** A follow-up typed while the thread was running; sent when the run completes. */
+export interface QueuedMessage {
+  id: string;
+  text: string;
+  createdAt: number;
+  images?: ImageAttachment[];
+}
+
+export interface Thread {
+  id: string;
+  projectId: string;
+  title: string;
+  provider: ProviderId;
+  providerLabel: string;
+  model: string;
+  approval: ApprovalLevel;
+  effort?: string;
+  createdAt: number;
+  updatedAt: number;
+  pinned?: boolean;
+  archived?: boolean;
+  messages: ChatMessage[];
+  /** Follow-ups waiting for the run to finish. Lives in memory only; never saved. */
+  queued?: QueuedMessage[];
+}
+
+/** Events the main process sends while a run streams. */
+export type RunEvent =
+  | { type: "run_started"; userMessage: UserMessage; message: AssistantMessage }
+  | { type: "text_delta"; delta: string }
+  | { type: "reasoning_delta"; delta: string }
+  | { type: "tool_started"; callId: string; name: string; title: string }
+  | { type: "tool_output"; callId: string; output: string }
+  | { type: "approval_requested"; approvalId: string; callId: string; note: string }
+  | { type: "approval_resolved"; approvalId: string; callId: string; approved: boolean }
+  | {
+      type: "tool_finished";
+      callId: string;
+      status: "done" | "failed" | "denied";
+      output: string;
+      note?: string;
+    }
+  | ({ type: "usage" } & MessageUsage)
+  | { type: "queue_changed"; queued: QueuedMessage[] }
+  | ({ type: "checkpoint" } & TurnCheckpoint)
+  | { type: "run_finished"; status: Exclude<RunStatus, "running">; error?: string };
+
+export interface ThreadEvent {
+  threadId: string;
+  event: RunEvent;
+}
+
+export interface Settings {
+  defaultProvider: ProviderId;
+  /** Last model used per provider. */
+  defaultModels: Partial<Record<ProviderId, string>>;
+  defaultApproval: ApprovalLevel;
+  /** Path to the `claude` executable. Empty means auto-detect (PATH, then the SDK's own). */
+  claudeCodePath: string;
+  /** Path to the `codex` executable. Empty means auto-detect on PATH. */
+  codexPath: string;
+  /** Base URL for the OpenAI-compatible provider (Ollama, LM Studio, vLLM, …). */
+  openaiCompatibleBaseUrl: string;
+  acpAgents: AcpAgentConfig[];
+  theme: "system" | "light" | "dark";
+  /** Show a system notification when a run ends or asks while the window is in the background. */
+  notifications: boolean;
+  /** Editor id used by "Open in editor" (see `EditorInfo`). Empty means the file manager. */
+  preferredEditor: string;
+}
+
+/** A place a project folder can be opened in: the file manager or an editor found on PATH. */
+export interface EditorInfo {
+  id: string;
+  label: string;
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  defaultProvider: "flixa",
+  defaultModels: {},
+  defaultApproval: "safe",
+  claudeCodePath: "",
+  codexPath: "",
+  openaiCompatibleBaseUrl: "http://localhost:11434/v1",
+  acpAgents: [],
+  theme: "system",
+  notifications: true,
+  preferredEditor: "",
+};
+
+export type ProviderStatus =
+  | { state: "ready"; detail?: string }
+  | { state: "signed_out"; detail?: string }
+  | { state: "unavailable"; detail: string };
+
+export type FlixaLoginEvent =
+  | { type: "code"; userCode: string; verificationUrl: string }
+  | { type: "done"; ok: true }
+  | { type: "done"; ok: false; message: string };

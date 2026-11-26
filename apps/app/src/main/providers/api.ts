@@ -1,0 +1,448 @@
+import { createAnthropic } from "@ai-sdk/anthropic";
+import { createGoogleGenerativeAI } from "@ai-sdk/google";
+import { createOpenAI } from "@ai-sdk/openai";
+import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import {
+  CORE_TOOLS,
+  DEFAULT_MAX_AGENT_STEPS,
+  createDeniedToolResult,
+  getCoreTool,
+  needsApproval,
+  runTool,
+  summarizeToolCall,
+  type ApprovalMode,
+  type ToolHost,
+  type ToolResult,
+} from "@deniai/flixa-core";
+import { createNodeToolHost } from "@deniai/flixa-core/node";
+import { jsonSchema, streamText, tool, type LanguageModel, type ModelMessage } from "ai";
+import {
+  BUILTIN_PROVIDER_LABELS,
+  type ApiProviderId,
+  type ModelOption,
+  type ProviderStatus,
+} from "../../shared/types";
+import { buildAgentInstructions } from "../prompts";
+import type { Secrets } from "../secrets";
+import { FLIXA_APPROVAL_MODES } from "./approval";
+import { errorMessage, type Provider, type RunContext, type RunOutcome } from "./types";
+
+const MAX_OUTPUT_TOKENS = 32_000;
+const MODELS_TIMEOUT_MS = 15_000;
+
+interface ApiProviderSpec {
+  /** Environment variables read when no key is saved. */
+  envKeys: readonly string[];
+  /** The key may be empty (local servers). */
+  keyOptional?: boolean;
+  /** Shown while not configured. */
+  setupHint: string;
+  createModel(options: { apiKey: string; baseUrl: string; model: string }): LanguageModel;
+  /** Returns null when the list cannot be loaded. */
+  fetchModels(options: { apiKey: string; baseUrl: string }): Promise<ModelOption[] | null>;
+  fallbackModels: readonly ModelOption[];
+  /**
+   * Reasoning efforts offered for every model of the provider. Model lists do not say
+   * which models reason, so the effort is sent only once the user picks one; a model
+   * that has no reasoning control may ignore or reject it.
+   */
+  efforts: readonly ReasoningEffort[];
+}
+
+type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
+function isReasoningEffort(value: string | undefined): value is ReasoningEffort {
+  return (
+    value !== undefined &&
+    ["none", "minimal", "low", "medium", "high", "xhigh", "max"].includes(value)
+  );
+}
+
+async function getJson(url: string, headers: Record<string, string>): Promise<unknown> {
+  const response = await fetch(url, { headers, signal: AbortSignal.timeout(MODELS_TIMEOUT_MS) });
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}`);
+  }
+  return response.json();
+}
+
+/** `{ data: [{ id, name? | display_name? }] }`, the shape OpenAI-style APIs return. */
+function parseModelList(payload: unknown, labelKeys: readonly string[] = []): ModelOption[] {
+  const data = isRecord(payload) && Array.isArray(payload["data"]) ? payload["data"] : [];
+  return data.flatMap((entry) => {
+    if (!isRecord(entry) || typeof entry["id"] !== "string") {
+      return [];
+    }
+    const label = labelKeys
+      .map((key) => entry[key])
+      .find((value): value is string => typeof value === "string" && value.length > 0);
+    return [{ id: entry["id"], label: label ?? entry["id"] }];
+  });
+}
+
+const SPECS: Readonly<Record<ApiProviderId, ApiProviderSpec>> = {
+  anthropic: {
+    envKeys: ["ANTHROPIC_API_KEY"],
+    setupHint: "Add an Anthropic API key in Settings.",
+    createModel: ({ apiKey, model }) => createAnthropic({ apiKey })(model),
+    fetchModels: async ({ apiKey }) =>
+      parseModelList(
+        await getJson("https://api.anthropic.com/v1/models?limit=100", {
+          "x-api-key": apiKey,
+          "anthropic-version": "2023-06-01",
+        }),
+        ["display_name"],
+      ),
+    fallbackModels: [
+      { id: "claude-opus-5-5", label: "Claude Opus 5.5" },
+      { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
+      { id: "claude-haiku-5-5", label: "Claude Haiku 5.5" },
+    ],
+    efforts: ["low", "medium", "high", "xhigh", "max"],
+  },
+  openai: {
+    envKeys: ["OPENAI_API_KEY"],
+    setupHint: "Add an OpenAI API key in Settings.",
+    createModel: ({ apiKey, model }) => createOpenAI({ apiKey }).responses(model),
+    fetchModels: async ({ apiKey }) =>
+      parseModelList(
+        await getJson("https://api.openai.com/v1/models", { authorization: `Bearer ${apiKey}` }),
+      )
+        // The list also holds embedding, audio, and image models.
+        .filter(
+          (model) =>
+            /^(gpt-|o\d|codex)/.test(model.id) &&
+            !/(audio|realtime|image|tts|transcribe|search)/.test(model.id),
+        )
+        .toSorted((a, b) => b.id.localeCompare(a.id)),
+    fallbackModels: [{ id: "gpt-5", label: "gpt-5" }],
+    efforts: ["minimal", "low", "medium", "high", "xhigh"],
+  },
+  google: {
+    envKeys: ["GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY", "GOOGLE_API_KEY"],
+    setupHint: "Add a Google Gemini API key in Settings.",
+    createModel: ({ apiKey, model }) => createGoogleGenerativeAI({ apiKey })(model),
+    fetchModels: async ({ apiKey }) => {
+      const payload = await getJson(
+        "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200",
+        { "x-goog-api-key": apiKey },
+      );
+      const models = isRecord(payload) && Array.isArray(payload["models"]) ? payload["models"] : [];
+      return models.flatMap((entry) => {
+        if (
+          !isRecord(entry) ||
+          typeof entry["name"] !== "string" ||
+          !Array.isArray(entry["supportedGenerationMethods"]) ||
+          !entry["supportedGenerationMethods"].includes("generateContent") ||
+          !entry["name"].startsWith("models/gemini")
+        ) {
+          return [];
+        }
+        const id = entry["name"].slice("models/".length);
+        const label = typeof entry["displayName"] === "string" ? entry["displayName"] : id;
+        return [{ id, label }];
+      });
+    },
+    fallbackModels: [{ id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" }],
+    efforts: ["minimal", "low", "medium", "high"],
+  },
+  openrouter: {
+    envKeys: ["OPENROUTER_API_KEY"],
+    setupHint: "Add an OpenRouter API key in Settings.",
+    createModel: ({ apiKey, model }) =>
+      createOpenAICompatible({
+        name: "openrouter",
+        baseURL: "https://openrouter.ai/api/v1",
+        apiKey,
+      })(model),
+    fetchModels: async () =>
+      parseModelList(await getJson("https://openrouter.ai/api/v1/models", {}), ["name"]),
+    fallbackModels: [{ id: "openrouter/auto", label: "Auto" }],
+    efforts: ["low", "medium", "high"],
+  },
+  "openai-compatible": {
+    envKeys: [],
+    keyOptional: true,
+    setupHint: "Set the server URL in Settings.",
+    createModel: ({ apiKey, baseUrl, model }) =>
+      createOpenAICompatible({
+        name: "openai-compatible",
+        baseURL: baseUrl,
+        ...(apiKey ? { apiKey } : {}),
+      })(model),
+    fetchModels: async ({ apiKey, baseUrl }) =>
+      parseModelList(
+        await getJson(
+          `${baseUrl.replace(/\/+$/, "")}/models`,
+          apiKey ? { authorization: `Bearer ${apiKey}` } : {},
+        ),
+      ),
+    fallbackModels: [],
+    efforts: ["low", "medium", "high"],
+  },
+};
+
+const AI_TOOLS = Object.fromEntries(
+  CORE_TOOLS.map((coreTool) => [
+    coreTool.name,
+    tool({
+      description: coreTool.description,
+      inputSchema: jsonSchema(coreTool.parameters as never),
+    }),
+  ]),
+);
+
+/**
+ * A model API used with the user's own key (or a local OpenAI-compatible server). Runs the
+ * same tools and approval policy as the Flixa provider; the model is called directly
+ * through the AI SDK, so the only traffic is to that provider's API.
+ */
+export class ApiProvider implements Provider {
+  readonly kind = "api" as const;
+  readonly label: string;
+  private readonly spec: ApiProviderSpec;
+
+  constructor(
+    readonly id: ApiProviderId,
+    private readonly secrets: Secrets,
+    private readonly baseUrl: () => Promise<string>,
+  ) {
+    this.label = BUILTIN_PROVIDER_LABELS[id];
+    this.spec = SPECS[id];
+  }
+
+  private async apiKey(): Promise<string> {
+    const saved = await this.secrets.get(`apiKey:${this.id}`);
+    if (saved) {
+      return saved;
+    }
+    for (const name of this.spec.envKeys) {
+      const value = process.env[name]?.trim();
+      if (value) {
+        return value;
+      }
+    }
+    return "";
+  }
+
+  async status(): Promise<ProviderStatus> {
+    if (this.id === "openai-compatible") {
+      const baseUrl = (await this.baseUrl()).trim();
+      return baseUrl
+        ? { state: "ready", detail: `Server: ${baseUrl}` }
+        : { state: "signed_out", detail: this.spec.setupHint };
+    }
+    return (await this.apiKey())
+      ? { state: "ready" }
+      : { state: "signed_out", detail: this.spec.setupHint };
+  }
+
+  async listModels(): Promise<ModelOption[]> {
+    const efforts = [...this.spec.efforts];
+    return (await this.loadModels()).map((model) => ({ ...model, efforts }));
+  }
+
+  private async loadModels(): Promise<ModelOption[]> {
+    const apiKey = await this.apiKey();
+    if (!apiKey && !this.spec.keyOptional && this.id !== "openrouter") {
+      return [...this.spec.fallbackModels];
+    }
+    try {
+      const models = await this.spec.fetchModels({ apiKey, baseUrl: await this.baseUrl() });
+      return models && models.length > 0 ? models : [...this.spec.fallbackModels];
+    } catch {
+      return [...this.spec.fallbackModels];
+    }
+  }
+
+  async run(context: RunContext): Promise<RunOutcome> {
+    const apiKey = await this.apiKey();
+    if (!apiKey && !this.spec.keyOptional) {
+      throw new Error(this.spec.setupHint);
+    }
+    const { thread, project, signal } = context;
+    const model = this.spec.createModel({
+      apiKey,
+      baseUrl: await this.baseUrl(),
+      model: thread.model,
+    });
+    const host = createNodeToolHost({ workspaceRoot: project.path });
+    const system = await buildAgentInstructions(project.path);
+    const mode = FLIXA_APPROVAL_MODES[thread.approval];
+
+    // Saved messages hold references to attached images; the API gets them inline.
+    const history = await context.imageRefs.hydrate(
+      (context.state.apiMessages ?? []) as ModelMessage[],
+      "base64",
+    );
+    let messages: ModelMessage[] = [
+      ...history,
+      {
+        role: "user",
+        content:
+          context.images.length === 0
+            ? context.prompt
+            : [
+                ...(context.prompt ? [{ type: "text" as const, text: context.prompt }] : []),
+                ...context.images.map((image) => ({
+                  type: "image" as const,
+                  image: image.base64,
+                  mediaType: image.mediaType,
+                })),
+              ],
+      },
+    ];
+    const outcome = (status: RunOutcome["status"]): RunOutcome => ({
+      state: { ...context.state, apiMessages: context.imageRefs.dehydrate(messages) },
+      status,
+    });
+
+    for (let step = 0; step < DEFAULT_MAX_AGENT_STEPS; step += 1) {
+      if (signal.aborted) {
+        return outcome("cancelled");
+      }
+
+      const calls: Array<{ toolCallId: string; toolName: string; input: unknown }> = [];
+      try {
+        const result = streamText({
+          model,
+          system,
+          messages,
+          tools: AI_TOOLS,
+          toolChoice: "auto",
+          maxOutputTokens: MAX_OUTPUT_TOKENS,
+          // Unset leaves the provider's own default.
+          ...(isReasoningEffort(thread.effort) ? { reasoning: thread.effort } : {}),
+          abortSignal: signal,
+          maxRetries: 2,
+        });
+        for await (const part of result.fullStream) {
+          switch (part.type) {
+            case "text-delta":
+              context.emit({ type: "text_delta", delta: part.text });
+              break;
+            case "reasoning-delta":
+              context.emit({ type: "reasoning_delta", delta: part.text });
+              break;
+            case "tool-call":
+              calls.push({
+                toolCallId: part.toolCallId,
+                toolName: part.toolName,
+                input: part.input,
+              });
+              break;
+            case "finish-step":
+              context.emit({
+                type: "usage",
+                inputTokens: part.usage.inputTokens,
+                outputTokens: part.usage.outputTokens,
+              });
+              break;
+            case "error":
+              throw part.error;
+            default:
+              break;
+          }
+        }
+        const response = await result.response;
+        messages = [...messages, ...(response.messages as ModelMessage[])];
+      } catch (error) {
+        if (signal.aborted) {
+          return outcome("cancelled");
+        }
+        throw new Error(errorMessage(error), { cause: error });
+      }
+
+      if (calls.length === 0) {
+        return outcome("completed");
+      }
+
+      for (const call of calls) {
+        const input = isRecord(call.input) ? call.input : {};
+        const result = signal.aborted
+          ? createDeniedToolResult(call.toolName, "", "The run was stopped.")
+          : await executeTool(call.toolCallId, call.toolName, input, mode, context, host);
+        messages = [
+          ...messages,
+          {
+            role: "tool",
+            content: [
+              {
+                type: "tool-result",
+                toolCallId: call.toolCallId,
+                toolName: call.toolName,
+                output: { type: "text", value: result.output },
+              },
+            ],
+          },
+        ];
+      }
+    }
+    return outcome("completed");
+  }
+}
+
+async function executeTool(
+  callId: string,
+  name: string,
+  input: Record<string, unknown>,
+  mode: ApprovalMode,
+  context: RunContext,
+  host: ToolHost,
+): Promise<ToolResult> {
+  const coreTool = getCoreTool(name);
+  const summary = summarizeToolCall(name, JSON.stringify(input));
+  const title = coreTool?.title?.(input) ?? summary;
+  context.emit({ type: "tool_started", callId, name, title });
+
+  const finish = (result: ToolResult, denied: boolean, note?: string): ToolResult => {
+    context.emit({
+      type: "tool_finished",
+      callId,
+      status: denied ? "denied" : result.ok ? "done" : "failed",
+      output: result.displayOutput ?? result.output,
+      note,
+    });
+    return result;
+  };
+
+  if (!coreTool) {
+    const reason = `Unknown tool ${name}.`;
+    return finish(createDeniedToolResult(name, summary, reason), true, reason);
+  }
+
+  const decision = needsApproval(coreTool, input, mode);
+  if (decision.action === "deny") {
+    return finish(createDeniedToolResult(name, summary, decision.reason), true, decision.reason);
+  }
+  // No AI reviewer here: a "review" decision asks the user instead.
+  if (decision.action === "ask" || decision.action === "review") {
+    const modelReason = typeof input["reason"] === "string" ? input["reason"] : undefined;
+    const approved = await context.requestApproval(callId, modelReason ?? decision.reason);
+    if (!approved) {
+      const reason = "The user denied this tool call.";
+      return finish(createDeniedToolResult(name, summary, reason), true, reason);
+    }
+  }
+
+  try {
+    const result = await runTool(
+      coreTool,
+      input,
+      {
+        host,
+        signal: context.signal,
+        onOutput: (output) => context.emit({ type: "tool_output", callId, output }),
+      },
+      summary,
+    );
+    return finish(result, false);
+  } catch (error) {
+    const reason = context.signal.aborted ? "The run was stopped." : errorMessage(error);
+    return finish(createDeniedToolResult(name, summary, reason), true, reason);
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

@@ -1,0 +1,149 @@
+# Deni AI Flixa App
+
+Flixa App is an open-source desktop app for coding agents. Open a project folder, start
+threads, and let an agent read, edit, and run commands in it, with every risky step shown
+for approval.
+
+Each thread uses one provider:
+
+| Kind                   | Provider                                     | Sign-in                                     | Who runs the tools                     |
+| ---------------------- | -------------------------------------------- | ------------------------------------------- | -------------------------------------- |
+| Deni AI                | **Deni AI Flixa**                            | Deni AI account (device login)              | Flixa (`@deniai/flixa-core`)           |
+| Agents on the computer | **Codex** (`codex app-server`)               | Codex's own: ChatGPT plan or OpenAI API key | Codex, in its sandbox                  |
+|                        | **Claude Code** (Claude Agent SDK)           | Claude Code's own (`claude /login`)         | Claude Code                            |
+|                        | **ACP agents** you add (e.g. Gemini CLI)     | The agent's own                             | The agent                              |
+| API keys               | Anthropic, OpenAI, Google Gemini, OpenRouter | Your API key                                | Flixa's tools, model called via AI SDK |
+|                        | OpenAI-compatible (Ollama, LM Studio, …)     | Server URL, optional key                    | Flixa's tools                          |
+
+MIT licensed. No telemetry.
+
+## Privacy: no telemetry
+
+The app collects nothing. There is no analytics, usage tracking, crash reporting, error
+reporting, or auto-update ping, and `pnpm test` fails if such a package or call is added
+(`scripts/check-no-telemetry.mjs`).
+
+Network traffic is limited to what you ask for:
+
+| When                               | Goes to                                                                                                                          |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| Flixa sign-in, models, usage, runs | `deniai.app` (device login), `flixa-api.deniai.app`                                                                              |
+| API-key threads and models         | That provider only (`api.anthropic.com`, `api.openai.com`, `generativelanguage.googleapis.com`, `openrouter.ai`, or your server) |
+| Codex, Claude Code, ACP            | Whatever that agent itself calls                                                                                                 |
+| You click a link                   | Your default browser                                                                                                             |
+
+Details:
+
+- Codex is started with `-c analytics.enabled=false -c feedback.enabled=false`.
+- Claude Code sessions get `DISABLE_TELEMETRY=1`, `DISABLE_ERROR_REPORTING=1`,
+  `DISABLE_BUG_COMMAND=1`, and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
+- ACP agents are separate programs; check their own telemetry settings.
+- Chromium spellcheck is off, because it downloads dictionaries from Google.
+- The renderer is sandboxed (context isolation, no Node.js), gets no browser permissions,
+  and cannot navigate away from the app.
+- Threads, projects, and settings are JSON files in the app data folder. API keys are
+  encrypted with the OS keychain through Electron `safeStorage` (a user-only file where no
+  keychain exists).
+- Flixa requests identify the client as `flixa-app/<version> (<platform>)`, the same kind
+  of client headers the other Flixa clients send.
+
+## Working with threads
+
+- **Search and commands**: `Ctrl/Cmd+K` opens a palette over threads (archived ones too)
+  and actions. `Ctrl/Cmd+Shift+[` and `]` move to the previous and next thread,
+  `Ctrl/Cmd+N` (or `Ctrl/Cmd+Shift+O`) starts a thread, `Ctrl/Cmd+B` toggles the sidebar.
+- **Rename, pin, archive**: double-click a thread's title to rename it; hover a thread in
+  the sidebar to pin it to the top of its project or move it to **Archived**.
+- **Follow-ups while a run is in progress** are queued and sent when the run completes.
+  After a stopped or failed run they wait until you send or remove them. The queue is kept
+  in memory only.
+- **Drafts and history**: unsent text is kept per thread and per project. In an empty box,
+  Up and Down step through the thread's earlier prompts.
+- **Files**: type `@` in the message box to search the project's files (git's list when the
+  project is a repository, so ignored files stay out) and insert a path such as
+  `@src/main/index.ts`. Up, Down, Enter, or Tab pick a file; Escape closes the list.
+- **Images**: attach PNG, JPEG, GIF, or WebP images with the paperclip, by pasting, or by
+  dropping them on the box (up to 8 per message, 10 MB each). They are saved in the app
+  data folder (`attachments/`), sent only to the thread's provider, and deleted with the
+  thread. ACP agents get them only if they report image support.
+- **Copy**: replies, your own messages, and code blocks have a copy button.
+- **Open in editor**: the top-bar button opens the project folder in the file manager or
+  an editor found on `PATH` (VS Code, Cursor, Windsurf, Zed, VSCodium); `Ctrl/Cmd+O` opens
+  the one used last.
+- **Notifications**: a system notification when a run finishes, fails, or asks for approval
+  while the window is in the background (Settings → Notifications). It is shown locally;
+  nothing is sent anywhere.
+
+## Git and changes
+
+When the project folder is a git repository, the top bar shows its branch and a changes
+button (`Ctrl/Cmd+D`) that opens a side panel:
+
+- **Uncommitted changes**: everything that differs from the last commit, untracked files
+  included, as a diff per file.
+- **Per-turn changes**: the app snapshots the folder before and after each turn, so
+  **Changes** under a reply (or the panel's menu) shows what that turn changed.
+- **Commit all** stages every change and commits it with your message. The `+` button
+  creates a branch from the current commit; the branch menu in the top bar switches
+  branches (not while a run is in progress in that project).
+
+### Rewinding
+
+Hover one of your messages and choose **Rewind to this message** (not while the thread is
+running). After a confirmation, that message and everything after it are removed from the
+thread and its text goes back into the box to edit and resend. Removing messages cannot be
+undone.
+
+- **Files**: when the project is a git repository, the dialog offers to put its files back
+  to the snapshot from before that message. That reverts every change since then, your own
+  edits included; files ignored by git, the index, and branches are not touched. The app
+  snapshots the folder first, so **Undo** in the notice brings the files back.
+- **The conversation**: Flixa and API-key threads continue from the remaining messages,
+  tool calls included (after a compaction, from their text). Codex, Claude Code, and ACP
+  agents cannot go back inside their own session, so the next message starts a new session
+  and carries the remaining conversation as text, without earlier tool calls and results.
+
+Everything runs through your local `git`; the app never fetches, pulls, or pushes. Snapshots
+are tree objects written to the repository without touching its index, branches, or files.
+Nothing refers to them, so `git gc` removes old ones after its grace period (two weeks by
+default) and that turn's changes can then no longer be shown.
+
+## Approval modes
+
+| Mode             | Flixa / API keys                                                   | Codex                          | Claude Code                                           | ACP agents                           |
+| ---------------- | ------------------------------------------------------------------ | ------------------------------ | ----------------------------------------------------- | ------------------------------------ |
+| Ask every time   | Every tool call asks                                               | `untrusted`, read-only sandbox | `default` (asks unless your Claude settings allow it) | Every permission request asks        |
+| Ask for commands | Reads and edits run; shell and network ask                         | `untrusted`, workspace-write   | `acceptEdits`                                         | Read/search/edit allowed; others ask |
+| Auto (AI review) | Shell commands get Flixa's AI safety review (API keys ask instead) | `on-request`, workspace-write  | `auto` (Claude Code's classifier)                     | Same as "Ask for commands"           |
+| Full access      | Everything runs                                                    | `never`, full access           | `bypassPermissions`                                   | Everything allowed                   |
+
+Flixa's blocked-command rules apply in every mode for the Flixa and API-key providers.
+
+## Agents on this computer
+
+- **Codex**: install with `npm i -g @openai/codex` (or set the path in Settings), then use
+  **Sign in with ChatGPT** in Settings. This runs Codex's own sign-in; the app never sees
+  the token. OpenAI allows ChatGPT plan usage in open-source apps that run locally. Codex is
+  Apache-2.0.
+- **Claude Code**: uses `claude` on `PATH` (Windows: `claude.exe`, not the npm `.cmd` shim)
+  or the path set in Settings, else the Claude Code bundled with the Claude Agent SDK. The
+  Agent SDK is © Anthropic under its own license (see its README), not MIT.
+- **ACP agents**: add a name, command, and arguments in Settings. The app speaks the Agent
+  Client Protocol over stdio, answers permission requests, and serves `fs/read_text_file` /
+  `fs/write_text_file` inside the project only. One agent process runs per thread.
+
+## Development
+
+Requires Node.js 26+ and pnpm (run commands from the repository root or with
+`pnpm --filter @deniai/flixa-app`).
+
+```sh
+pnpm install
+pnpm --filter @deniai/flixa-app dev        # Vite + Electron with reload
+pnpm --filter @deniai/flixa-app build      # dist/ (renderer, main, preload)
+pnpm --filter @deniai/flixa-app start      # run the built app
+pnpm --filter @deniai/flixa-app package    # installers in release/ (not signed)
+```
+
+Environment overrides, as in the CLI: `FLIXA_BASE_URL`, `FLIXA_API_KEY`, `ANTHROPIC_API_KEY`,
+`OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`.

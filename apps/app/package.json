@@ -1,0 +1,59 @@
+{
+  "name": "@deniai/flixa-app",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Deni AI Flixa App: an open-source desktop app for coding agents (Flixa, Codex, Claude Code, API keys, ACP agents). No telemetry.",
+  "homepage": "https://github.com/deniaiapp/flixa/tree/main/apps/app",
+  "license": "MIT",
+  "author": "Team Zisty",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/deniaiapp/flixa.git",
+    "directory": "apps/app"
+  },
+  "type": "module",
+  "main": "dist/main/index.js",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "node scripts/build.mjs",
+    "start": "electron .",
+    "package": "node scripts/build.mjs && electron-builder --config electron-builder.yml --publish never",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "lint": "oxlint -c ../../.oxlintrc.json src scripts",
+    "test": "vitest run && node scripts/check-no-telemetry.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.331"
+  },
+  "devDependencies": {
+    "@agentclientprotocol/sdk": "2.6.0",
+    "@ai-sdk/anthropic": "^4.0.104",
+    "@ai-sdk/google": "4.0.120",
+    "@ai-sdk/openai": "^4.0.117",
+    "@ai-sdk/openai-compatible": "3.0.92",
+    "@deniai/flixa-api-client": "workspace:*",
+    "@deniai/flixa-core": "workspace:*",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.6",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "ai": "^7.0.172",
+    "electron": "^45.4.1",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "oxlint": "^1.93.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8",
+    "vitest": "^5.1.0"
+  },
+  "engines": {
+    "node": ">=26"
+  },
+  "productName": "Deni AI Flixa App"
+}

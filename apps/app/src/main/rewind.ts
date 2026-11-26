@@ -1,0 +1,160 @@
+import {
+  isApiProviderId,
+  type AssistantMessage,
+  type ChatMessage,
+  type ProviderState,
+} from "../shared/types";
+import type { StoredThread } from "./store";
+
+/** The most earlier conversation an agent gets as text after a rewind. */
+const MAX_CARRY_OVER_CHARS = 24_000;
+
+function replyText(message: AssistantMessage): string {
+  return message.parts
+    .flatMap((part) => (part.type === "text" && part.text.trim() ? [part.text.trim()] : []))
+    .join("\n\n");
+}
+
+/** The text of a Responses item or an AI SDK message: a string, or its text parts joined. */
+function itemText(item: unknown): string | null {
+  if (!item || typeof item !== "object") {
+    return null;
+  }
+  const content = (item as Record<string, unknown>)["content"];
+  if (typeof content === "string") {
+    return content;
+  }
+  if (!Array.isArray(content)) {
+    return null;
+  }
+  return content
+    .flatMap((part: unknown) => {
+      const text = (part as Record<string, unknown> | null)?.["text"];
+      return typeof text === "string" ? [text] : [];
+    })
+    .join("");
+}
+
+function isUserItem(item: unknown): boolean {
+  const record = item as Record<string, unknown> | null;
+  return record?.["role"] === "user" && record["type"] !== "function_call_output";
+}
+
+/** Alternating user and assistant texts, ending with the assistant, as most model APIs expect. */
+function transcriptTurns(
+  messages: readonly ChatMessage[],
+): Array<{ role: string; content: string }> {
+  const turns: Array<{ role: string; content: string }> = [];
+  for (const message of messages) {
+    const role = message.role;
+    const text = (message.role === "user" ? message.text : replyText(message)).trim();
+    if (!text) {
+      continue;
+    }
+    const last = turns.at(-1);
+    if (last?.role === role) {
+      last.content = `${last.content}\n\n${text}`;
+    } else {
+      turns.push({ role, content: text });
+    }
+  }
+  if (turns.at(-1)?.role === "user") {
+    turns.push({ role: "assistant", content: "(No reply.)" });
+  }
+  return turns;
+}
+
+/** The kept conversation as text, for an agent that starts a new session after a rewind. */
+export function renderCarryOver(messages: readonly ChatMessage[]): string | undefined {
+  const turns = transcriptTurns(messages);
+  if (turns.length === 0) {
+    return undefined;
+  }
+  let body = turns
+    .map((turn) => `${turn.role === "user" ? "User" : "Assistant"}:\n${turn.content}`)
+    .join("\n\n");
+  if (body.length > MAX_CARRY_OVER_CHARS) {
+    body = `[Earlier messages omitted]\n${body.slice(-MAX_CARRY_OVER_CHARS)}`;
+  }
+  return [
+    "This conversation was rewound, so you are starting a new session. Its earlier messages follow; your tool calls and their results are not included, and files may have changed since.",
+    "<earlier_conversation>",
+    body,
+    "</earlier_conversation>",
+    "The user's new message:",
+  ].join("\n");
+}
+
+/**
+ * Cut a saved list of items back to where a turn began. `mark` is the list's length when the
+ * turn started. It only holds while the list was not rewritten since (compaction replaces
+ * earlier items), which shows as the item there no longer being that turn's user message.
+ */
+function cutAtMark(items: unknown[] | undefined, mark: number | undefined, text: string) {
+  if (!items || mark === undefined || mark < 0 || mark >= items.length) {
+    return null;
+  }
+  const item = items[mark];
+  return isUserItem(item) && (itemText(item) ?? "").trim() === text.trim()
+    ? items.slice(0, mark)
+    : null;
+}
+
+export interface RewindResult {
+  /** The removed user message's text, to edit and send again. */
+  text: string;
+  /** Snapshot of the project folder before that turn, when one was taken. */
+  before: string | undefined;
+  removed: ChatMessage[];
+}
+
+/**
+ * Remove a user message and everything after it from a saved thread, and take the
+ * provider's conversation state back with it:
+ *
+ * - Flixa and the API-key providers keep their own item list, which is cut at the turn. If
+ *   it was compacted since, it is rebuilt from the kept messages' text.
+ * - Agents (Codex, Claude Code, ACP) keep the conversation themselves and cannot go back, so
+ *   their session is dropped and the next message carries the kept conversation as text.
+ */
+export function rewindStoredThread(stored: StoredThread, messageId: string): RewindResult {
+  const { thread } = stored;
+  const index = thread.messages.findIndex(
+    (message) => message.role === "user" && message.id === messageId,
+  );
+  const target = thread.messages[index];
+  if (index === -1 || target?.role !== "user") {
+    throw new Error("That message is no longer in the thread.");
+  }
+  const reply = thread.messages[index + 1];
+  const checkpoint = reply?.role === "assistant" ? reply.checkpoint : undefined;
+  const kept = thread.messages.slice(0, index);
+  const removed = thread.messages.slice(index);
+
+  let state: ProviderState = {};
+  if (kept.length > 0) {
+    if (thread.provider === "flixa") {
+      state = {
+        flixaItems:
+          cutAtMark(stored.state.flixaItems, checkpoint?.stateMark, target.text) ??
+          transcriptTurns(kept),
+      };
+    } else if (isApiProviderId(thread.provider)) {
+      state = {
+        apiMessages:
+          cutAtMark(stored.state.apiMessages, checkpoint?.stateMark, target.text) ??
+          transcriptTurns(kept),
+      };
+    } else {
+      state = { carryOver: renderCarryOver(kept) };
+    }
+  }
+
+  stored.state = state;
+  thread.messages = kept;
+  thread.updatedAt = Date.now();
+  if (kept.length === 0) {
+    thread.title = "New thread";
+  }
+  return { text: target.text, before: checkpoint?.before, removed };
+}

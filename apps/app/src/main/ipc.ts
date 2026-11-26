@@ -1,0 +1,520 @@
+import { randomUUID } from "node:crypto";
+import { basename } from "node:path";
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  dialog,
+  ipcMain,
+  shell,
+  type IpcMainInvokeEvent,
+} from "electron";
+import { INVOKE_METHODS, invokeChannel, type AppApi, type InvokeMethod } from "../shared/ipc";
+import {
+  APPROVAL_LEVELS,
+  isAcpProviderId,
+  isApiProviderId,
+  isBuiltinProviderId,
+  type AcpAgentConfig,
+  type ApiProviderId,
+  type ApprovalLevel,
+  type ProviderId,
+  type Settings,
+  type Thread,
+} from "../shared/types";
+import { toDataUrl, type Attachments } from "./attachments";
+import { listEditors, openFolderIn } from "./editors";
+import { listProjectFiles, rankFiles } from "./files";
+import {
+  diffSnapshots,
+  diffUncommitted,
+  gitBranches,
+  gitCheckout,
+  gitCommitAll,
+  gitStatus,
+  restoreSnapshot,
+} from "./git";
+import type { CodexProvider } from "./providers/codex";
+import type { FlixaProvider } from "./providers/flixa";
+import type { ProviderRegistry } from "./providers/registry";
+import { rewindStoredThread } from "./rewind";
+import type { RunManager } from "./runs";
+import type { Secrets } from "./secrets";
+import type { Store } from "./store";
+
+type Handlers = {
+  [K in InvokeMethod]: (...args: Parameters<AppApi[K]>) => ReturnType<AppApi[K]>;
+};
+
+export interface IpcDependencies {
+  store: Store;
+  secrets: Secrets;
+  runs: RunManager;
+  attachments: Attachments;
+  providers: ProviderRegistry;
+  flixa: FlixaProvider;
+  codex: CodexProvider;
+  /** True when the IPC sender is this app's own renderer. */
+  isTrustedSender: (event: IpcMainInvokeEvent) => boolean;
+  pushFlixaLogin: (event: Parameters<Parameters<AppApi["onFlixaLogin"]>[0]>[0]) => void;
+  threadsChanged: () => void;
+  providersChanged: () => void;
+  /** The theme setting changed; the window chrome follows it. */
+  themeChanged: (theme: Settings["theme"]) => void;
+}
+
+function assertString(value: unknown, name: string): asserts value is string {
+  if (typeof value !== "string") {
+    throw new TypeError(`${name} must be a string.`);
+  }
+}
+
+function assertProvider(value: unknown): asserts value is ProviderId {
+  if (!isBuiltinProviderId(value) && !isAcpProviderId(value)) {
+    throw new TypeError("Unknown provider.");
+  }
+}
+
+function assertApiProvider(value: unknown): asserts value is ApiProviderId {
+  if (!isApiProviderId(value)) {
+    throw new TypeError("Unknown API provider.");
+  }
+}
+
+/** Validate and normalize the ACP agent list from the renderer. */
+function cleanAcpAgents(value: unknown): AcpAgentConfig[] {
+  if (!Array.isArray(value)) {
+    throw new TypeError("acpAgents must be a list.");
+  }
+  const ids = new Set<string>();
+  return value.map((entry: unknown) => {
+    const agent = (entry ?? {}) as Record<string, unknown>;
+    const id = agent["id"];
+    const name = agent["name"];
+    const command = agent["command"];
+    const args = agent["args"];
+    if (typeof id !== "string" || !/^[A-Za-z0-9-]{1,64}$/.test(id) || ids.has(id)) {
+      throw new TypeError("Each ACP agent needs a unique id of letters, digits, and dashes.");
+    }
+    ids.add(id);
+    if (typeof name !== "string" || !name.trim()) {
+      throw new TypeError("Each ACP agent needs a name.");
+    }
+    if (typeof command !== "string" || !command.trim()) {
+      throw new TypeError("Each ACP agent needs a command.");
+    }
+    if (!Array.isArray(args) || !args.every((arg) => typeof arg === "string")) {
+      throw new TypeError("ACP agent arguments must be strings.");
+    }
+    return { id, name: name.trim(), command: command.trim(), args: args as string[] };
+  });
+}
+
+function assertApproval(value: unknown): asserts value is ApprovalLevel {
+  if (!APPROVAL_LEVELS.includes(value as ApprovalLevel)) {
+    throw new TypeError("Unknown approval level.");
+  }
+}
+
+const SETTINGS_KEYS: ReadonlySet<keyof Settings> = new Set([
+  "defaultProvider",
+  "defaultModels",
+  "defaultApproval",
+  "claudeCodePath",
+  "codexPath",
+  "openaiCompatibleBaseUrl",
+  "acpAgents",
+  "theme",
+  "notifications",
+  "preferredEditor",
+]);
+
+export function registerIpc(deps: IpcDependencies): void {
+  const { store, runs, providers } = deps;
+
+  /** The saved thread plus its in-memory queue of follow-ups. */
+  const withQueue = (thread: Thread): Thread => ({ ...thread, queued: runs.queued(thread.id) });
+
+  const projectPath = async (projectId: unknown): Promise<string> => {
+    assertString(projectId, "projectId");
+    const project = (await store.listProjects()).find((candidate) => candidate.id === projectId);
+    if (!project) {
+      throw new Error("Project not found.");
+    }
+    return project.path;
+  };
+
+  const handlers: Handlers = {
+    appInfo: async () => ({
+      name: app.getName(),
+      version: app.getVersion(),
+      platform: process.platform,
+      electron: process.versions.electron ?? "",
+    }),
+    openExternal: async (url) => {
+      assertString(url, "url");
+      const parsed = new URL(url);
+      if (parsed.protocol !== "https:") {
+        throw new Error("Only https links can be opened.");
+      }
+      await shell.openExternal(parsed.toString());
+    },
+
+    copyText: async (text) => {
+      assertString(text, "text");
+      clipboard.writeText(text);
+    },
+    listEditors: async () => listEditors(),
+    openProjectIn: async (projectId, editorId) => {
+      assertString(projectId, "projectId");
+      assertString(editorId, "editorId");
+      const project = (await store.listProjects()).find((candidate) => candidate.id === projectId);
+      if (!project) {
+        throw new Error("Project not found.");
+      }
+      await openFolderIn(project.path, editorId);
+      await store.updateSettings({ preferredEditor: editorId });
+    },
+
+    getSettings: () => store.getSettings(),
+    updateSettings: async (patch) => {
+      const clean: Partial<Settings> = {};
+      for (const [key, value] of Object.entries(patch ?? {})) {
+        if (SETTINGS_KEYS.has(key as keyof Settings)) {
+          (clean as Record<string, unknown>)[key] = value;
+        }
+      }
+      if (clean.defaultProvider !== undefined) assertProvider(clean.defaultProvider);
+      if (clean.defaultApproval !== undefined) assertApproval(clean.defaultApproval);
+      if (clean.claudeCodePath !== undefined) assertString(clean.claudeCodePath, "claudeCodePath");
+      if (clean.codexPath !== undefined) assertString(clean.codexPath, "codexPath");
+      if (clean.openaiCompatibleBaseUrl !== undefined) {
+        assertString(clean.openaiCompatibleBaseUrl, "openaiCompatibleBaseUrl");
+        const url = clean.openaiCompatibleBaseUrl.trim();
+        if (url && !/^https?:\/\//.test(url)) {
+          throw new TypeError("The server URL must start with http:// or https://.");
+        }
+      }
+      if (clean.acpAgents !== undefined) clean.acpAgents = cleanAcpAgents(clean.acpAgents);
+      if (clean.theme !== undefined && !["system", "light", "dark"].includes(clean.theme)) {
+        throw new TypeError("Unknown theme.");
+      }
+      if (clean.notifications !== undefined && typeof clean.notifications !== "boolean") {
+        throw new TypeError("notifications must be true or false.");
+      }
+      if (clean.preferredEditor !== undefined) {
+        assertString(clean.preferredEditor, "preferredEditor");
+      }
+      const next = await store.updateSettings(clean);
+      if (clean.theme !== undefined) {
+        deps.themeChanged(next.theme);
+      }
+      if (clean.codexPath !== undefined) {
+        deps.codex.dispose();
+      }
+      if (
+        clean.acpAgents !== undefined ||
+        clean.codexPath !== undefined ||
+        clean.claudeCodePath !== undefined ||
+        clean.openaiCompatibleBaseUrl !== undefined
+      ) {
+        deps.providersChanged();
+      }
+      return next;
+    },
+
+    listProjects: () => store.listProjects(),
+    addProject: async () => {
+      const window = BrowserWindow.getFocusedWindow();
+      const options = {
+        title: "Open a project folder",
+        properties: ["openDirectory", "createDirectory"] as Array<
+          "openDirectory" | "createDirectory"
+        >,
+      };
+      const result = window
+        ? await dialog.showOpenDialog(window, options)
+        : await dialog.showOpenDialog(options);
+      const path = result.filePaths[0];
+      if (result.canceled || !path) {
+        return null;
+      }
+      return store.addProject(path, basename(path) || path);
+    },
+    removeProject: async (projectId) => {
+      assertString(projectId, "projectId");
+      for (const thread of await store.listThreads(runs.runningThreadIds())) {
+        if (thread.projectId === projectId) {
+          runs.clearQueue(thread.id);
+          runs.stop(thread.id);
+          await deps.attachments.removeThread(thread.id);
+        }
+      }
+      await store.removeProject(projectId);
+      deps.threadsChanged();
+    },
+
+    listThreads: () => store.listThreads(runs.runningThreadIds()),
+    getThread: async (threadId) => {
+      assertString(threadId, "threadId");
+      const stored = await store.getThread(threadId);
+      return stored ? withQueue(stored.thread) : null;
+    },
+    createThread: async (input) => {
+      assertString(input.projectId, "projectId");
+      assertProvider(input.provider);
+      assertString(input.model, "model");
+      assertApproval(input.approval);
+      const projects = await store.listProjects();
+      if (!projects.some((project) => project.id === input.projectId)) {
+        throw new Error("Project not found.");
+      }
+      const provider = await providers.get(input.provider);
+      const now = Date.now();
+      const thread: Thread = {
+        id: randomUUID(),
+        projectId: input.projectId,
+        title: "New thread",
+        provider: input.provider,
+        providerLabel: provider.label,
+        model: input.model,
+        approval: input.approval,
+        effort: typeof input.effort === "string" ? input.effort : undefined,
+        createdAt: now,
+        updatedAt: now,
+        messages: [],
+      };
+      await store.saveThread({ thread, state: {} });
+      const settings = await store.getSettings();
+      await store.updateSettings({
+        defaultProvider: input.provider,
+        defaultApproval: input.approval,
+        defaultModels: { ...settings.defaultModels, [input.provider]: input.model },
+      });
+      deps.threadsChanged();
+      return thread;
+    },
+    updateThread: async (threadId, input) => {
+      assertString(threadId, "threadId");
+      const stored = await store.getThread(threadId);
+      if (!stored) {
+        throw new Error("Thread not found.");
+      }
+      if (input.model !== undefined) {
+        assertString(input.model, "model");
+        stored.thread.model = input.model;
+      }
+      if (input.approval !== undefined) {
+        assertApproval(input.approval);
+        stored.thread.approval = input.approval;
+      }
+      if (input.effort !== undefined) {
+        stored.thread.effort = typeof input.effort === "string" ? input.effort : undefined;
+      }
+      if (input.title !== undefined) {
+        assertString(input.title, "title");
+        stored.thread.title = input.title.trim() || stored.thread.title;
+      }
+      if (input.pinned !== undefined) {
+        stored.thread.pinned = input.pinned === true;
+      }
+      if (input.archived !== undefined) {
+        stored.thread.archived = input.archived === true;
+        if (stored.thread.archived) {
+          stored.thread.pinned = false;
+        }
+      }
+      await store.saveThread(stored);
+      deps.threadsChanged();
+      return withQueue(stored.thread);
+    },
+    deleteThread: async (threadId) => {
+      assertString(threadId, "threadId");
+      runs.clearQueue(threadId);
+      runs.stop(threadId);
+      await providers.forgetThread(threadId);
+      await store.deleteThread(threadId);
+      await deps.attachments.removeThread(threadId);
+      deps.threadsChanged();
+    },
+    sendMessage: async (threadId, text, images) => {
+      assertString(threadId, "threadId");
+      assertString(text, "text");
+      if (!(await store.getThread(threadId))) {
+        throw new Error("Thread not found.");
+      }
+      await runs.submit(threadId, text, await deps.attachments.save(threadId, images));
+    },
+    readAttachment: async (threadId, imageId) => {
+      assertString(threadId, "threadId");
+      assertString(imageId, "imageId");
+      const image = await deps.attachments.read(threadId, imageId);
+      return image ? toDataUrl(image) : null;
+    },
+    searchFiles: async (projectId, query) => {
+      const path = await projectPath(projectId);
+      assertString(query, "query");
+      return rankFiles(await listProjectFiles(path), query.slice(0, 200));
+    },
+    rewindThread: async (threadId, messageId, restoreFiles) => {
+      assertString(threadId, "threadId");
+      assertString(messageId, "messageId");
+      if (runs.isRunning(threadId)) {
+        throw new Error("Stop the run before rewinding.");
+      }
+      const stored = await store.getThread(threadId);
+      if (!stored) {
+        throw new Error("Thread not found.");
+      }
+      const index = stored.thread.messages.findIndex((message) => message.id === messageId);
+      const reply = stored.thread.messages[index + 1];
+      const before = reply?.role === "assistant" ? reply.checkpoint?.before : undefined;
+      // Files first: if that fails, the thread is left as it is.
+      let restored: { undoTree: string; changed: number } | null = null;
+      if (restoreFiles === true) {
+        if (!before) {
+          throw new Error("This turn has no saved snapshot.");
+        }
+        const path = await projectPath(stored.thread.projectId);
+        const threads = await store.listThreads(runs.runningThreadIds());
+        if (
+          threads.some((thread) => thread.projectId === stored.thread.projectId && thread.running)
+        ) {
+          throw new Error("Stop the runs in this project before restoring its files.");
+        }
+        restored = await restoreSnapshot(path, before);
+      }
+      const result = rewindStoredThread(stored, messageId);
+      // Agents hold the conversation in a live session; the next message starts a new one.
+      await providers.forgetThread(threadId);
+      await store.saveThread(stored);
+      deps.threadsChanged();
+      return {
+        thread: withQueue(stored.thread),
+        text: result.text,
+        filesChanged: restored ? restored.changed : null,
+        undoTree: restored && restored.changed > 0 ? restored.undoTree : null,
+      };
+    },
+    restoreFiles: async (projectId, tree) => {
+      const path = await projectPath(projectId);
+      assertString(tree, "tree");
+      const threads = await store.listThreads(runs.runningThreadIds());
+      if (threads.some((thread) => thread.projectId === projectId && thread.running)) {
+        throw new Error("Stop the runs in this project before restoring its files.");
+      }
+      return (await restoreSnapshot(path, tree)).changed;
+    },
+    removeQueuedMessage: async (threadId, messageId) => {
+      assertString(threadId, "threadId");
+      assertString(messageId, "messageId");
+      runs.removeQueued(threadId, messageId);
+    },
+    sendQueuedMessage: async (threadId, messageId) => {
+      assertString(threadId, "threadId");
+      assertString(messageId, "messageId");
+      await runs.sendQueued(threadId, messageId);
+    },
+    stopRun: async (threadId) => {
+      assertString(threadId, "threadId");
+      runs.stop(threadId);
+    },
+    respondApproval: async (approvalId, approved) => {
+      assertString(approvalId, "approvalId");
+      runs.respondApproval(approvalId, approved === true);
+    },
+
+    gitStatus: async (projectId) => gitStatus(await projectPath(projectId)),
+    gitBranches: async (projectId) => gitBranches(await projectPath(projectId)),
+    gitCheckout: async (projectId, branch, create) => {
+      const path = await projectPath(projectId);
+      assertString(branch, "branch");
+      const threads = await store.listThreads(runs.runningThreadIds());
+      if (threads.some((thread) => thread.projectId === projectId && thread.running)) {
+        throw new Error("Stop the runs in this project before switching branches.");
+      }
+      await gitCheckout(path, branch, create === true);
+    },
+    gitDiff: async (projectId, source) => {
+      const path = await projectPath(projectId);
+      if (source?.kind === "uncommitted") {
+        return diffUncommitted(path);
+      }
+      if (source?.kind !== "turn") {
+        throw new TypeError("Unknown diff source.");
+      }
+      assertString(source.threadId, "threadId");
+      assertString(source.messageId, "messageId");
+      const stored = await store.getThread(source.threadId);
+      if (!stored || stored.thread.projectId !== projectId) {
+        throw new Error("Thread not found.");
+      }
+      const message = stored.thread.messages.find((candidate) => candidate.id === source.messageId);
+      const checkpoint = message?.role === "assistant" ? message.checkpoint : undefined;
+      return diffSnapshots(path, checkpoint?.before ?? "", checkpoint?.after ?? "");
+    },
+    gitCommit: async (projectId, message) => {
+      const path = await projectPath(projectId);
+      assertString(message, "message");
+      return gitCommitAll(path, message);
+    },
+
+    listProviders: () => providers.list(),
+    providerStatus: async (provider) => {
+      assertProvider(provider);
+      return (await providers.get(provider)).status();
+    },
+    listModels: async (provider, projectId) => {
+      assertProvider(provider);
+      if (projectId !== undefined) assertString(projectId, "projectId");
+      const project = projectId
+        ? (await store.listProjects()).find((candidate) => candidate.id === projectId)
+        : undefined;
+      return (await providers.get(provider)).listModels({ projectPath: project?.path });
+    },
+    startFlixaLogin: async () => {
+      void deps.flixa.startLogin(deps.pushFlixaLogin);
+    },
+    cancelFlixaLogin: async () => {
+      deps.flixa.cancelLogin();
+    },
+    signOutFlixa: async () => {
+      await deps.flixa.signOut();
+      deps.providersChanged();
+    },
+    flixaUsage: () => deps.flixa.usage(),
+    startCodexLogin: async () => {
+      const login = await deps.codex.startLogin();
+      await shell.openExternal(login.authUrl);
+      const result = await login.done;
+      deps.providersChanged();
+      return result;
+    },
+    signOutCodex: () => deps.codex.logout(),
+    setApiKey: async (provider, key) => {
+      assertApiProvider(provider);
+      assertString(key, "key");
+      const trimmed = key.trim();
+      if (!trimmed) {
+        throw new Error("The API key is empty.");
+      }
+      await deps.secrets.set(`apiKey:${provider}`, trimmed);
+      deps.providersChanged();
+    },
+    clearApiKey: async (provider) => {
+      assertApiProvider(provider);
+      await deps.secrets.delete(`apiKey:${provider}`);
+      deps.providersChanged();
+    },
+  };
+
+  for (const method of INVOKE_METHODS) {
+    const handler = handlers[method] as (...args: unknown[]) => Promise<unknown>;
+    ipcMain.handle(invokeChannel(method), (event, ...args: unknown[]) => {
+      if (!deps.isTrustedSender(event)) {
+        throw new Error("Untrusted sender.");
+      }
+      return handler(...args);
+    });
+  }
+}

@@ -1,0 +1,29 @@
+appId: app.deniai.flixa.app
+productName: Deni AI Flixa App
+copyright: Copyright © 2026 Team Zisty
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**
+  - package.json
+  - "!**/*.map"
+# The Claude Agent SDK stays a real dependency (it spawns Claude Code from its folder).
+asarUnpack:
+  - node_modules/@anthropic-ai/claude-agent-sdk*/**
+# No auto-update feed and no publish target: updates are manual downloads.
+publish: null
+mac:
+  category: public.app-category.developer-tools
+  target:
+    - dmg
+win:
+  target:
+    - nsis
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+linux:
+  category: Development
+  target:
+    - AppImage

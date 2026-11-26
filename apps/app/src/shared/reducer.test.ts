@@ -1,0 +1,102 @@
+import { describe, expect, it } from "vitest";
+import { applyRunEvent, deriveThreadTitle } from "./reducer";
+import type { AssistantMessage, RunEvent } from "./types";
+
+function message(): AssistantMessage {
+  return {
+    id: "m1",
+    role: "assistant",
+    provider: "flixa",
+    providerLabel: "Deni AI Flixa",
+    model: "test",
+    parts: [],
+    status: "running",
+    createdAt: 0,
+  };
+}
+
+function apply(events: RunEvent[]): AssistantMessage {
+  return events.reduce(applyRunEvent, message());
+}
+
+describe("applyRunEvent", () => {
+  it("merges consecutive text and reasoning deltas", () => {
+    const result = apply([
+      { type: "reasoning_delta", delta: "Think" },
+      { type: "reasoning_delta", delta: "ing" },
+      { type: "text_delta", delta: "Hel" },
+      { type: "text_delta", delta: "lo" },
+    ]);
+    expect(result.parts).toEqual([
+      { type: "reasoning", text: "Thinking" },
+      { type: "text", text: "Hello" },
+    ]);
+  });
+
+  it("tracks a tool call through approval and completion", () => {
+    const started = apply([
+      { type: "tool_started", callId: "c1", name: "Bash", title: "pnpm test" },
+      { type: "tool_started", callId: "c1", name: "Bash", title: "duplicate" },
+      { type: "approval_requested", approvalId: "a1", callId: "c1", note: "Run tests" },
+    ]);
+    expect(started.parts).toEqual([
+      {
+        type: "tool",
+        callId: "c1",
+        name: "Bash",
+        title: "pnpm test",
+        status: "pending_approval",
+        note: "Run tests",
+        approvalId: "a1",
+      },
+    ]);
+
+    const finished = [
+      { type: "approval_resolved", approvalId: "a1", callId: "c1", approved: true },
+      { type: "tool_output", callId: "c1", output: "running" },
+      { type: "tool_finished", callId: "c1", status: "done", output: "ok" },
+    ] satisfies RunEvent[];
+    const result = finished.reduce(applyRunEvent, started);
+    expect(result.parts[0]).toMatchObject({ status: "done", output: "ok", approvalId: undefined });
+  });
+
+  it("marks a denied approval", () => {
+    const result = apply([
+      { type: "tool_started", callId: "c1", name: "Write", title: "Write a.ts" },
+      { type: "approval_requested", approvalId: "a1", callId: "c1", note: "Write" },
+      { type: "approval_resolved", approvalId: "a1", callId: "c1", approved: false },
+    ]);
+    expect(result.parts[0]).toMatchObject({ status: "denied" });
+  });
+
+  it("closes unfinished tools when the run stops", () => {
+    const result = apply([
+      { type: "tool_started", callId: "c1", name: "Bash", title: "sleep" },
+      { type: "run_finished", status: "cancelled" },
+    ]);
+    expect(result.status).toBe("cancelled");
+    expect(result.parts[0]).toMatchObject({ status: "failed" });
+  });
+
+  it("keeps earlier usage fields when a later event omits them", () => {
+    const result = apply([
+      { type: "usage", inputTokens: 10, outputTokens: 5 },
+      { type: "usage", costUsd: 0.01 },
+    ]);
+    expect(result.usage).toEqual({ inputTokens: 10, outputTokens: 5, costUsd: 0.01 });
+  });
+});
+
+describe("deriveThreadTitle", () => {
+  it("uses the first non-empty line", () => {
+    expect(deriveThreadTitle("\n  Fix the login bug  \nmore")).toBe("Fix the login bug");
+  });
+
+  it("shortens long prompts", () => {
+    expect(deriveThreadTitle("x".repeat(100))).toHaveLength(58);
+  });
+
+  it("falls back for empty prompts", () => {
+    expect(deriveThreadTitle("   ")).toBe("New thread");
+  });
+});

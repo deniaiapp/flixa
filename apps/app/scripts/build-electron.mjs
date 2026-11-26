@@ -1,0 +1,57 @@
+import { build, context } from "esbuild";
+
+/**
+ * Bundle the main process (ESM) and the preload script (CommonJS, required by sandboxed
+ * preloads). Workspace packages and the AI SDK are bundled; Electron and the Claude
+ * Agent SDK (which spawns Claude Code from its own package folder) stay external.
+ */
+const shared = {
+  bundle: true,
+  platform: "node",
+  target: "node22",
+  sourcemap: "linked",
+  logLevel: "info",
+  external: ["electron", "@anthropic-ai/claude-agent-sdk"],
+};
+
+const configs = [
+  {
+    ...shared,
+    entryPoints: ["src/main/index.ts"],
+    outfile: "dist/main/index.js",
+    format: "esm",
+    // CommonJS dependencies inside the ESM bundle still call require().
+    banner: {
+      js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);",
+    },
+  },
+  {
+    ...shared,
+    entryPoints: ["src/preload/index.ts"],
+    outfile: "dist/preload/index.cjs",
+    format: "cjs",
+  },
+];
+
+/** Build once, or watch and call `onRebuild` after each successful rebuild. */
+export async function buildElectron({ watch = false, onRebuild } = {}) {
+  if (!watch) {
+    await Promise.all(configs.map((config) => build(config)));
+    return [];
+  }
+  const notify = {
+    name: "notify-rebuild",
+    setup(pluginBuild) {
+      pluginBuild.onEnd((result) => {
+        if (result.errors.length === 0) {
+          onRebuild?.();
+        }
+      });
+    },
+  };
+  const contexts = await Promise.all(
+    configs.map((config) => context({ ...config, plugins: [notify] })),
+  );
+  await Promise.all(contexts.map((ctx) => ctx.watch()));
+  return contexts;
+}

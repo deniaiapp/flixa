@@ -1,0 +1,42 @@
+import type { AccountPlan, ModelOption, ModelPlan } from "../../shared/types";
+
+/** Token counts in short form: `950`, `12.3K`, `128K`, `1.05M`. */
+export function formatTokens(count: number): string {
+  if (count < 1_000) {
+    return String(Math.round(count));
+  }
+  const [value, unit] = count < 999_500 ? [count / 1_000, "K"] : [count / 1_000_000, "M"];
+  const digits = value >= 100 ? 0 : value >= 10 ? 1 : 2;
+  return `${Number(value.toFixed(digits))}${unit}`;
+}
+
+/** `$0.42`, `$12.30`, `$200`. */
+export function formatUsd(amount: number): string {
+  return `$${Number.isInteger(amount) ? amount : amount.toFixed(2)}`;
+}
+
+/** `Tier 3 · 4x`, or just `4x` when the provider sends no tier; null when there is neither. */
+export function formatUsageTier(model: ModelOption | undefined): string | null {
+  const multiplier = model?.usageMultiplier;
+  if (model?.usageTier === undefined) {
+    return multiplier !== undefined && multiplier !== 1 ? `${multiplier}x` : null;
+  }
+  return multiplier === undefined
+    ? `Tier ${model.usageTier}`
+    : `Tier ${model.usageTier} · ${multiplier}x`;
+}
+
+export const PLAN_LABELS: Record<AccountPlan, string> = {
+  free: "Free",
+  go: "Go",
+  plus: "Plus",
+  pro: "Pro",
+};
+
+/** Whether an account on `plan` can use a model that needs `required` (Go adds no models). */
+export function planIncludes(plan: AccountPlan, required: ModelPlan | undefined): boolean {
+  if (!required || required === "free") {
+    return true;
+  }
+  return required === "plus" ? plan === "plus" || plan === "pro" : plan === "pro";
+}

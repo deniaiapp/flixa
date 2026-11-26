@@ -1,0 +1,269 @@
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { app, BrowserWindow, nativeTheme, Notification, session, shell } from "electron";
+import { PUSH_CHANNELS } from "../shared/ipc";
+import type { FlixaLoginEvent, ThreadEvent } from "../shared/types";
+import { snapshotTree } from "./git";
+import { registerIpc } from "./ipc";
+import { Attachments } from "./attachments";
+import { ApiProvider } from "./providers/api";
+import { ClaudeCodeProvider } from "./providers/claude-code";
+import { CodexProvider } from "./providers/codex";
+import { FlixaProvider } from "./providers/flixa";
+import { ProviderRegistry } from "./providers/registry";
+import { RunManager, type RunNotice } from "./runs";
+import { Secrets } from "./secrets";
+import { Store } from "./store";
+
+/** Vite dev server URL, set by `pnpm dev` only. */
+const DEV_SERVER_URL = process.env["FLIXA_APP_DEV_URL"];
+const RENDERER_FILE = join(import.meta.dirname, "../renderer/index.html");
+const PRELOAD_FILE = join(import.meta.dirname, "../preload/index.cjs");
+
+// No telemetry: Electron reports nothing unless its crash reporter is started (it never
+// is), there is no auto-updater, and spellcheck is off (see webPreferences) because
+// Chromium downloads its dictionaries from Google's CDN.
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+}
+
+let mainWindow: BrowserWindow | null = null;
+
+function rendererOrigin(): string {
+  return DEV_SERVER_URL ? new URL(DEV_SERVER_URL).origin : "file://";
+}
+
+function isAppUrl(url: string): boolean {
+  if (DEV_SERVER_URL) {
+    return url.startsWith(rendererOrigin());
+  }
+  return url.startsWith(pathToFileURL(RENDERER_FILE).toString());
+}
+
+function broadcast(channel: string, payload?: unknown): void {
+  for (const window of BrowserWindow.getAllWindows()) {
+    window.webContents.send(channel, payload);
+  }
+}
+
+/**
+ * Height of the Windows caption buttons: the renderer's 44px top bar (which doubles as the
+ * window's title bar) minus its bottom border, so the border stays visible under them.
+ */
+const TITLE_BAR_HEIGHT = 43;
+
+/** Window colors matching `--bg` and `--fg` in the renderer's styles.css. */
+function chromeColors(): { background: string; symbol: string } {
+  return nativeTheme.shouldUseDarkColors
+    ? { background: "#151517", symbol: "#ededf0" }
+    : { background: "#ffffff", symbol: "#1a1a1c" };
+}
+
+/** Repaint the window background and the Windows caption buttons for the current theme. */
+function applyChromeColors(window: BrowserWindow): void {
+  const colors = chromeColors();
+  window.setBackgroundColor(colors.background);
+  if (process.platform === "win32") {
+    window.setTitleBarOverlay({
+      color: colors.background,
+      symbolColor: colors.symbol,
+      height: TITLE_BAR_HEIGHT,
+    });
+  }
+}
+
+function createWindow(): BrowserWindow {
+  const colors = chromeColors();
+  const window = new BrowserWindow({
+    width: 1280,
+    height: 820,
+    minWidth: 760,
+    minHeight: 520,
+    show: false,
+    title: "Deni AI Flixa App",
+    backgroundColor: colors.background,
+    // The renderer draws its own top bar: macOS keeps the traffic lights, Windows keeps
+    // its caption buttons as an overlay, and Linux keeps the system title bar.
+    titleBarStyle:
+      process.platform === "darwin"
+        ? "hiddenInset"
+        : process.platform === "win32"
+          ? "hidden"
+          : "default",
+    ...(process.platform === "win32"
+      ? {
+          titleBarOverlay: {
+            color: colors.background,
+            symbolColor: colors.symbol,
+            height: TITLE_BAR_HEIGHT,
+          },
+        }
+      : {}),
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: PRELOAD_FILE,
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      spellcheck: false,
+      webviewTag: false,
+    },
+  });
+
+  window.once("ready-to-show", () => window.show());
+
+  // Links open in the default browser; the window never navigates away from the app.
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith("https://")) {
+      void shell.openExternal(url);
+    }
+    return { action: "deny" };
+  });
+  window.webContents.on("will-navigate", (event, url) => {
+    if (!isAppUrl(url)) {
+      event.preventDefault();
+      if (url.startsWith("https://")) {
+        void shell.openExternal(url);
+      }
+    }
+  });
+
+  if (DEV_SERVER_URL) {
+    void window.loadURL(DEV_SERVER_URL);
+  } else {
+    void window.loadFile(RENDERER_FILE);
+  }
+  return window;
+}
+
+async function main(): Promise<void> {
+  await app.whenReady();
+
+  // The renderer needs no camera, microphone, notifications, or other permissions.
+  session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) =>
+    callback(false),
+  );
+  session.defaultSession.setPermissionCheckHandler(() => false);
+
+  const dataDir = app.getPath("userData");
+  const store = new Store(dataDir);
+  await store.init();
+  const secrets = new Secrets(dataDir);
+  const attachments = new Attachments(dataDir);
+
+  // The theme setting drives `prefers-color-scheme` in the renderer and the window chrome.
+  nativeTheme.themeSource = (await store.getSettings()).theme;
+  nativeTheme.on("updated", () => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      applyChromeColors(window);
+    }
+  });
+
+  const settings = () => store.getSettings();
+  const threadsChanged = () => broadcast(PUSH_CHANNELS.threadsChanged);
+  const providersChanged = () => broadcast(PUSH_CHANNELS.providersChanged);
+
+  const flixa = new FlixaProvider(secrets, app.getVersion());
+  const codex = new CodexProvider(
+    async () => (await settings()).codexPath,
+    app.getVersion(),
+    providersChanged,
+  );
+  const compatibleUrl = async () => (await settings()).openaiCompatibleBaseUrl;
+  const noBaseUrl = async () => "";
+  const providers = new ProviderRegistry(
+    {
+      flixa,
+      codex,
+      "claude-code": new ClaudeCodeProvider(async () => (await settings()).claudeCodePath),
+      anthropic: new ApiProvider("anthropic", secrets, noBaseUrl),
+      openai: new ApiProvider("openai", secrets, noBaseUrl),
+      google: new ApiProvider("google", secrets, noBaseUrl),
+      openrouter: new ApiProvider("openrouter", secrets, noBaseUrl),
+      "openai-compatible": new ApiProvider("openai-compatible", secrets, compatibleUrl),
+    },
+    settings,
+  );
+
+  // A local system notification, only while the window is in the background.
+  const notify = (notice: RunNotice) => {
+    void settings().then((current) => {
+      if (!current.notifications || !Notification.isSupported() || mainWindow?.isFocused()) {
+        return;
+      }
+      const body =
+        notice.kind === "approval"
+          ? `Needs approval: ${notice.note}`
+          : notice.status === "completed"
+            ? "The run finished."
+            : "The run failed.";
+      const notification = new Notification({ title: notice.title, body: body.slice(0, 200) });
+      notification.on("click", () => {
+        if (mainWindow?.isMinimized()) {
+          mainWindow.restore();
+        }
+        mainWindow?.show();
+        mainWindow?.focus();
+      });
+      notification.show();
+    });
+  };
+
+  const runs = new RunManager(
+    store,
+    providers,
+    (event: ThreadEvent) => broadcast(PUSH_CHANNELS.threadEvent, event),
+    threadsChanged,
+    notify,
+    snapshotTree,
+    attachments,
+  );
+
+  registerIpc({
+    store,
+    secrets,
+    runs,
+    attachments,
+    providers,
+    flixa,
+    codex,
+    threadsChanged,
+    providersChanged,
+    themeChanged: (theme) => {
+      nativeTheme.themeSource = theme;
+    },
+    pushFlixaLogin: (event: FlixaLoginEvent) => broadcast(PUSH_CHANNELS.flixaLogin, event),
+    isTrustedSender: (event) => {
+      const url = event.senderFrame?.url ?? "";
+      return isAppUrl(url);
+    },
+  });
+
+  mainWindow = createWindow();
+
+  app.on("second-instance", () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) {
+        mainWindow.restore();
+      }
+      mainWindow.focus();
+    }
+  });
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      mainWindow = createWindow();
+    }
+  });
+  app.on("before-quit", () => {
+    runs.stopAll();
+    providers.dispose();
+  });
+  app.on("window-all-closed", () => {
+    if (process.platform !== "darwin") {
+      app.quit();
+    }
+  });
+}
+
+void main();

@@ -1,0 +1,517 @@
+import { useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
+import type {
+  DiffSource,
+  GitStatus,
+  Project,
+  ProviderInfo,
+  Settings,
+  Thread,
+  ThreadSummary,
+} from "../shared/types";
+import { CommandPalette, type PaletteItem } from "./components/CommandPalette";
+import { DiffPanel } from "./components/DiffPanel";
+import { DraftView } from "./components/DraftView";
+import { GitContext, type GitUi } from "./components/GitControls";
+import { AlertIcon, FolderIcon, XIcon } from "./components/Icons";
+import { openProjectInPreferred } from "./components/OpenInMenu";
+import { SettingsView } from "./components/SettingsView";
+import { Sidebar, type Selection } from "./components/Sidebar";
+import { ThreadView } from "./components/ThreadView";
+import { LayoutContext, TopBar } from "./components/TopBar";
+import { api, describeError } from "./lib/api";
+import { IS_MAC, MOD_KEY } from "./lib/platform";
+import { neighborThread, sidebarThreads } from "./lib/thread-order";
+import { applyThreadEvent } from "./lib/thread-state";
+
+const SIDEBAR_KEY = "flixa.sidebar.open";
+const DIFF_KEY = "flixa.diff.open";
+const UNCOMMITTED: DiffSource = { kind: "uncommitted" };
+
+function useTheme(theme: Settings["theme"] | undefined): void {
+  useEffect(() => {
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => {
+      const dark = theme === "dark" || ((theme ?? "system") === "system" && media.matches);
+      document.documentElement.classList.toggle("dark", dark);
+    };
+    apply();
+    media.addEventListener("change", apply);
+    return () => media.removeEventListener("change", apply);
+  }, [theme]);
+}
+
+export function App() {
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [threads, setThreads] = useState<ThreadSummary[]>([]);
+  const [providers, setProviders] = useState<ProviderInfo[]>([]);
+  const [providersVersion, setProvidersVersion] = useState(0);
+  const [selection, setSelection] = useState<Selection>(null);
+  const [thread, setThread] = useState<Thread | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(() => localStorage.getItem(SIDEBAR_KEY) !== "0");
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [diffOpen, setDiffOpen] = useState(() => localStorage.getItem(DIFF_KEY) === "1");
+  const [diffSource, setDiffSource] = useState<DiffSource>(UNCOMMITTED);
+  const [gitStatus, setGitStatus] = useState<{ projectId: string; status: GitStatus } | null>(null);
+  const [gitVersion, setGitVersion] = useState(0);
+
+  useTheme(settings?.theme);
+
+  const showError = useCallback((value: unknown) => setError(describeError(value)), []);
+  const reloadThreads = useCallback(
+    () => api.listThreads().then(setThreads, showError),
+    [showError],
+  );
+
+  const toggleSidebar = useCallback(() => {
+    setSidebarOpen((open) => {
+      localStorage.setItem(SIDEBAR_KEY, open ? "0" : "1");
+      return !open;
+    });
+  }, []);
+  const layout = useMemo(() => ({ sidebarOpen, toggleSidebar }), [sidebarOpen, toggleSidebar]);
+
+  useEffect(() => {
+    document.documentElement.classList.add(`platform-${IS_MAC ? "darwin" : "other"}`);
+    api.getSettings().then(setSettings, showError);
+    api.listProjects().then((loaded) => {
+      setProjects(loaded);
+      // Open on a new thread in the most recent project, ready to type.
+      const latest = loaded.at(-1);
+      if (latest) {
+        setSelection((current) => current ?? { kind: "draft", projectId: latest.id });
+      }
+    }, showError);
+    void reloadThreads();
+    // Runs starting and ending, and coming back to the window, are when files change.
+    const refreshGit = () => setGitVersion((value) => value + 1);
+    window.addEventListener("focus", refreshGit);
+    const offThreads = api.onThreadsChanged(() => {
+      void reloadThreads();
+      refreshGit();
+    });
+    const offProviders = api.onProvidersChanged(() => setProvidersVersion((value) => value + 1));
+    const offEvents = api.onThreadEvent(({ threadId, event }) => {
+      setThread((current) =>
+        current && current.id === threadId ? applyThreadEvent(current, event) : current,
+      );
+    });
+    return () => {
+      window.removeEventListener("focus", refreshGit);
+      offThreads();
+      offProviders();
+      offEvents();
+    };
+  }, [reloadThreads, showError]);
+
+  useEffect(() => {
+    api.listProviders().then(setProviders, showError);
+  }, [providersVersion, settings?.acpAgents, showError]);
+
+  const selectedThreadId = selection?.kind === "thread" ? selection.threadId : null;
+  useEffect(() => {
+    if (!selectedThreadId) {
+      setThread(null);
+      return;
+    }
+    let cancelled = false;
+    api.getThread(selectedThreadId).then((loaded) => {
+      if (!cancelled) setThread(loaded);
+    }, showError);
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedThreadId, showError]);
+
+  const addProject = async () => {
+    try {
+      const project = await api.addProject();
+      if (project) {
+        setProjects(await api.listProjects());
+        setSelection({ kind: "draft", projectId: project.id });
+      }
+    } catch (caught) {
+      showError(caught);
+    }
+  };
+
+  /** New thread in the project in view, or the most recent one. */
+  const newThread = () => {
+    const projectId =
+      selection?.kind === "draft"
+        ? selection.projectId
+        : selection?.kind === "thread"
+          ? thread?.projectId
+          : undefined;
+    const project = projects.find((candidate) => candidate.id === projectId) ?? projects.at(-1);
+    if (project) {
+      setSelection({ kind: "draft", projectId: project.id });
+    } else {
+      void addProject();
+    }
+  };
+
+  /** The project of the thread or draft in view. */
+  const currentProjectId =
+    selection?.kind === "draft"
+      ? selection.projectId
+      : selection?.kind === "thread"
+        ? thread?.projectId
+        : undefined;
+
+  useEffect(() => {
+    if (!currentProjectId) {
+      return;
+    }
+    let cancelled = false;
+    api.gitStatus(currentProjectId).then(
+      (status) => {
+        if (!cancelled) setGitStatus({ projectId: currentProjectId, status });
+      },
+      () => undefined,
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [currentProjectId, gitVersion]);
+
+  // A turn's changes belong to its thread; another thread starts on the project's changes.
+  useEffect(() => setDiffSource(UNCOMMITTED), [selectedThreadId, currentProjectId]);
+
+  const toggleDiff = useCallback(() => {
+    setDiffOpen((open) => {
+      localStorage.setItem(DIFF_KEY, open ? "0" : "1");
+      return !open;
+    });
+  }, []);
+  const currentGitStatus =
+    gitStatus && gitStatus.projectId === currentProjectId ? gitStatus.status : null;
+  const showDiff = diffOpen && Boolean(currentProjectId) && currentGitStatus?.isRepo === true;
+  const gitUi = useMemo(
+    (): GitUi => ({
+      projectId: currentProjectId,
+      status: currentGitStatus,
+      refresh: () => setGitVersion((value) => value + 1),
+      panelOpen: showDiff,
+      togglePanel: toggleDiff,
+      showTurn: (messageId) => {
+        if (selectedThreadId) {
+          setDiffSource({ kind: "turn", threadId: selectedThreadId, messageId });
+          setDiffOpen(true);
+          localStorage.setItem(DIFF_KEY, "1");
+        }
+      },
+      onError: showError,
+    }),
+    [currentProjectId, currentGitStatus, showDiff, toggleDiff, selectedThreadId, showError],
+  );
+
+  const openCurrentProject = () => {
+    if (currentProjectId) {
+      void openProjectInPreferred(currentProjectId).catch(showError);
+    }
+  };
+
+  /** Move to the previous or next thread in sidebar order. */
+  const stepThread = (step: 1 | -1) => {
+    const next = neighborThread(sidebarThreads(projects, threads), selectedThreadId, step);
+    if (next) {
+      setSelection({ kind: "thread", threadId: next.id });
+    }
+  };
+
+  const onShortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (!(IS_MAC ? event.metaKey : event.ctrlKey) || event.altKey) {
+      return;
+    }
+    const key = event.key.toLowerCase();
+    if (event.shiftKey) {
+      if (event.code === "BracketLeft" || event.code === "BracketRight") {
+        event.preventDefault();
+        stepThread(event.code === "BracketLeft" ? -1 : 1);
+      } else if (key === "o") {
+        event.preventDefault();
+        newThread();
+      }
+      return;
+    }
+    if (key === "k") {
+      event.preventDefault();
+      setPaletteOpen((open) => !open);
+    } else if (key === "d") {
+      if (currentGitStatus?.isRepo) {
+        event.preventDefault();
+        toggleDiff();
+      }
+    } else if (key === "o") {
+      event.preventDefault();
+      openCurrentProject();
+    } else if (key === "n") {
+      event.preventDefault();
+      newThread();
+    } else if (key === "b") {
+      event.preventDefault();
+      toggleSidebar();
+    } else if (key === ",") {
+      event.preventDefault();
+      setSelection({ kind: "settings" });
+    }
+  });
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => onShortcut(event);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, []);
+
+  const removeProject = async (project: Project) => {
+    if (
+      !window.confirm(
+        `Remove ${project.name} and its threads from Flixa App? Files on disk are not touched.`,
+      )
+    ) {
+      return;
+    }
+    try {
+      await api.removeProject(project.id);
+      setProjects(await api.listProjects());
+      setSelection(null);
+    } catch (caught) {
+      showError(caught);
+    }
+  };
+
+  const updateThread = (
+    summary: ThreadSummary,
+    patch: { title?: string; pinned?: boolean; archived?: boolean },
+  ) => {
+    api.updateThread(summary.id, patch).then((updated) => {
+      setThread((current) => (current?.id === updated.id ? updated : current));
+    }, showError);
+  };
+
+  const deleteThread = async (summary: ThreadSummary) => {
+    if (!window.confirm(`Delete “${summary.title}”?`)) {
+      return;
+    }
+    try {
+      await api.deleteThread(summary.id);
+      if (selectedThreadId === summary.id) {
+        setSelection({ kind: "draft", projectId: summary.projectId });
+      }
+    } catch (caught) {
+      showError(caught);
+    }
+  };
+
+  const draftProject =
+    selection?.kind === "draft"
+      ? projects.find((project) => project.id === selection.projectId)
+      : undefined;
+
+  const paletteItems = useMemo((): PaletteItem[] => {
+    if (!paletteOpen) {
+      return [];
+    }
+    const projectNames = new Map(projects.map((project) => [project.id, project.name]));
+    const select = (next: Selection) => () => setSelection(next);
+    return [
+      { id: "new", group: "Actions", label: "New thread", hint: `${MOD_KEY} N`, run: newThread },
+      ...projects.map((project) => ({
+        id: `new:${project.id}`,
+        group: "Actions",
+        label: `New thread in ${project.name}`,
+        keywords: project.path,
+        run: select({ kind: "draft", projectId: project.id }),
+      })),
+      { id: "add", group: "Actions", label: "Add a project folder", run: () => void addProject() },
+      ...(currentProjectId
+        ? [
+            {
+              id: "open",
+              group: "Actions",
+              label: "Open project in editor",
+              hint: `${MOD_KEY} O`,
+              keywords: "file manager explorer finder vscode cursor zed",
+              run: openCurrentProject,
+            },
+          ]
+        : []),
+      ...(currentGitStatus?.isRepo
+        ? [
+            {
+              id: "diff",
+              group: "Actions",
+              label: showDiff ? "Hide changes" : "Show changes",
+              hint: `${MOD_KEY} D`,
+              keywords: "git diff commit branch",
+              run: toggleDiff,
+            },
+          ]
+        : []),
+      {
+        id: "sidebar",
+        group: "Actions",
+        label: sidebarOpen ? "Hide sidebar" : "Show sidebar",
+        hint: `${MOD_KEY} B`,
+        run: toggleSidebar,
+      },
+      {
+        id: "settings",
+        group: "Actions",
+        label: "Settings",
+        hint: `${MOD_KEY} ,`,
+        keywords: "preferences providers api keys theme",
+        run: select({ kind: "settings" }),
+      },
+      ...threads
+        .filter((summary) => projectNames.has(summary.projectId))
+        .map((summary) => ({
+          id: `thread:${summary.id}`,
+          group: summary.archived ? "Archived threads" : "Threads",
+          label: summary.title,
+          hint: projectNames.get(summary.projectId),
+          keywords: `${summary.providerLabel} ${summary.model}`,
+          run: select({ kind: "thread", threadId: summary.id }),
+        }))
+        .toSorted((a, b) => Number(a.group !== "Threads") - Number(b.group !== "Threads")),
+    ];
+    // Built when the palette opens; the handlers it calls read current state when run.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paletteOpen, projects, threads, sidebarOpen, currentProjectId, showDiff]);
+
+  let content;
+  if (selection?.kind === "settings" && settings) {
+    content = (
+      <SettingsView
+        settings={settings}
+        providersVersion={providersVersion}
+        onSettingsChange={setSettings}
+        onError={showError}
+      />
+    );
+  } else if (draftProject && settings) {
+    content = (
+      <DraftView
+        key={draftProject.id}
+        project={draftProject}
+        settings={settings}
+        providers={providers}
+        providersVersion={providersVersion}
+        onCreated={(threadId) => {
+          setSelection({ kind: "thread", threadId });
+          void api.getSettings().then(setSettings);
+        }}
+        onOpenSettings={() => setSelection({ kind: "settings" })}
+        onError={showError}
+      />
+    );
+  } else if (thread) {
+    content = (
+      <ThreadView
+        thread={thread}
+        project={projects.find((project) => project.id === thread.projectId)}
+        onThreadChange={setThread}
+        onError={showError}
+      />
+    );
+  } else {
+    content = (
+      <div className="flex h-full min-w-0 flex-1 flex-col">
+        <TopBar />
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 pb-[8vh] text-center">
+          <span className="mb-1 flex h-11 w-11 items-center justify-center rounded-2xl bg-accent/12 text-accent">
+            <FolderIcon className="h-5 w-5" />
+          </span>
+          <h1 className="text-[26px] leading-tight font-semibold tracking-tight">
+            {projects.length === 0 ? "Welcome to Flixa App" : "Pick up where you left off"}
+          </h1>
+          <p className="max-w-sm text-[13px] leading-relaxed text-dim">
+            An open-source home for coding agents: Flixa, Codex, Claude Code, ACP agents, and your
+            own API keys. No telemetry.
+          </p>
+          <div className="mt-3 flex gap-2">
+            {projects.length > 0 ? (
+              <button
+                type="button"
+                onClick={newThread}
+                className="h-9 rounded-lg bg-accent px-4 text-[13px] font-medium text-white hover:bg-accent-strong"
+              >
+                New thread
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => void addProject()}
+              className={
+                projects.length === 0
+                  ? "h-9 rounded-lg bg-accent px-4 text-[13px] font-medium text-white hover:bg-accent-strong"
+                  : "h-9 rounded-lg border border-line-strong px-4 text-[13px] hover:bg-hover"
+              }
+            >
+              {projects.length === 0 ? "Add a project folder" : "Add another project"}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <LayoutContext value={layout}>
+      <GitContext value={gitUi}>
+        <div className={`relative flex h-full ${showDiff ? "diff-open" : ""}`}>
+          {sidebarOpen ? (
+            <Sidebar
+              projects={projects}
+              threads={threads}
+              selection={selection}
+              onSelect={setSelection}
+              onNewThread={newThread}
+              onAddProject={() => void addProject()}
+              onRemoveProject={(project) => void removeProject(project)}
+              onDeleteThread={(summary) => void deleteThread(summary)}
+              onUpdateThread={updateThread}
+              onOpenPalette={() => setPaletteOpen(true)}
+            />
+          ) : null}
+          <main className="relative flex min-w-0 flex-1">
+            {content}
+            {error ? (
+              <div
+                role="alert"
+                className="pop-in shadow-pop absolute top-14 right-4 left-4 z-40 mx-auto flex max-w-xl items-start gap-2.5 rounded-xl border border-red-500/30 bg-canvas py-2.5 pr-2 pl-3.5 text-[13px]"
+              >
+                <AlertIcon className="mt-0.5 h-4 w-4 text-red-500" />
+                <span className="min-w-0 flex-1 whitespace-pre-wrap text-red-600 dark:text-red-400">
+                  {error}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Dismiss"
+                  onClick={() => setError(null)}
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-dim hover:bg-hover hover:text-fg"
+                >
+                  <XIcon className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ) : null}
+          </main>
+          {showDiff && currentProjectId ? (
+            <DiffPanel
+              projectId={currentProjectId}
+              thread={selection?.kind === "thread" ? thread : null}
+              source={diffSource}
+              onSourceChange={setDiffSource}
+              version={gitVersion}
+              onClose={toggleDiff}
+            />
+          ) : null}
+          {paletteOpen ? (
+            <CommandPalette items={paletteItems} onClose={() => setPaletteOpen(false)} />
+          ) : null}
+        </div>
+      </GitContext>
+    </LayoutContext>
+  );
+}

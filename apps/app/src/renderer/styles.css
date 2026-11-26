@@ -1,0 +1,297 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --font-sans:
+    "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Hiragino Sans",
+    "Yu Gothic UI", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --color-accent: #ff6a3d;
+  --color-accent-strong: #f04d1a;
+  --color-canvas: var(--bg);
+  --color-sidebar: var(--bg-sidebar);
+  --color-raised: var(--bg-raised);
+  --color-hover: var(--bg-hover);
+  --color-fg: var(--fg);
+  --color-dim: var(--fg-dim);
+  --color-faint: var(--fg-faint);
+  --color-line: var(--border);
+  --color-line-strong: var(--border-strong);
+}
+
+/* `--bg` and `--fg` are mirrored in `chromeColors()` in src/main/index.ts. */
+:root {
+  color-scheme: light;
+  --bg: #ffffff;
+  --bg-sidebar: #f6f6f4;
+  --bg-raised: #f8f8f7;
+  --bg-hover: #ebebe8;
+  --fg: #1a1a1c;
+  --fg-dim: #62626a;
+  --fg-faint: #8f8f97;
+  --border: #e5e5e1;
+  --border-strong: #cfcfca;
+  --shadow-pop: 0 12px 32px -8px rgb(0 0 0 / 0.18), 0 2px 6px rgb(0 0 0 / 0.06);
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.04), 0 8px 24px -12px rgb(0 0 0 / 0.12);
+}
+
+.dark {
+  color-scheme: dark;
+  --bg: #151517;
+  --bg-sidebar: #0f0f10;
+  --bg-raised: #1c1c1f;
+  --bg-hover: #27272b;
+  --fg: #ededf0;
+  --fg-dim: #a0a0a9;
+  --fg-faint: #6d6d76;
+  --border: #29292e;
+  --border-strong: #3b3b42;
+  --shadow-pop: 0 16px 40px -8px rgb(0 0 0 / 0.6), 0 2px 8px rgb(0 0 0 / 0.4);
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.3), 0 12px 32px -16px rgb(0 0 0 / 0.6);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+}
+
+button {
+  cursor: default;
+}
+
+:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-accent) 70%, transparent);
+  outline-offset: 1px;
+}
+
+/* These show focus another way: a caret, or the highlighted row of a menu. */
+textarea:focus-visible,
+input:focus-visible,
+[role="listbox"]:focus-visible {
+  outline: none;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--color-accent) 30%, transparent);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+/* The top bars double as the window's title bar. */
+.drag-region {
+  -webkit-app-region: drag;
+}
+
+.no-drag,
+.drag-region button,
+.drag-region a,
+.drag-region input {
+  -webkit-app-region: no-drag;
+}
+
+/* Room for the Windows caption buttons when they overlay the top bar. */
+.titlebar-inset {
+  padding-right: max(
+    0.75rem,
+    calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 0.5rem)
+  );
+}
+
+/* With the diff panel open, the caption buttons sit over the panel's header instead. */
+.diff-open main .titlebar-inset {
+  padding-right: 0.75rem;
+}
+
+.shadow-pop {
+  box-shadow: var(--shadow-pop);
+}
+
+.shadow-card {
+  box-shadow: var(--shadow-card);
+}
+
+@keyframes shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+/* Text that sweeps while the agent works. */
+.shimmer {
+  background: linear-gradient(90deg, var(--fg-faint) 35%, var(--fg) 50%, var(--fg-faint) 65%);
+  background-size: 200% 100%;
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  animation: shimmer 2.2s linear infinite;
+}
+
+/* The filled part of the effort slider: a dot grid that fades in toward the thumb. */
+.effort-fill {
+  background-image: radial-gradient(circle, var(--color-accent) 1.4px, transparent 1.8px);
+  background-size: 5px 5px;
+  background-position: center;
+  mask-image: linear-gradient(90deg, transparent, #000 70%);
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+
+.pop-in {
+  animation: pop-in 120ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shimmer,
+  .pop-in {
+    animation: none;
+  }
+
+  .shimmer {
+    color: var(--fg-dim);
+  }
+}
+
+.markdown {
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.markdown > * + * {
+  margin-top: 0.8em;
+}
+
+.markdown a {
+  color: var(--color-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.markdown ul {
+  list-style: disc;
+  padding-left: 1.4em;
+}
+
+.markdown ol {
+  list-style: decimal;
+  padding-left: 1.4em;
+}
+
+.markdown li + li {
+  margin-top: 0.25em;
+}
+
+.markdown li::marker {
+  color: var(--fg-faint);
+}
+
+.markdown h1,
+.markdown h2,
+.markdown h3,
+.markdown h4 {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.markdown * + h1,
+.markdown * + h2,
+.markdown * + h3 {
+  margin-top: 1.4em;
+}
+
+.markdown h1 {
+  font-size: 1.3em;
+}
+
+.markdown h2 {
+  font-size: 1.15em;
+}
+
+.markdown hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
+.markdown code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  background: var(--bg-hover);
+  border-radius: 5px;
+  padding: 0.12em 0.36em;
+}
+
+.markdown pre {
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.85em 1em;
+  overflow-x: auto;
+  line-height: 1.55;
+}
+
+.markdown pre code {
+  background: transparent;
+  padding: 0;
+  font-size: 12.5px;
+}
+
+.markdown blockquote {
+  border-left: 2px solid var(--border-strong);
+  padding-left: 0.9em;
+  color: var(--fg-dim);
+}
+
+.markdown table {
+  border-collapse: collapse;
+  font-size: 0.95em;
+  /* Keep words whole so a narrow column scrolls the table instead of splitting them. */
+  overflow-wrap: break-word;
+}
+
+.markdown .contains-task-list {
+  list-style: none;
+  padding-left: 0.2em;
+}
+
+.markdown .task-list-item input {
+  margin-right: 0.5em;
+  accent-color: var(--color-accent);
+}
+
+.markdown del {
+  color: var(--fg-dim);
+}
+
+.markdown th {
+  background: var(--bg-raised);
+  font-weight: 600;
+  text-align: left;
+}
+
+.markdown th,
+.markdown td {
+  border: 1px solid var(--border);
+  padding: 0.35em 0.7em;
+}

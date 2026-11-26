@@ -1,0 +1,263 @@
+import {
+  createClientHeaders,
+  fetchDeniUsage,
+  fetchFlixaModels,
+  getUsageSummary,
+  initiateDeviceAuth,
+  waitForDeviceAuth,
+  describeDeviceAuthKeyProblem,
+  usageUnitsToUsd,
+} from "@deniai/flixa-api-client";
+import {
+  CORE_TOOLS,
+  DEFAULT_COMPACT_TOKEN_THRESHOLD,
+  reviewCommandSafety,
+  runAgentLoop,
+  type AgentEvent,
+  type ResponsesClientConfig,
+} from "@deniai/flixa-core";
+import { createNodeToolHost } from "@deniai/flixa-core/node";
+import type { FlixaLoginEvent, FlixaUsage, ModelOption, ProviderStatus } from "../../shared/types";
+import { buildAgentInstructions } from "../prompts";
+import type { Secrets } from "../secrets";
+import { FLIXA_APPROVAL_MODES } from "./approval";
+import { toDataUrl } from "../attachments";
+import type { Provider, RunContext, RunOutcome } from "./types";
+
+export class FlixaProvider implements Provider {
+  readonly id = "flixa" as const;
+  readonly label = "Deni AI Flixa";
+  readonly kind = "flixa" as const;
+  private login: AbortController | null = null;
+
+  constructor(
+    private readonly secrets: Secrets,
+    private readonly version: string,
+  ) {}
+
+  private headers(): Record<string, string> {
+    return createClientHeaders({ kind: "app", version: this.version });
+  }
+
+  private async apiKey(): Promise<string | null> {
+    return (await this.secrets.get("flixaApiKey")) ?? process.env["FLIXA_API_KEY"] ?? null;
+  }
+
+  async status(): Promise<ProviderStatus> {
+    return (await this.apiKey())
+      ? { state: "ready" }
+      : { state: "signed_out", detail: "Sign in with your Deni AI account." };
+  }
+
+  async listModels(): Promise<ModelOption[]> {
+    const models = await fetchFlixaModels({
+      apiKey: (await this.apiKey()) ?? undefined,
+      headers: this.headers(),
+    });
+    // The server lists the default model first-class; keep it at the top.
+    return models
+      .toSorted((a, b) => Number(b.default) - Number(a.default))
+      .map((model) => {
+        const efforts = Array.isArray(model.efforts) ? model.efforts : undefined;
+        // Medium is the app's starting effort wherever the model accepts it.
+        const defaultEffort = efforts?.includes("medium") ? "medium" : efforts?.[0];
+        return {
+          id: model.id,
+          label: model.label,
+          efforts,
+          defaultEffort,
+          description: model.description || undefined,
+          usageTier: model.usageTier ?? undefined,
+          usageMultiplier: model.tokenUsageMultiplier,
+          contextWindow: model.contextWindow,
+          maxOutputTokens: model.maxOutputTokens,
+          plan: model.tier,
+        };
+      });
+  }
+
+  /** The account's plan and monthly usage pool; null when signed out. */
+  async usage(): Promise<FlixaUsage | null> {
+    const apiKey = await this.apiKey();
+    if (!apiKey) {
+      return null;
+    }
+    const info = await fetchDeniUsage({ apiKey, headers: this.headers() });
+    const summary = getUsageSummary(info);
+    const limit = summary?.limit ?? null;
+    const used = summary?.used ?? 0;
+    return {
+      plan: info.tier,
+      isTeam: info.isTeam,
+      limitUsd: limit === null ? null : usageUnitsToUsd(limit),
+      usedUsd: usageUnitsToUsd(used),
+      usedPercent:
+        limit === null || limit <= 0 ? null : Math.max(0, Math.min(100, (used / limit) * 100)),
+      periodEnd: summary?.periodEnd ?? info.periodEnd,
+      maxModeEnabled: info.maxModeEnabled,
+    };
+  }
+
+  /** Device login: show a code, wait for approval in the browser, store the key. */
+  async startLogin(onEvent: (event: FlixaLoginEvent) => void): Promise<void> {
+    this.login?.abort();
+    const controller = new AbortController();
+    this.login = controller;
+    try {
+      const session = await initiateDeviceAuth({ headers: this.headers() });
+      onEvent({
+        type: "code",
+        userCode: session.userCode,
+        verificationUrl: session.verificationUrl,
+      });
+      const outcome = await waitForDeviceAuth(session, {
+        headers: this.headers(),
+        signal: controller.signal,
+      });
+      if (outcome.status === "approved") {
+        await this.secrets.set("flixaApiKey", outcome.apiKey);
+        onEvent({ type: "done", ok: true });
+        return;
+      }
+      onEvent({ type: "done", ok: false, message: describeLoginFailure(outcome) });
+    } catch (error) {
+      onEvent({
+        type: "done",
+        ok: false,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      if (this.login === controller) {
+        this.login = null;
+      }
+    }
+  }
+
+  cancelLogin(): void {
+    this.login?.abort();
+    this.login = null;
+  }
+
+  async signOut(): Promise<void> {
+    await this.secrets.delete("flixaApiKey");
+  }
+
+  async run(context: RunContext): Promise<RunOutcome> {
+    const apiKey = await this.apiKey();
+    if (!apiKey) {
+      throw new Error("Sign in to Deni AI Flixa in Settings first.");
+    }
+    const client: ResponsesClientConfig = { apiKey, headers: this.headers() };
+    const { thread, project, signal } = context;
+    const host = createNodeToolHost({ workspaceRoot: project.path });
+    // Saved items hold references to attached images; the API gets them inline.
+    const history = await context.imageRefs.hydrate(context.state.flixaItems ?? [], "dataUrl");
+    const content =
+      context.images.length === 0
+        ? context.prompt
+        : [
+            ...(context.prompt ? [{ type: "input_text", text: context.prompt }] : []),
+            ...context.images.map((image) => ({
+              type: "input_image",
+              image_url: toDataUrl(image),
+            })),
+          ];
+
+    const result = await runAgentLoop({
+      client,
+      model: thread.model,
+      instructions: await buildAgentInstructions(project.path),
+      input: [...history, { role: "user", content }],
+      tools: CORE_TOOLS,
+      host,
+      approval: FLIXA_APPROVAL_MODES[thread.approval],
+      reasoningEffort: thread.effort,
+      signal,
+      requestApproval: (request) =>
+        context.requestApproval(request.call.callId, request.modelReason ?? request.reason),
+      reviewToolCall: (request) =>
+        reviewCommandSafety({
+          client,
+          model: thread.model,
+          command: String(request.call.input["command"] ?? ""),
+          reason: request.modelReason,
+          signal,
+        }),
+      compaction: { thresholdTokens: DEFAULT_COMPACT_TOKEN_THRESHOLD },
+      onEvent: (event) => forwardEvent(event, context),
+    });
+
+    return {
+      state: { ...context.state, flixaItems: context.imageRefs.dehydrate(result.items) },
+      status: result.stopReason === "cancelled" ? "cancelled" : "completed",
+    };
+  }
+}
+
+function forwardEvent(event: AgentEvent, context: RunContext): void {
+  switch (event.type) {
+    case "text_delta":
+      context.emit({ type: "text_delta", delta: event.delta });
+      return;
+    case "reasoning_delta":
+      context.emit({ type: "reasoning_delta", delta: event.delta });
+      return;
+    case "tool_call_started":
+      context.emit({
+        type: "tool_started",
+        callId: event.call.callId,
+        name: event.call.name,
+        title: event.call.title === event.call.name ? event.call.summary : event.call.title,
+      });
+      return;
+    case "safety_review_finished":
+      if (!event.review.safe) {
+        context.emit({
+          type: "tool_output",
+          callId: event.call.callId,
+          output: `Safety review: ${event.review.reason}`,
+        });
+      }
+      return;
+    case "tool_output":
+      context.emit({ type: "tool_output", callId: event.call.callId, output: event.output });
+      return;
+    case "tool_call_finished":
+      context.emit({
+        type: "tool_finished",
+        callId: event.call.callId,
+        status: event.denied ? "denied" : event.result.ok ? "done" : "failed",
+        output: event.result.displayOutput ?? event.result.output,
+        note: event.denialReason,
+      });
+      return;
+    case "usage":
+      context.emit({
+        type: "usage",
+        inputTokens: event.usage.input_tokens,
+        outputTokens: event.usage.output_tokens,
+      });
+      return;
+    default:
+      return;
+  }
+}
+
+function describeLoginFailure(
+  outcome: Exclude<Awaited<ReturnType<typeof waitForDeviceAuth>>, { status: "approved" }>,
+): string {
+  switch (outcome.status) {
+    case "api_key_unavailable":
+    case "api_key_limit_reached":
+      return describeDeviceAuthKeyProblem(outcome);
+    case "invalid_code":
+      return "The sign-in code was not accepted. Try again.";
+    case "expired":
+    case "timed_out":
+      return "The sign-in code expired. Try again.";
+    case "cancelled":
+      return "Sign-in was cancelled.";
+    case "error":
+      return outcome.error instanceof Error ? outcome.error.message : "Sign-in failed.";
+  }
+}

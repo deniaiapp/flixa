@@ -1,0 +1,72 @@
+# Agent guide for apps/app
+
+Electron app (`@deniai/flixa-app`, private): main process in `src/main`, sandboxed
+preload in `src/preload`, React 19 + Tailwind 4 renderer in `src/renderer`, and code both
+sides share in `src/shared`. See `README.md` for features, privacy, and commands.
+
+## Layout
+
+- `src/shared/ipc.ts` — the `window.flixa` API (`AppApi`) and its channel names. Add a
+  method there, in `src/main/ipc.ts` (with input checks), and it is exposed automatically.
+- `src/shared/reducer.ts` — `applyRunEvent`, used by both the main process (saved thread)
+  and the renderer (live view). Change run events here first.
+- `src/main/runs.ts` — one run per thread, approvals, throttled saves, the in-memory queue
+  of follow-ups (`queue_changed` events; `Thread.queued` is filled in by `ipc.ts` and never
+  saved), and the notices `index.ts` turns into system notifications.
+- `src/main/git.ts` — everything that runs `git` (no shell, no network commands): status,
+  branches, checkout, commit, and `snapshotTree`, which writes the working folder as a tree
+  through a temporary index. `runs.ts` takes one snapshot before and after each turn
+  (`checkpoint` events → `AssistantMessage.checkpoint`). The renderer parses diffs in
+  `src/renderer/lib/diff.ts` and shows them in `components/DiffPanel.tsx`; git state reaches
+  components through `GitContext` (`components/GitControls.tsx`).
+- `src/main/rewind.ts` — rewinding a thread to a user message: cuts the transcript and the
+  provider state (`TurnCheckpoint.stateMark` for Flixa items and API messages; agents drop
+  their session and get `ProviderState.carryOver`, which `runs.ts` sends ahead of the next
+  message). Files go back through `restoreSnapshot` in `git.ts`.
+- `src/main/attachments.ts` — images attached to messages: checks, files under
+  `attachments/<threadId>/`, and `ImageRefs`, which keeps image data out of saved provider
+  state (`flixa-attachment:<thread>/<image>` references on disk, inline data only while a
+  run is in progress). Providers get `RunContext.images` and `RunContext.imageRefs`; each
+  one passes images in its own format (Responses `input_image`, AI SDK `image` parts,
+  Claude Code image blocks in a streamed user message, Codex `localImage`, ACP `image`).
+- `src/main/files.ts` — the file list and ranking behind `@` mentions
+  (`src/renderer/lib/mentions.ts` finds and replaces the mention in the text box).
+- `src/main/editors.ts` — "Open in editor": editors found on PATH and how they are started.
+- `src/main/providers/` — one class per provider behind the `Provider` interface, looked
+  up through `registry.ts` (built-ins plus the ACP agents in Settings, ids `acp:<id>`):
+  - `flixa.ts` — `runAgentLoop` from `@deniai/flixa-core`.
+  - `api.ts` — the API-key providers (Anthropic, OpenAI, Google, OpenRouter,
+    OpenAI-compatible): an AI SDK loop over the same core tools and `needsApproval`. Add a
+    provider by adding a spec there and its id to `API_PROVIDER_IDS`.
+  - `codex.ts` — one shared `codex app-server` process (JSON-RPC over stdio, `jsonrpc.ts`);
+    `thread/start|resume`, `turn/start|interrupt`, and the `*/requestApproval` requests.
+    Regenerate protocol types with `codex app-server generate-ts --out <dir>` when
+    updating.
+  - `claude-code.ts` — Claude Agent SDK `query()` with `canUseTool`.
+  - `acp.ts` — Agent Client Protocol client (`@agentclientprotocol/sdk`), one agent process
+    per thread, file access limited to the project with core's `resolveGuardedPath`.
+- `src/main/executables.ts` — finds CLIs on PATH; npm `.cmd` shims on Windows run their
+  JavaScript entry with Electron as Node.js (`ELECTRON_RUN_AS_NODE`).
+- `src/main/store.ts` / `secrets.ts` — JSON files and `safeStorage`-encrypted keys in the
+  app data folder.
+
+## Rules
+
+- **No telemetry.** Never add analytics, crash/error reporting, auto-update, or "phone
+  home" code or packages; `scripts/check-no-telemetry.mjs` (part of `pnpm test`) enforces
+  the obvious cases. New network calls must be ones the user asked for, and must be listed
+  in the README privacy table. Agents the app starts get their documented telemetry
+  switches turned off (`CODEX_PRIVACY_CONFIG`, `CLAUDE_CODE_PRIVACY_ENV`).
+- Agent providers never read, store, or forward the agent's own credentials; sign-in runs
+  through the agent's own flow.
+- Keep the renderer sandboxed: no Node.js in `src/renderer`, everything through
+  `window.flixa`. Validate every IPC argument in `src/main/ipc.ts`.
+- Flixa base URLs and client headers come from `@deniai/flixa-api-client`
+  (`createClientHeaders({ kind: "app" })`); do not hand-write them.
+- Keep `@anthropic-ai/claude-agent-sdk` external in `scripts/build-electron.mjs`; it spawns
+  Claude Code from its own package folder. Everything else is bundled (devDependencies).
+
+## Checks
+
+`pnpm --filter @deniai/flixa-app run typecheck | lint | test | build`. For UI or
+provider changes, also run the app (`dev`, or `build` then `start`) and exercise a thread.

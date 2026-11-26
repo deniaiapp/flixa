@@ -1,0 +1,446 @@
+import { useContext, useEffect, useRef, useState } from "react";
+import Markdown, { type Components } from "react-markdown";
+import remarkGfm from "remark-gfm";
+import type {
+  AssistantMessage,
+  AssistantPart,
+  ChatMessage,
+  ImageAttachment,
+  ToolPart,
+} from "../../shared/types";
+import { api } from "../lib/api";
+import { formatTokens } from "../lib/format";
+import { CopyButton } from "./CopyButton";
+import { GitContext } from "./GitControls";
+import {
+  AlertIcon,
+  ArrowDownIcon,
+  BanIcon,
+  CheckIcon,
+  ChevronRightIcon,
+  DiffIcon,
+  RewindIcon,
+  SpinnerIcon,
+  XIcon,
+} from "./Icons";
+
+/** GitHub-flavored Markdown: tables, task lists, strikethrough, and bare links. */
+const MARKDOWN_PLUGINS = [remarkGfm];
+
+/** A code block with a copy button that appears on hover. */
+function CodeBlock({ node: _node, ...props }: React.ComponentProps<"pre"> & { node?: unknown }) {
+  const ref = useRef<HTMLPreElement>(null);
+  return (
+    <div className="group/code relative">
+      <pre ref={ref} {...props} />
+      <CopyButton
+        label="Copy code"
+        getText={() => ref.current?.textContent ?? ""}
+        className="absolute top-1.5 right-1.5 bg-raised opacity-0 group-focus-within/code:opacity-100 group-hover/code:opacity-100"
+      />
+    </div>
+  );
+}
+
+const MARKDOWN_COMPONENTS: Components = {
+  pre: CodeBlock,
+  // A wide table scrolls on its own instead of stretching the message column.
+  table: ({ node: _node, ...props }) => (
+    <div className="overflow-x-auto">
+      <table {...props} />
+    </div>
+  ),
+};
+
+/** Shown next to a tool call that is not simply done. */
+const STATUS_LABELS: Partial<Record<ToolPart["status"], string>> = {
+  pending_approval: "Needs approval",
+  running: "Running",
+  failed: "Failed",
+  denied: "Denied",
+};
+
+function StatusIcon({ status }: { status: ToolPart["status"] }) {
+  switch (status) {
+    case "pending_approval":
+      return <AlertIcon className="h-3.5 w-3.5 text-amber-500" />;
+    case "running":
+      return <SpinnerIcon className="h-3.5 w-3.5 text-accent" />;
+    case "done":
+      return <CheckIcon className="h-3.5 w-3.5 text-emerald-500" />;
+    case "failed":
+      return <XIcon className="h-3.5 w-3.5 text-red-500" />;
+    case "denied":
+      return <BanIcon className="h-3.5 w-3.5 text-faint" />;
+  }
+}
+
+function ToolRow({ part }: { part: ToolPart }) {
+  const [open, setOpen] = useState(false);
+  const [responding, setResponding] = useState(false);
+  const respond = async (approved: boolean) => {
+    if (!part.approvalId) {
+      return;
+    }
+    setResponding(true);
+    try {
+      await api.respondApproval(part.approvalId, approved);
+    } finally {
+      setResponding(false);
+    }
+  };
+  const hasOutput = Boolean(part.output?.trim());
+  const pending = part.status === "pending_approval";
+  const statusLabel = STATUS_LABELS[part.status];
+
+  return (
+    <div className={pending ? "bg-amber-500/8" : ""}>
+      <button
+        type="button"
+        onClick={() => setOpen((value) => !value)}
+        disabled={!hasOutput}
+        aria-expanded={hasOutput ? open : undefined}
+        className="group/tool flex h-9 w-full items-center gap-2.5 px-3 text-left enabled:hover:bg-hover/60"
+      >
+        <StatusIcon status={part.status} />
+        <span className="min-w-0 flex-1 truncate font-mono text-[12px]">{part.title}</span>
+        {statusLabel ? (
+          <span className="shrink-0 text-[11px] text-faint">{statusLabel}</span>
+        ) : null}
+        {hasOutput ? (
+          <ChevronRightIcon
+            className={`h-3.5 w-3.5 text-faint transition-transform ${open ? "rotate-90" : ""}`}
+          />
+        ) : null}
+      </button>
+      {pending ? (
+        <div className="flex items-center gap-2 px-3 pb-2.5">
+          <span className="min-w-0 flex-1 text-[12px] text-dim">{part.note}</span>
+          <button
+            type="button"
+            disabled={responding}
+            onClick={() => void respond(false)}
+            className="h-7 rounded-md border border-line-strong px-3 text-[12px] hover:bg-hover disabled:opacity-50"
+          >
+            Deny
+          </button>
+          <button
+            type="button"
+            disabled={responding}
+            onClick={() => void respond(true)}
+            className="h-7 rounded-md bg-accent px-3 text-[12px] font-medium text-white hover:bg-accent-strong disabled:opacity-50"
+          >
+            Allow
+          </button>
+        </div>
+      ) : null}
+      {part.status === "denied" && part.note ? (
+        <p className="px-3 pb-2 pl-[2.375rem] text-[12px] text-dim">{part.note}</p>
+      ) : null}
+      {open && hasOutput ? (
+        <pre className="max-h-80 overflow-auto border-t border-line bg-canvas px-3 py-2.5 font-mono text-[12px] leading-relaxed whitespace-pre-wrap text-dim">
+          {part.output}
+        </pre>
+      ) : null}
+    </div>
+  );
+}
+
+function Reasoning({ text, live }: { text: string; live: boolean }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="text-[13px] text-dim">
+      <button
+        type="button"
+        onClick={() => setOpen((value) => !value)}
+        aria-expanded={open}
+        className="-ml-1 flex h-6 items-center gap-1 rounded-md px-1 hover:text-fg"
+      >
+        <span className={live ? "shimmer" : ""}>{live ? "Thinking…" : "Thought"}</span>
+        <ChevronRightIcon
+          className={`h-3 w-3 text-faint transition-transform ${open ? "rotate-90" : ""}`}
+        />
+      </button>
+      {open ? (
+        <p className="mt-1.5 border-l-2 border-line pl-3 leading-relaxed whitespace-pre-wrap">
+          {text}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+type Block =
+  | { kind: "part"; index: number; part: Exclude<AssistantPart, ToolPart> }
+  | { kind: "tools"; index: number; parts: ToolPart[] };
+
+/** Consecutive tool calls share one list, like a work log. */
+function groupParts(parts: AssistantPart[]): Block[] {
+  const blocks: Block[] = [];
+  parts.forEach((part, index) => {
+    const last = blocks.at(-1);
+    if (part.type !== "tool") {
+      blocks.push({ kind: "part", index, part });
+    } else if (last?.kind === "tools") {
+      last.parts.push(part);
+    } else {
+      blocks.push({ kind: "tools", index, parts: [part] });
+    }
+  });
+  return blocks;
+}
+
+/** Attachments already read from disk, so scrolling and re-renders do not read them again. */
+const attachmentUrls = new Map<string, Promise<string | null>>();
+
+function loadAttachment(threadId: string, imageId: string): Promise<string | null> {
+  const key = `${threadId}/${imageId}`;
+  let url = attachmentUrls.get(key);
+  if (!url) {
+    url = api.readAttachment(threadId, imageId).catch(() => null);
+    attachmentUrls.set(key, url);
+  }
+  return url;
+}
+
+/** One attached image; click to see it larger. */
+function AttachedImage({ threadId, image }: { threadId: string; image: ImageAttachment }) {
+  const [url, setUrl] = useState<string | null | undefined>(undefined);
+  const [zoomed, setZoomed] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    void loadAttachment(threadId, image.id).then((loaded) => {
+      if (!cancelled) setUrl(loaded);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [threadId, image.id]);
+
+  if (!url) {
+    return (
+      <span
+        className="flex h-24 w-24 items-center justify-center rounded-xl border border-line bg-raised px-2 text-center text-[11px] text-faint"
+        title={image.name}
+      >
+        {url === null ? "Image not found" : ""}
+      </span>
+    );
+  }
+  return (
+    <>
+      <button
+        type="button"
+        aria-label={`View ${image.name}`}
+        title={image.name}
+        onClick={() => setZoomed(true)}
+        className="overflow-hidden rounded-xl border border-line"
+      >
+        <img src={url} alt={image.name} className="block max-h-44 max-w-64 object-cover" />
+      </button>
+      {zoomed ? (
+        <div
+          role="dialog"
+          aria-label={image.name}
+          tabIndex={-1}
+          ref={(element) => element?.focus()}
+          onClick={() => setZoomed(false)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") setZoomed(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-10 outline-none"
+        >
+          <img src={url} alt={image.name} className="max-h-full max-w-full rounded-lg" />
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+/** The reply's prose, without reasoning and tool output. */
+function replyText(message: AssistantMessage): string {
+  return message.parts
+    .filter((part) => part.type === "text")
+    .map((part) => part.text.trim())
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+function AssistantBlock({ message }: { message: AssistantMessage }) {
+  const live = message.status === "running";
+  const lastIndex = message.parts.length - 1;
+  const git = useContext(GitContext);
+  const { before, after } = message.checkpoint ?? {};
+  const changedFiles = Boolean(before && after && before !== after);
+  return (
+    <div className="flex flex-col gap-3">
+      {groupParts(message.parts).map((block) => {
+        if (block.kind === "tools") {
+          return (
+            <div
+              key={block.index}
+              className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised text-[13px]"
+            >
+              {block.parts.map((part) => (
+                <ToolRow key={part.callId} part={part} />
+              ))}
+            </div>
+          );
+        }
+        return block.part.type === "text" ? (
+          <div key={block.index} className="markdown">
+            <Markdown remarkPlugins={MARKDOWN_PLUGINS} components={MARKDOWN_COMPONENTS}>
+              {block.part.text}
+            </Markdown>
+          </div>
+        ) : (
+          <Reasoning
+            key={block.index}
+            text={block.part.text}
+            live={live && block.index === lastIndex}
+          />
+        );
+      })}
+      {live && message.parts.length === 0 ? (
+        <span className="shimmer self-start text-[13px]">Working…</span>
+      ) : null}
+      {message.status === "failed" ? (
+        <div className="flex gap-2.5 rounded-xl border border-red-500/30 bg-red-500/8 px-3.5 py-2.5 text-[13px] text-red-600 dark:text-red-400">
+          <AlertIcon className="mt-0.5 h-4 w-4" />
+          <span className="min-w-0 whitespace-pre-wrap">{message.error ?? "The run failed."}</span>
+        </div>
+      ) : null}
+      {!live ? (
+        <div className="flex items-center gap-1.5">
+          {replyText(message) ? (
+            <CopyButton label="Copy reply" getText={() => replyText(message)} className="-ml-1" />
+          ) : null}
+          <span
+            className="text-[11px] text-faint"
+            title={
+              message.usage?.inputTokens === undefined
+                ? undefined
+                : "Token counts are for the turn's last model call."
+            }
+          >
+            {message.status === "cancelled" ? "Stopped · " : ""}
+            {message.providerLabel ?? message.provider} · {message.model}
+            {message.usage?.inputTokens !== undefined
+              ? ` · ${formatTokens(message.usage.inputTokens)} in`
+              : ""}
+            {message.usage?.outputTokens !== undefined
+              ? ` · ${formatTokens(message.usage.outputTokens)} out`
+              : ""}
+            {message.usage?.costUsd !== undefined ? ` · $${message.usage.costUsd.toFixed(4)}` : ""}
+          </span>
+          {changedFiles ? (
+            <button
+              type="button"
+              onClick={() => git.showTurn(message.id)}
+              title="Show what this turn changed"
+              className="flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-dim hover:bg-hover hover:text-fg"
+            >
+              <DiffIcon className="h-3 w-3" />
+              Changes
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function MessageList({
+  threadId,
+  messages,
+  onRewind,
+}: {
+  threadId: string;
+  messages: ChatMessage[];
+  /** Rewind the thread to a user message. Left out while a run is in progress. */
+  onRewind?: (messageId: string) => void;
+}) {
+  const endRef = useRef<HTMLDivElement>(null);
+  const stickRef = useRef(true);
+  const [atBottom, setAtBottom] = useState(true);
+
+  useEffect(() => {
+    if (stickRef.current) {
+      endRef.current?.scrollIntoView({ block: "end" });
+    }
+  }, [messages]);
+
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <div
+        onScroll={(event) => {
+          const element = event.currentTarget;
+          const near = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+          stickRef.current = near;
+          setAtBottom(near);
+        }}
+        className="min-h-0 flex-1 overflow-y-auto"
+      >
+        <div className="mx-auto flex max-w-3xl flex-col gap-6 px-6 pt-6 pb-8">
+          {messages.map((message) =>
+            message.role === "user" ? (
+              <div key={message.id} className="group/user flex flex-col items-end gap-1.5">
+                {message.images?.length ? (
+                  <div className="flex max-w-[80%] flex-wrap justify-end gap-1.5">
+                    {message.images.map((image) => (
+                      <AttachedImage key={image.id} threadId={threadId} image={image} />
+                    ))}
+                  </div>
+                ) : null}
+                {message.text || onRewind ? (
+                  <div className="flex w-full items-end justify-end gap-1">
+                    {onRewind ? (
+                      <button
+                        type="button"
+                        aria-label="Rewind to this message"
+                        title="Rewind to this message…"
+                        onClick={() => onRewind(message.id)}
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-faint opacity-0 group-focus-within/user:opacity-100 group-hover/user:opacity-100 hover:bg-hover hover:text-fg"
+                      >
+                        <RewindIcon className="h-3.5 w-3.5" />
+                      </button>
+                    ) : null}
+                    {message.text ? (
+                      <CopyButton
+                        label="Copy message"
+                        getText={() => message.text}
+                        className="opacity-0 group-focus-within/user:opacity-100 group-hover/user:opacity-100"
+                      />
+                    ) : null}
+                    {message.text ? (
+                      <div className="max-w-[80%] rounded-2xl rounded-br-md border border-line bg-raised px-4 py-2.5 leading-relaxed whitespace-pre-wrap">
+                        {message.text}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <AssistantBlock key={message.id} message={message} />
+            ),
+          )}
+          <div ref={endRef} />
+        </div>
+      </div>
+      {atBottom ? null : (
+        <button
+          type="button"
+          aria-label="Scroll to the latest message"
+          title="Scroll to bottom"
+          onClick={() => {
+            stickRef.current = true;
+            endRef.current?.scrollIntoView({ block: "end", behavior: "smooth" });
+          }}
+          className="shadow-pop absolute bottom-3 left-1/2 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full border border-line bg-canvas text-dim hover:text-fg"
+        >
+          <ArrowDownIcon className="h-4 w-4" />
+        </button>
+      )}
+    </div>
+  );
+}

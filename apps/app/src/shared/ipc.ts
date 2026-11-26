@@ -1,0 +1,186 @@
+import type {
+  ApiProviderId,
+  ApprovalLevel,
+  DiffResult,
+  DiffSource,
+  EditorInfo,
+  GitStatus,
+  FlixaLoginEvent,
+  FlixaUsage,
+  ModelOption,
+  NewImage,
+  Project,
+  ProviderId,
+  ProviderInfo,
+  ProviderStatus,
+  Settings,
+  Thread,
+  ThreadEvent,
+  ThreadSummary,
+} from "./types";
+
+export interface AppInfo {
+  name: string;
+  version: string;
+  platform: string;
+  electron: string;
+}
+
+export interface CreateThreadInput {
+  projectId: string;
+  provider: ProviderId;
+  model: string;
+  approval: ApprovalLevel;
+  effort?: string;
+}
+
+export interface UpdateThreadInput {
+  model?: string;
+  approval?: ApprovalLevel;
+  /** `null` clears the effort. */
+  effort?: string | null;
+  title?: string;
+  pinned?: boolean;
+  archived?: boolean;
+}
+
+export interface RewindOutcome {
+  thread: Thread;
+  /** The removed message's text, to edit and send again. */
+  text: string;
+  /** Files changed by restoring the project folder; null when files were left alone. */
+  filesChanged: number | null;
+  /** Snapshot of the folder just before the restore; restoring it undoes the restore. */
+  undoTree: string | null;
+}
+
+/** The API the preload script exposes on `window.flixa`. */
+export interface AppApi {
+  appInfo(): Promise<AppInfo>;
+  openExternal(url: string): Promise<void>;
+  /** Copy text to the clipboard (the sandboxed renderer has no clipboard permission). */
+  copyText(text: string): Promise<void>;
+  /** The file manager plus the editors found on PATH. */
+  listEditors(): Promise<EditorInfo[]>;
+  /** Open a project folder in the file manager (`file-manager`) or an editor. */
+  openProjectIn(projectId: string, editorId: string): Promise<void>;
+
+  getSettings(): Promise<Settings>;
+  updateSettings(patch: Partial<Settings>): Promise<Settings>;
+
+  listProjects(): Promise<Project[]>;
+  addProject(): Promise<Project | null>;
+  removeProject(projectId: string): Promise<void>;
+
+  listThreads(): Promise<ThreadSummary[]>;
+  getThread(threadId: string): Promise<Thread | null>;
+  createThread(input: CreateThreadInput): Promise<Thread>;
+  updateThread(threadId: string, input: UpdateThreadInput): Promise<Thread>;
+  deleteThread(threadId: string): Promise<void>;
+  /** Starts a run, or queues the message when the thread is already running. */
+  sendMessage(threadId: string, text: string, images?: NewImage[]): Promise<void>;
+  /** An attached image as a data URL; null when its file is gone. */
+  readAttachment(threadId: string, imageId: string): Promise<string | null>;
+  /** Project files matching what was typed after `@`, best first. */
+  searchFiles(projectId: string, query: string): Promise<string[]>;
+  /**
+   * Remove a user message and everything after it. With `restoreFiles`, the project folder
+   * goes back to how it was before that message. Refused while the thread is running.
+   */
+  rewindThread(threadId: string, messageId: string, restoreFiles: boolean): Promise<RewindOutcome>;
+  /** Make the project folder match a snapshot (used to undo a rewind's restore). */
+  restoreFiles(projectId: string, tree: string): Promise<number>;
+  removeQueuedMessage(threadId: string, messageId: string): Promise<void>;
+  /** Send a queued message now; only when the thread is idle. */
+  sendQueuedMessage(threadId: string, messageId: string): Promise<void>;
+  stopRun(threadId: string): Promise<void>;
+  respondApproval(approvalId: string, approved: boolean): Promise<void>;
+
+  /** Branch and changed files of the project folder. */
+  gitStatus(projectId: string): Promise<GitStatus>;
+  gitBranches(projectId: string): Promise<string[]>;
+  /** Switch branches, or create one from the current commit. Refused while a run is in progress. */
+  gitCheckout(projectId: string, branch: string, create: boolean): Promise<void>;
+  gitDiff(projectId: string, source: DiffSource): Promise<DiffResult>;
+  /** Stage everything and commit. Resolves to the new commit's short id and subject. */
+  gitCommit(projectId: string, message: string): Promise<string>;
+
+  listProviders(): Promise<ProviderInfo[]>;
+  providerStatus(provider: ProviderId): Promise<ProviderStatus>;
+  /** projectId: the project the list is shown for (Claude Code reads its settings). */
+  listModels(provider: ProviderId, projectId?: string): Promise<ModelOption[]>;
+  startFlixaLogin(): Promise<void>;
+  cancelFlixaLogin(): Promise<void>;
+  signOutFlixa(): Promise<void>;
+  /** Plan and usage pool of the signed-in Deni AI account; null when signed out. */
+  flixaUsage(): Promise<FlixaUsage | null>;
+  /** Opens Codex's own ChatGPT sign-in in the browser; resolves when it finishes. */
+  startCodexLogin(): Promise<{ ok: boolean; error: string | null }>;
+  signOutCodex(): Promise<void>;
+  setApiKey(provider: ApiProviderId, key: string): Promise<void>;
+  clearApiKey(provider: ApiProviderId): Promise<void>;
+
+  onThreadEvent(listener: (event: ThreadEvent) => void): () => void;
+  onThreadsChanged(listener: () => void): () => void;
+  onFlixaLogin(listener: (event: FlixaLoginEvent) => void): () => void;
+  /** A provider's sign-in or configuration changed; refresh its status. */
+  onProvidersChanged(listener: () => void): () => void;
+}
+
+/** Push channels from the main process to the renderer. */
+export const PUSH_CHANNELS = {
+  threadEvent: "flixa:thread-event",
+  threadsChanged: "flixa:threads-changed",
+  flixaLogin: "flixa:flixa-login",
+  providersChanged: "flixa:providers-changed",
+} as const;
+
+/** Request/response methods; each is invoked on the channel `flixa:<method>`. */
+export const INVOKE_METHODS = [
+  "appInfo",
+  "openExternal",
+  "copyText",
+  "listEditors",
+  "openProjectIn",
+  "getSettings",
+  "updateSettings",
+  "listProjects",
+  "addProject",
+  "removeProject",
+  "listThreads",
+  "getThread",
+  "createThread",
+  "updateThread",
+  "deleteThread",
+  "sendMessage",
+  "readAttachment",
+  "searchFiles",
+  "rewindThread",
+  "restoreFiles",
+  "removeQueuedMessage",
+  "sendQueuedMessage",
+  "stopRun",
+  "respondApproval",
+  "gitStatus",
+  "gitBranches",
+  "gitCheckout",
+  "gitDiff",
+  "gitCommit",
+  "listProviders",
+  "providerStatus",
+  "listModels",
+  "startFlixaLogin",
+  "cancelFlixaLogin",
+  "signOutFlixa",
+  "flixaUsage",
+  "startCodexLogin",
+  "signOutCodex",
+  "setApiKey",
+  "clearApiKey",
+] as const satisfies readonly (keyof AppApi)[];
+
+export type InvokeMethod = (typeof INVOKE_METHODS)[number];
+
+export function invokeChannel(method: InvokeMethod): string {
+  return `flixa:${method}`;
+}

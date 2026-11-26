@@ -14,6 +14,7 @@ vitest, esbuild.
 | `apps/zed`               | `@deniai/flixa-zed` (npm)            | ACP agent for Zed. ACP Registry metadata lives in `apps/zed/acp-registry/`.       |
 | `apps/openclaw-flixa`    | `@deniai/openclaw-flixa` (npm)       | OpenClaw CLI backend; its version follows `apps/cli/package.json`.                |
 | `apps/backend`           | `@deniai/flixa-backend` (private)    | Hono API at `flixa-api.deniai.app` (Docker image). See `apps/backend/AGENTS.md`.  |
+| `apps/app`               | `@deniai/flixa-app` (private)        | Flixa App (Electron): Flixa, Codex, Claude Code, API keys, ACP. No telemetry.     |
 | `packages/api-client`    | `@deniai/flixa-api-client` (private) | Shared API client. Consumed as TypeScript source and bundled into each app.       |
 | `packages/core`          | `@deniai/flixa-core` (private)       | Shared agent tools, tool hosts, approval policy, and agent loop. Bundled too.     |
 | `skills/flixa-ship`      | ClawHub skill                        | Published together with the CLI.                                                  |
