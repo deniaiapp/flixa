@@ -133,6 +133,14 @@ describe("client headers", () => {
     });
   });
 
+  it("matches the Flixa App headers", () => {
+    expect(createClientHeaders({ kind: "app", version: "0.1.0", platform: "darwin" })).toEqual({
+      "User-Agent": "flixa-app/0.1.0 (darwin)",
+      "x-flixa-client": "app/0.1.0 (darwin)",
+      "x-client": "flixa-app",
+    });
+  });
+
   it("re-applies client headers last in the fetch wrapper", async () => {
     const { fetch, requests } = mockFetch(jsonResponse(200, {}));
     const clientFetch = createClientFetch({ "User-Agent": "flixa-zed/1" }, fetch);

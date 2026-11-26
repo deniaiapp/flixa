@@ -1,7 +1,7 @@
 type FetchInput = Parameters<typeof fetch>[0];
 type FetchHeadersInit = NonNullable<RequestInit["headers"]>;
 
-export type FlixaClientKind = "cli" | "vscode" | "zed";
+export type FlixaClientKind = "cli" | "vscode" | "zed" | "app";
 
 export interface FlixaClientIdentity {
   kind: FlixaClientKind;
@@ -17,6 +17,7 @@ export const FLIXA_CLIENT_IDS: Readonly<Record<FlixaClientKind, string>> = {
   cli: "flixa-cli",
   vscode: "flixa-vscode",
   zed: "flixa-zed",
+  app: "flixa-app",
 };
 
 function currentProcess(): { platform?: string; arch?: string } {
@@ -52,6 +53,12 @@ export function createClientHeaders(identity: FlixaClientIdentity): Record<strin
       return {
         "User-Agent": `${clientId}/${version}`,
         "x-flixa-client": `zed/${version}`,
+        "x-client": clientId,
+      };
+    case "app":
+      return {
+        "User-Agent": `${clientId}/${version} (${platform})`,
+        "x-flixa-client": `app/${version} (${platform})`,
         "x-client": clientId,
       };
   }
