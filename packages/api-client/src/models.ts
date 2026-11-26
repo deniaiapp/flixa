@@ -17,7 +17,7 @@ export interface FlixaModel {
   efforts: string[] | false | undefined;
   contextWindow?: number;
   maxOutputTokens?: number;
-  /** Usage tier: 1 = 1x, 2 = 1.5x, 3 = 2x, 4 = 3x, 5+ = premium. Null when not reported. */
+  /** Usage tier: 1 = 1x, 2 = 2x, 3 = 4x, 4 = 8x, 5 = 16x; 4+ = premium. Null when not reported. */
   usageTier: number | null;
   tier: FlixaModelTier;
   premium: boolean;

@@ -39,7 +39,7 @@ export interface ModelAccessDefinition {
   description?: string;
   tags?: string[];
   tokenUsageMultiplier?: number;
-  /** Usage tier from the Flixa API: Tier 1 = 1x, 2 = 1.5x, 3 = 2x, 4 = 3x, 5+ = premium. */
+  /** Usage tier from the Flixa API: Tier 1 = 1x, 2 = 2x, 3 = 4x, 4 = 8x, 5 = 16x; 4+ = premium. */
   usageTier?: number;
   reasoningEfforts?: ModelReasoningEfforts;
   default?: boolean;
