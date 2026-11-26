@@ -31,11 +31,25 @@ const SUMMARY_ACK =
 
 export type SummaryGenerator = (system: string, prompt: string) => Promise<string>;
 
-/** Rough token estimate: ~4 characters per token for mixed code and text. */
+/** What an inline image counts as; its base64 length says nothing about its token cost. */
+const INLINE_IMAGE_TOKENS = 1500;
+const INLINE_IMAGE_PATTERN = /data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]*/gi;
+
+/**
+ * Rough token estimate: ~4 characters per token for mixed code and text. Inline images
+ * (`data:image/…;base64,…` URLs) count as a fixed amount each.
+ */
 export function estimateTokens(value: unknown): number {
   try {
-    const serialized = typeof value === "string" ? value : JSON.stringify(value ?? "");
-    return serialized ? Math.ceil(serialized.length / 4) : 0;
+    let serialized = typeof value === "string" ? value : JSON.stringify(value ?? "");
+    let images = 0;
+    if (serialized.includes(";base64,")) {
+      serialized = serialized.replace(INLINE_IMAGE_PATTERN, () => {
+        images += 1;
+        return "";
+      });
+    }
+    return (serialized ? Math.ceil(serialized.length / 4) : 0) + images * INLINE_IMAGE_TOKENS;
   } catch {
     return 0;
   }
