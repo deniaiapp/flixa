@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -58,7 +58,9 @@ describe("nativeCodexLaunch", () => {
 
   function install(layout: "bin" | "codex") {
     // pnpm's layout: the platform package sits beside the main package.
-    const scope = join(mkdtempSync(join(tmpdir(), "flixa-codex-")), "node_modules", "@openai");
+    // The real path: on macOS the temporary folder is a link, and the launch is resolved.
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "flixa-codex-")));
+    const scope = join(root, "node_modules", "@openai");
     const script = join(scope, "codex", "bin", "codex.js");
     const binary = join(
       scope,
