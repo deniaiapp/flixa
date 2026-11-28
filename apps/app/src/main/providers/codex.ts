@@ -1,13 +1,15 @@
 import { spawn } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
-import type { ApprovalLevel, ModelOption, ProviderStatus } from "../../shared/types";
+import type { ApprovalLevel, ModelOption, ProviderId, ProviderStatus } from "../../shared/types";
 import type { RunImage } from "../attachments";
-import { describeLaunch, resolveCli, type Launch } from "../executables";
+import { describeLaunch, mergeEnv, resolveCli, type Launch } from "../executables";
 import { RpcError, StdioRpc } from "../jsonrpc";
 import { cleanTitle, pickLightModel, TITLE_INSTRUCTIONS, titleRequest } from "../titles";
 import {
   errorMessage,
+  NO_ENV,
+  type EnvSource,
   type Provider,
   type RunContext,
   type RunOutcome,
@@ -386,9 +388,10 @@ export function nativeCodexLaunch(launch: Launch, arch: string = process.arch): 
 }
 
 export class CodexProvider implements Provider {
-  readonly id = "codex" as const;
-  readonly label = "Codex";
+  readonly id: ProviderId;
+  readonly label: string;
   readonly kind = "agent" as const;
+  private readonly userEnv: EnvSource;
   private rpc: StdioRpc | null = null;
   private starting: Promise<StdioRpc> | null = null;
   private readonly loadedThreads = new Set<string>();
@@ -402,13 +405,21 @@ export class CodexProvider implements Provider {
     private readonly configuredPath: () => Promise<string>,
     private readonly version: string,
     private readonly onAccountChanged: () => void,
-  ) {}
+    /** Which provider this is (Codex can be added again), and the user's variables for it. */
+    identity: { id?: ProviderId; label?: string; env?: EnvSource } = {},
+  ) {
+    this.id = identity.id ?? "codex";
+    this.label = identity.label ?? "Codex";
+    this.userEnv = identity.env ?? NO_ENV;
+  }
 
   private async launch(): Promise<Launch | null> {
     const launch = resolveCli({
       configured: await this.configuredPath(),
       name: "codex",
       npmPackage: { name: "@openai/codex", bin: "bin/codex.js" },
+      // A PATH the user set for Codex is also where it is looked for.
+      env: mergeEnv(process.env, [await this.userEnv()]),
     });
     return launch && process.platform === "win32" ? (nativeCodexLaunch(launch) ?? launch) : launch;
   }
@@ -437,7 +448,7 @@ export class CodexProvider implements Provider {
     ];
     const child = spawn(launch.command, args, {
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, ...launch.env },
+      env: mergeEnv(process.env, [await this.userEnv(), launch.env]),
       windowsHide: true,
     });
     this.stderr = [];
@@ -791,6 +802,10 @@ export class CodexProvider implements Provider {
   private stderrTail(): string {
     const tail = this.stderr.join("").trim().split(/\r?\n/).slice(-5).join("\n");
     return tail ? `\n${tail}` : "";
+  }
+
+  restart(): void {
+    this.dispose();
   }
 
   dispose(): void {

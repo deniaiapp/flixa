@@ -1,6 +1,7 @@
 import { useContext, useMemo, useState } from "react";
 import {
-  isApiProviderId,
+  baseProviderId,
+  isApiProvider,
   NO_PROJECT_ID,
   projectFolders,
   type Project,
@@ -66,7 +67,7 @@ export function ThreadView({
   // so its list reloads when a run starts or ends.
   const { models, loading } = useModels(
     thread.provider,
-    thread.provider === "claude-code" ? running : 0,
+    baseProviderId(thread.provider) === "claude-code" ? running : 0,
     thread.projectId,
   );
   // Reloaded when a run starts or ends, so the meter follows what the thread spends.
@@ -112,7 +113,7 @@ export function ThreadView({
   const rewindMessage = thread.messages[rewindIndex];
   const rewindReply = thread.messages[rewindIndex + 1];
   const providerKind: ProviderKind =
-    thread.provider === "flixa" ? "flixa" : isApiProviderId(thread.provider) ? "api" : "agent";
+    thread.provider === "flixa" ? "flixa" : isApiProvider(thread.provider) ? "api" : "agent";
 
   // What the dialog shows, kept while it plays its way out: after a rewind the message it is
   // about is gone.

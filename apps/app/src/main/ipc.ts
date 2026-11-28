@@ -19,12 +19,14 @@ import {
   CHAT_WIDTHS,
   SEND_SHORTCUTS,
   UI_SCALES,
-  isAcpProviderId,
-  isApiProviderId,
-  isBuiltinProviderId,
+  isAgentProvider,
+  isApiProvider,
+  isExtraProviderId,
+  isProviderId,
   type AcpAgentConfig,
   type ApiProviderId,
   type ApprovalLevel,
+  type ExtraProviderId,
   type ProviderId,
   type Settings,
   type Thread,
@@ -42,7 +44,13 @@ import {
   restoreSnapshot,
 } from "./git";
 import { getPullRequest, listPullRequests, pullRequestDiff } from "./github";
-import type { CodexProvider } from "./providers/codex";
+import {
+  cleanEnv,
+  cleanExtraProviders,
+  readProviderEnv,
+  writeProviderEnv,
+} from "./provider-settings";
+import { CodexProvider } from "./providers/codex";
 import type { FlixaProvider } from "./providers/flixa";
 import type { ProviderRegistry } from "./providers/registry";
 import { chromiumNoticesFile, loadLicenses } from "./licenses";
@@ -63,7 +71,6 @@ export interface IpcDependencies {
   attachments: Attachments;
   providers: ProviderRegistry;
   flixa: FlixaProvider;
-  codex: CodexProvider;
   /** True when the IPC sender is this app's own renderer. */
   isTrustedSender: (event: IpcMainInvokeEvent) => boolean;
   pushFlixaLogin: (event: Parameters<Parameters<AppApi["onFlixaLogin"]>[0]>[0]) => void;
@@ -82,13 +89,14 @@ function assertString(value: unknown, name: string): asserts value is string {
 }
 
 function assertProvider(value: unknown): asserts value is ProviderId {
-  if (!isBuiltinProviderId(value) && !isAcpProviderId(value)) {
+  if (!isProviderId(value)) {
     throw new TypeError("Unknown provider.");
   }
 }
 
-function assertApiProvider(value: unknown): asserts value is ApiProviderId {
-  if (!isApiProviderId(value)) {
+/** An API-key provider: a built-in one, or one added again with a key of its own. */
+function assertApiProvider(value: unknown): asserts value is ApiProviderId | ExtraProviderId {
+  if (!isProviderId(value) || !isApiProvider(value)) {
     throw new TypeError("Unknown API provider.");
   }
 }
@@ -140,6 +148,7 @@ const SETTINGS_KEYS: ReadonlySet<keyof Settings> = new Set([
   "codexPath",
   "openaiCompatibleBaseUrl",
   "acpAgents",
+  "extraProviders",
   "theme",
   "notifications",
   "preferredEditor",
@@ -233,6 +242,40 @@ export function registerIpc(deps: IpcDependencies): void {
       ? await dialog.showOpenDialog(window, options)
       : await dialog.showOpenDialog(options);
     return result.canceled ? [] : result.filePaths;
+  };
+
+  /** Codex, or a Codex added again: each signs in on its own. */
+  const codexProvider = async (id: unknown): Promise<CodexProvider> => {
+    assertProvider(id);
+    const provider = await providers.get(id);
+    if (!(provider instanceof CodexProvider)) {
+      throw new TypeError("This provider is not Codex.");
+    }
+    return provider;
+  };
+
+  /**
+   * Providers taken out of Settings leave nothing behind: their key and environment
+   * variables are deleted, and the settings that named them forget them.
+   */
+  const forgetProviders = async (removed: readonly ProviderId[]): Promise<void> => {
+    for (const id of removed) {
+      await deps.secrets.delete(`env:${id}`);
+      if (isExtraProviderId(id)) {
+        await deps.secrets.delete(`apiKey:${id}`);
+      }
+    }
+    await store.changeSettings((current) => {
+      const defaultModels = { ...current.defaultModels };
+      for (const id of removed) {
+        delete defaultModels[id];
+      }
+      return {
+        defaultModels,
+        hiddenProviders: current.hiddenProviders.filter((id) => !removed.includes(id)),
+        ...(removed.includes(current.defaultProvider) ? { defaultProvider: "flixa" } : {}),
+      };
+    });
   };
 
   const projectPath = async (projectId: unknown): Promise<string> => {
@@ -338,6 +381,9 @@ export function registerIpc(deps: IpcDependencies): void {
         }
       }
       if (clean.acpAgents !== undefined) clean.acpAgents = cleanAcpAgents(clean.acpAgents);
+      if (clean.extraProviders !== undefined) {
+        clean.extraProviders = cleanExtraProviders(clean.extraProviders);
+      }
       if (clean.theme !== undefined && !["system", "light", "dark"].includes(clean.theme)) {
         throw new TypeError("Unknown theme.");
       }
@@ -371,7 +417,20 @@ export function registerIpc(deps: IpcDependencies): void {
       if (clean.preferredEditor !== undefined) {
         assertString(clean.preferredEditor, "preferredEditor");
       }
-      const next = await store.updateSettings(clean);
+      const before = await store.getSettings();
+      let next = await store.updateSettings(clean);
+      const removed: ProviderId[] = [
+        ...before.extraProviders
+          .filter((extra) => !next.extraProviders.some((kept) => kept.id === extra.id))
+          .map((extra) => extra.id),
+        ...before.acpAgents
+          .filter((agent) => !next.acpAgents.some((kept) => kept.id === agent.id))
+          .map((agent): ProviderId => `acp:${agent.id}`),
+      ];
+      if (removed.length > 0) {
+        await forgetProviders(removed);
+        next = await store.getSettings();
+      }
       if (clean.theme !== undefined) {
         deps.themeChanged(next.theme);
       }
@@ -379,10 +438,11 @@ export function registerIpc(deps: IpcDependencies): void {
         deps.uiScaleChanged(next.uiScale);
       }
       if (clean.codexPath !== undefined) {
-        deps.codex.dispose();
+        (await providers.get("codex")).restart?.();
       }
       if (
         clean.acpAgents !== undefined ||
+        clean.extraProviders !== undefined ||
         clean.codexPath !== undefined ||
         clean.claudeCodePath !== undefined ||
         clean.claudeCodeTelemetry !== undefined ||
@@ -740,14 +800,30 @@ export function registerIpc(deps: IpcDependencies): void {
       deps.providersChanged();
     },
     flixaUsage: () => deps.flixa.usage(),
-    startCodexLogin: async () => {
-      const login = await deps.codex.startLogin();
+    startCodexLogin: async (provider) => {
+      const login = await (await codexProvider(provider)).startLogin();
       await shell.openExternal(login.authUrl);
       const result = await login.done;
       deps.providersChanged();
       return result;
     },
-    signOutCodex: () => deps.codex.logout(),
+    signOutCodex: async (provider) => (await codexProvider(provider)).logout(),
+    getProviderEnv: async (provider) => {
+      assertProvider(provider);
+      return readProviderEnv(deps.secrets, provider);
+    },
+    setProviderEnv: async (provider, env) => {
+      assertProvider(provider);
+      if (!isAgentProvider(provider)) {
+        throw new TypeError("Only agents take environment variables.");
+      }
+      // Fails for a provider that is no longer in Settings.
+      const target = await providers.get(provider);
+      await writeProviderEnv(deps.secrets, provider, cleanEnv(env));
+      // Its processes were started with the old variables.
+      target.restart?.();
+      deps.providersChanged();
+    },
     setApiKey: async (provider, key) => {
       assertApiProvider(provider);
       assertString(key, "key");

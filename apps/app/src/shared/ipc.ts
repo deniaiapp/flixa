@@ -1,5 +1,7 @@
 import type {
   ApiProviderId,
+  ExtraProviderId,
+  ProviderEnv,
   ApprovalLevel,
   DiffResult,
   DiffSource,
@@ -155,11 +157,19 @@ export interface AppApi {
   signOutFlixa(): Promise<void>;
   /** Plan and usage pool of the signed-in Deni AI account; null when signed out. */
   flixaUsage(): Promise<FlixaUsage | null>;
-  /** Opens Codex's own ChatGPT sign-in in the browser; resolves when it finishes. */
-  startCodexLogin(): Promise<{ ok: boolean; error: string | null }>;
-  signOutCodex(): Promise<void>;
-  setApiKey(provider: ApiProviderId, key: string): Promise<void>;
-  clearApiKey(provider: ApiProviderId): Promise<void>;
+  /**
+   * Opens Codex's own ChatGPT sign-in in the browser; resolves when it finishes.
+   * `provider`: Codex, or a Codex added again, which signs in on its own.
+   */
+  startCodexLogin(provider: ProviderId): Promise<{ ok: boolean; error: string | null }>;
+  signOutCodex(provider: ProviderId): Promise<void>;
+  /** A built-in API-key provider, or one added again: each has its own key. */
+  setApiKey(provider: ApiProviderId | ExtraProviderId, key: string): Promise<void>;
+  clearApiKey(provider: ApiProviderId | ExtraProviderId): Promise<void>;
+  /** The environment variables set for an agent's process (Codex, Claude Code, ACP agents). */
+  getProviderEnv(provider: ProviderId): Promise<ProviderEnv>;
+  /** Replace an agent's environment variables. Its running processes are ended. */
+  setProviderEnv(provider: ProviderId, env: ProviderEnv): Promise<void>;
 
   onThreadEvent(listener: (event: ThreadEvent) => void): () => void;
   onThreadsChanged(listener: () => void): () => void;
@@ -230,6 +240,8 @@ export const INVOKE_METHODS = [
   "signOutCodex",
   "setApiKey",
   "clearApiKey",
+  "getProviderEnv",
+  "setProviderEnv",
 ] as const satisfies readonly (keyof AppApi)[];
 
 export type InvokeMethod = (typeof INVOKE_METHODS)[number];

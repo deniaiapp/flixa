@@ -2,10 +2,19 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { app, BrowserWindow, nativeTheme, Notification, session, shell } from "electron";
 import { PUSH_CHANNELS } from "../shared/ipc";
-import type { FlixaLoginEvent, ThreadEvent } from "../shared/types";
+import {
+  baseProviderId,
+  isApiProviderId,
+  type ExtraProvider,
+  type FlixaLoginEvent,
+  type ProviderId,
+  type ThreadEvent,
+} from "../shared/types";
 import { snapshotTree } from "./git";
 import { registerIpc } from "./ipc";
 import { Attachments } from "./attachments";
+import { readProviderEnv } from "./provider-settings";
+import type { EnvSource, Provider } from "./providers/types";
 import { ApiProvider } from "./providers/api";
 import { ClaudeCodeProvider } from "./providers/claude-code";
 import { CodexProvider } from "./providers/codex";
@@ -173,22 +182,56 @@ async function main(): Promise<void> {
   const providersChanged = () => broadcast(PUSH_CHANNELS.providersChanged);
   store.onSettingsChanged = () => broadcast(PUSH_CHANNELS.settingsChanged);
 
+  /** The environment variables the user set for an agent, read each time it starts a process. */
+  const envOf =
+    (id: ProviderId): EnvSource =>
+    () =>
+      readProviderEnv(secrets, id);
   const flixa = new FlixaProvider(secrets, app.getVersion());
   const codex = new CodexProvider(
     async () => (await settings()).codexPath,
     app.getVersion(),
     providersChanged,
+    { env: envOf("codex") },
   );
   const compatibleUrl = async () => (await settings()).openaiCompatibleBaseUrl;
   const noBaseUrl = async () => "";
   const reasoningModels = async () => (await settings()).reasoningModels;
+  const claudeCodeTelemetry = async () => (await settings()).claudeCodeTelemetry;
+  /** A built-in provider added again in Settings: the same program or API, set up on its own. */
+  const createExtra = (extra: ExtraProvider): Provider => {
+    const base = baseProviderId(extra.id);
+    const identity = { id: extra.id, label: extra.name, env: envOf(extra.id) };
+    if (base === "codex") {
+      return new CodexProvider(
+        async () => extra.path,
+        app.getVersion(),
+        providersChanged,
+        identity,
+      );
+    }
+    if (base === "claude-code") {
+      return new ClaudeCodeProvider(
+        async () => extra.path,
+        claudeCodeTelemetry,
+        undefined,
+        identity,
+      );
+    }
+    if (isApiProviderId(base)) {
+      return new ApiProvider(base, secrets, async () => extra.baseUrl, reasoningModels, identity);
+    }
+    throw new Error("This provider cannot be added again.");
+  };
   const providers = new ProviderRegistry(
     {
       flixa,
       codex,
       "claude-code": new ClaudeCodeProvider(
         async () => (await settings()).claudeCodePath,
-        async () => (await settings()).claudeCodeTelemetry,
+        claudeCodeTelemetry,
+        undefined,
+        { env: envOf("claude-code") },
       ),
       anthropic: new ApiProvider("anthropic", secrets, noBaseUrl, reasoningModels),
       openai: new ApiProvider("openai", secrets, noBaseUrl, reasoningModels),
@@ -202,6 +245,8 @@ async function main(): Promise<void> {
       ),
     },
     settings,
+    createExtra,
+    envOf,
   );
 
   // A local system notification, only while the window is in the background.
@@ -250,7 +295,6 @@ async function main(): Promise<void> {
     attachments,
     providers,
     flixa,
-    codex,
     threadsChanged,
     providersChanged,
     themeChanged: (theme) => {

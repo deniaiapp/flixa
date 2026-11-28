@@ -1,9 +1,13 @@
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { safeStorage } from "electron";
-import type { ApiProviderId } from "../shared/types";
+import type { ApiProviderId, ExtraProviderId, ProviderId } from "../shared/types";
 
-export type SecretName = "flixaApiKey" | `apiKey:${ApiProviderId}`;
+export type SecretName =
+  | "flixaApiKey"
+  | `apiKey:${ApiProviderId | ExtraProviderId}`
+  /** An agent's environment variables, as JSON: they may hold tokens. */
+  | `env:${ProviderId}`;
 
 interface SecretFile {
   /** `safeStorage` ciphertext (base64) when the OS keychain is available, else plain text. */
@@ -11,12 +15,15 @@ interface SecretFile {
 }
 
 /**
- * API keys, encrypted with the OS keychain through Electron `safeStorage` (Keychain,
+ * API keys and agents' environment variables, encrypted with the OS keychain through
+ * Electron `safeStorage` (Keychain,
  * DPAPI, libsecret). Where no keychain exists (some Linux setups) the key is kept in a
  * file only the user can read, the same as the Flixa CLI's file fallback.
  */
 export class Secrets {
   private readonly path: string;
+  /** The last read or write of the file; the next one waits for it. */
+  private last: Promise<unknown> = Promise.resolve();
 
   constructor(root: string) {
     this.path = join(root, "secrets.json");
@@ -27,8 +34,18 @@ export class Secrets {
     return safeStorage.isAsyncEncryptionAvailable();
   }
 
+  /**
+   * One read or write of the file at a time: Windows refuses to replace a file that is
+   * being read, and two changes made together would lose one.
+   */
+  private exclusive<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.last.then(task, task);
+    this.last = run.catch(() => undefined);
+    return run;
+  }
+
   async get(name: SecretName): Promise<string | null> {
-    const entry = (await this.read()).values[name];
+    const entry = (await this.exclusive(() => this.read())).values[name];
     if (!entry) {
       return null;
     }
@@ -58,15 +75,21 @@ export class Secrets {
           value: (await safeStorage.encryptStringAsync(value)).toString("base64"),
         }
       : { encrypted: false, value };
-    const file = await this.read();
-    file.values[name] = entry;
-    await this.write(file);
+    await this.exclusive(async () => {
+      const file = await this.read();
+      file.values[name] = entry;
+      await this.write(file);
+    });
   }
 
   async delete(name: SecretName): Promise<void> {
-    const file = await this.read();
-    delete file.values[name];
-    await this.write(file);
+    await this.exclusive(async () => {
+      const file = await this.read();
+      if (name in file.values) {
+        delete file.values[name];
+        await this.write(file);
+      }
+    });
   }
 
   private async read(): Promise<SecretFile> {

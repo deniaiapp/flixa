@@ -9,6 +9,33 @@ export interface Launch {
   env?: Record<string, string>;
 }
 
+/**
+ * `base` with each of `layers` set over it, the last one winning. Windows takes variable
+ * names in any case, so there a name replaces the one spelled differently (`PATH` over
+ * `Path`) instead of standing beside it.
+ */
+export function mergeEnv(
+  base: NodeJS.ProcessEnv,
+  layers: ReadonlyArray<Readonly<Record<string, string | undefined>> | undefined>,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+  const merged: NodeJS.ProcessEnv = { ...base };
+  for (const layer of layers) {
+    for (const [name, value] of Object.entries(layer ?? {})) {
+      if (platform === "win32") {
+        const upper = name.toUpperCase();
+        for (const existing of Object.keys(merged)) {
+          if (existing !== name && existing.toUpperCase() === upper) {
+            delete merged[existing];
+          }
+        }
+      }
+      merged[name] = value;
+    }
+  }
+  return merged;
+}
+
 function pathDirs(env: NodeJS.ProcessEnv): string[] {
   return (env["PATH"] ?? env["Path"] ?? "").split(delimiter).filter(Boolean);
 }

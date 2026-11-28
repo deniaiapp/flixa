@@ -87,6 +87,19 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
     tasks (`BackgroundTaskList` follows its `task_*` messages).
   - `acp.ts` — Agent Client Protocol client (`@agentclientprotocol/sdk`), one agent process
     per thread, file access limited to the project with core's `resolveGuardedPath`.
+- Providers added again: `Settings.extraProviders` (`ExtraProvider`, ids `<built-in>:<n>`
+  such as `claude-code:2`; at most `MAX_EXTRA_PROVIDERS` of each, never Flixa). `index.ts`
+  makes each one from the built-in's class with its own id, label, path or URL
+  (`createExtra`); the registry rebuilds it when its entry changes. Compare providers
+  through `baseProviderId` / `isApiProvider` (`src/shared/types.ts`), not with a built-in
+  id, wherever an added one must behave like the one it repeats. An added API-key provider
+  has its own key (`apiKey:<id>`) and ignores the key in the app's environment.
+- Environment variables of agents (Codex, Claude Code, ACP; `getProviderEnv` /
+  `setProviderEnv`): validated in `src/main/provider-settings.ts`, saved as the secret
+  `env:<provider id>`, and read through an `EnvSource` each time a process starts. Merge
+  them with `mergeEnv` (Windows variable names ignore case), the user's under whatever
+  the app itself must set. A change calls `Provider.restart`. `ipc.ts` deletes the key
+  and variables of a provider removed in Settings (`forgetProviders`).
 - `src/main/executables.ts` — finds CLIs on PATH; npm `.cmd` shims on Windows run their
   JavaScript entry with Electron as Node.js (`ELECTRON_RUN_AS_NODE`).
 - Settings: add a field to `Settings` and `DEFAULT_SETTINGS` in `src/shared/types.ts`

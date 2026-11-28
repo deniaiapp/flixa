@@ -72,9 +72,9 @@ Details:
 - A thread needs no project: "No project" in the sidebar starts one without picking a
   folder. Those threads share a `scratch` folder in the app data folder as their working
   folder, so files an agent writes there are seen by the next such thread.
-- Threads, projects, and settings are JSON files in the app data folder. API keys are
-  encrypted with the OS keychain through Electron `safeStorage` (a user-only file where no
-  keychain exists).
+- Threads, projects, and settings are JSON files in the app data folder. API keys and the
+  environment variables you set for agents are encrypted with the OS keychain through
+  Electron `safeStorage` (a user-only file where no keychain exists).
 - Flixa requests identify the client as `flixa-app/<version> (<platform>)`, the same kind
   of client headers the other Flixa clients send.
 
@@ -222,6 +222,17 @@ model when a request fails; Claude Code picks its classifier's model itself.
 - **ACP agents**: add a name, command, and arguments in Settings. The app speaks the Agent
   Client Protocol over stdio, answers permission requests, and serves `fs/read_text_file` /
   `fs/write_text_file` inside the project only. One agent process runs per thread.
+- **Environment variables**: Codex, Claude Code, and each ACP agent take `NAME=value`
+  lines in Settings, set for the processes the app starts for them over the app's own
+  environment (a `PATH` set there is also where the program is looked for). The app's
+  privacy switches for Claude Code stay over them.
+- **Another account or setup**: Settings → Providers → Add provider → "Another …" adds a
+  provider again, up to two more of each: Codex, Claude Code, and every API-key provider,
+  but not Deni AI Flixa. Each has its own name, executable path, environment variables,
+  sign-in or key, and defaults, and is picked like any other provider. A second Claude
+  Code account is `CLAUDE_CONFIG_DIR` set to another folder, a second Codex account
+  `CODEX_HOME`; an added API-key provider uses only the key saved for it, never the one in
+  the app's environment. Removing one deletes its key and variables.
 
 ## Development
 

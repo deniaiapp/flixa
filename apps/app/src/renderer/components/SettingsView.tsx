@@ -4,21 +4,30 @@ import {
   API_PROVIDER_IDS,
   BUILTIN_PROVIDER_LABELS,
   CHAT_WIDTHS,
+  MAX_EXTRA_PROVIDERS,
   SEND_SHORTCUTS,
   UI_SCALES,
+  baseProviderId,
   effortKey,
+  isApiProviderId,
+  isRepeatableProviderId,
+  nextExtraProviderId,
   type AccountPlan,
   type AcpAgentConfig,
   type ApiProviderId,
   type ChatWidth,
   type EditorInfo,
+  type ExtraProvider,
+  type ExtraProviderId,
   type ProviderId,
+  type RepeatableProviderId,
   type ProviderStatus,
   type SendShortcut,
   type Settings,
 } from "../../shared/types";
 import { api, describeError } from "../lib/api";
 import { splitArgs } from "../lib/args";
+import { formatEnv, parseEnv } from "../lib/env";
 import { shortcutSuffix, useShortcut } from "../lib/keybindings";
 import { MOD_KEY } from "../lib/platform";
 import {
@@ -234,6 +243,191 @@ function PathForm(props: { value: string; placeholder: string; onSave: (value: s
   );
 }
 
+/**
+ * The environment variables of an agent's process, as `NAME=value` lines. They are read
+ * from and saved to the main process, which keeps them encrypted like the API keys.
+ */
+function EnvEditor(props: {
+  provider: ProviderId;
+  /** A variable worth knowing about, shown while the box is empty. */
+  example: string;
+  /** What else the user should know about this agent's variables. */
+  note?: string;
+  onError: (error: unknown) => void;
+}) {
+  const { provider, onError } = props;
+  const id = useId();
+  /** What is saved, and what the box holds; both null until the saved ones are read. */
+  const [saved, setSaved] = useState<string | null>(null);
+  const [text, setText] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.getProviderEnv(provider).then((env) => {
+      if (!cancelled) {
+        setSaved(formatEnv(env));
+        setText(formatEnv(env));
+      }
+    }, onError);
+    return () => {
+      cancelled = true;
+    };
+  }, [provider, onError]);
+
+  const value = text ?? "";
+  return (
+    <form
+      className="flex flex-col gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const parsed = parseEnv(value);
+        if ("error" in parsed) {
+          setProblem(parsed.error);
+          return;
+        }
+        setProblem(null);
+        api.setProviderEnv(provider, parsed.env).then(() => {
+          setSaved(formatEnv(parsed.env));
+          setText(formatEnv(parsed.env));
+        }, onError);
+      }}
+    >
+      <label htmlFor={id} className="min-w-0">
+        <span className="block">Environment variables</span>
+        <span className="mt-0.5 block text-[12px] leading-snug text-dim">
+          One NAME=value per line, set for the processes this provider starts, over the app's own
+          environment. Encrypted with your system keychain. Saving ends the provider's running
+          sessions. {props.note}
+        </span>
+      </label>
+      <div className="flex items-start gap-2">
+        <textarea
+          id={id}
+          spellCheck={false}
+          autoComplete="off"
+          rows={Math.min(10, Math.max(2, value.split("\n").length))}
+          placeholder={props.example}
+          value={value}
+          disabled={text === null}
+          onChange={(event) => {
+            setText(event.target.value);
+            setProblem(null);
+          }}
+          className="min-w-0 flex-1 resize-y rounded-lg border border-line bg-canvas px-3 py-1.5 font-mono text-[12px] leading-relaxed placeholder:text-faint focus:border-line-strong"
+        />
+        <button type="submit" className={buttonClass} disabled={text === null || text === saved}>
+          Save
+        </button>
+      </div>
+      {problem ? <p className="text-[12px] text-red-600 dark:text-red-400">{problem}</p> : null}
+    </form>
+  );
+}
+
+/** Codex, or a Codex added again: its sign-in, executable, and environment variables. */
+function CodexSection(props: {
+  provider: ProviderId;
+  title: string;
+  status: ProviderStatus | undefined;
+  path: string;
+  onPath: (path: string) => void;
+  onError: (error: unknown) => void;
+}) {
+  const { provider, status, onError } = props;
+  const [login, setLogin] = useState<{ waiting: boolean; error: string | null }>({
+    waiting: false,
+    error: null,
+  });
+  return (
+    <Section
+      title={props.title}
+      status={status}
+      description="Runs OpenAI's Codex CLI with its own sign-in: your ChatGPT plan or an OpenAI API key. Codex's usage analytics and feedback uploads are turned off for sessions started here."
+    >
+      <div className="flex flex-wrap gap-2">
+        {status?.state === "ready" ? (
+          <button
+            type="button"
+            className={buttonClass}
+            onClick={() => void api.signOutCodex(provider).catch(onError)}
+          >
+            Sign out of Codex
+          </button>
+        ) : status?.state === "signed_out" ? (
+          <button
+            type="button"
+            className={primaryClass}
+            disabled={login.waiting}
+            onClick={() => {
+              setLogin({ waiting: true, error: null });
+              api.startCodexLogin(provider).then(
+                (result) => setLogin({ waiting: false, error: result.ok ? null : result.error }),
+                (error: unknown) => setLogin({ waiting: false, error: describeError(error) }),
+              );
+            }}
+          >
+            {login.waiting ? "Waiting for the browser…" : "Sign in with ChatGPT"}
+          </button>
+        ) : null}
+      </div>
+      {login.error ? <p className="text-red-600 dark:text-red-400">{login.error}</p> : null}
+      <PathForm
+        value={props.path}
+        placeholder="Path to codex (empty = auto-detect)"
+        onSave={props.onPath}
+      />
+      <EnvEditor
+        provider={provider}
+        example="CODEX_HOME=/path/to/another/.codex"
+        note="CODEX_HOME points Codex at another folder for its sign-in and configuration."
+        onError={onError}
+      />
+    </Section>
+  );
+}
+
+/** Claude Code, or a Claude Code added again: its executable and environment variables. */
+function ClaudeCodeSection(props: {
+  provider: ProviderId;
+  title: string;
+  status: ProviderStatus | undefined;
+  path: string;
+  onPath: (path: string) => void;
+  settings: Settings;
+  onSettings: (patch: Partial<Settings>) => void;
+  onError: (error: unknown) => void;
+}) {
+  return (
+    <Section
+      title={props.title}
+      status={props.status}
+      description="Runs Claude Code with its own sign-in. Claude Code's telemetry and error reporting are turned off for sessions started here, unless you allow telemetry below."
+    >
+      <PathForm
+        value={props.path}
+        placeholder="Path to claude (empty = auto-detect)"
+        onSave={props.onPath}
+      />
+      <EnvEditor
+        provider={props.provider}
+        example="CLAUDE_CONFIG_DIR=/path/to/another/.claude"
+        note="CLAUDE_CONFIG_DIR points Claude Code at another folder for its sign-in and settings. The telemetry switches below stay as they are set here."
+        onError={props.onError}
+      />
+      <Toggle
+        label="Allow Claude Code telemetry"
+        hint="Off by default, and one setting for every Claude Code provider. With it on, Claude Code may send its own usage data and other non-essential traffic to Anthropic, and lists its older models too. Error reporting stays off. Flixa App itself still collects nothing."
+        checked={props.settings.claudeCodeTelemetry}
+        onChange={(claudeCodeTelemetry) => props.onSettings({ claudeCodeTelemetry })}
+      />
+    </Section>
+  );
+}
+
+const API_NOTE =
+  "API-key providers run Flixa's own tools and approval rules with the model you pick. Keys are encrypted with your system keychain.";
+
 const API_DESCRIPTIONS: Record<ApiProviderId, string> = {
   anthropic: "Claude models with your Anthropic API key. Sent only to api.anthropic.com.",
   openai:
@@ -246,27 +440,32 @@ const API_DESCRIPTIONS: Record<ApiProviderId, string> = {
 };
 
 function ApiKeySection(props: {
-  provider: ApiProviderId;
+  /** The provider the key is saved for: a built-in one, or one added again. */
+  provider: ApiProviderId | ExtraProviderId;
+  /** The API it calls. */
+  base: ApiProviderId;
+  title: string;
   status: ProviderStatus | undefined;
-  settings: Settings;
-  onSettings: (patch: Partial<Settings>) => void;
+  /** OpenAI-compatible: the server's URL. */
+  baseUrl: string;
+  onBaseUrl: (url: string) => void;
   onError: (error: unknown) => void;
 }) {
   const [key, setKey] = useState("");
   const { provider } = props;
-  const compatible = provider === "openai-compatible";
+  const compatible = props.base === "openai-compatible";
   const hasKey = props.status?.state === "ready" && !compatible;
   return (
     <Section
-      title={BUILTIN_PROVIDER_LABELS[provider]}
+      title={props.title}
       status={props.status?.state === "signed_out" ? { state: "signed_out" } : props.status}
-      description={API_DESCRIPTIONS[provider]}
+      description={API_DESCRIPTIONS[props.base]}
     >
       {compatible ? (
         <PathForm
-          value={props.settings.openaiCompatibleBaseUrl}
+          value={props.baseUrl}
           placeholder="http://localhost:11434/v1"
-          onSave={(value) => props.onSettings({ openaiCompatibleBaseUrl: value })}
+          onSave={props.onBaseUrl}
         />
       ) : null}
       <form
@@ -305,10 +504,13 @@ function AcpAgents(props: {
   agents: AcpAgentConfig[];
   statuses: Partial<Record<ProviderId, ProviderStatus>>;
   onChange: (agents: AcpAgentConfig[]) => void;
+  onError: (error: unknown) => void;
 }) {
   const [name, setName] = useState("");
   const [command, setCommand] = useState("");
   const [args, setArgs] = useState("");
+  /** The agent whose environment variables are open. */
+  const [envOf, setEnvOf] = useState<string | null>(null);
 
   const add = () => {
     const base =
@@ -341,24 +543,45 @@ function AcpAgents(props: {
           {props.agents.map((agent) => (
             <li
               key={agent.id}
-              className="flex items-center gap-3 rounded-lg border border-line bg-canvas px-3 py-2"
+              className="flex flex-col gap-3 rounded-lg border border-line bg-canvas px-3 py-2"
             >
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="font-medium">{agent.name}</span>
-                  <StatusBadge status={props.statuses[`acp:${agent.id}`]} />
+              <div className="flex items-center gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="font-medium">{agent.name}</span>
+                    <StatusBadge status={props.statuses[`acp:${agent.id}`]} />
+                  </div>
+                  <code className="block truncate font-mono text-[12px] text-dim">
+                    {[agent.command, ...agent.args].join(" ")}
+                  </code>
                 </div>
-                <code className="block truncate font-mono text-[12px] text-dim">
-                  {[agent.command, ...agent.args].join(" ")}
-                </code>
+                <button
+                  type="button"
+                  className={buttonClass}
+                  aria-expanded={envOf === agent.id}
+                  onClick={() => setEnvOf(envOf === agent.id ? null : agent.id)}
+                >
+                  Environment
+                </button>
+                <button
+                  type="button"
+                  className={buttonClass}
+                  onClick={() =>
+                    props.onChange(props.agents.filter((item) => item.id !== agent.id))
+                  }
+                >
+                  Remove
+                </button>
               </div>
-              <button
-                type="button"
-                className={buttonClass}
-                onClick={() => props.onChange(props.agents.filter((item) => item.id !== agent.id))}
-              >
-                Remove
-              </button>
+              {envOf === agent.id ? (
+                <div className="border-t border-line pt-3 pb-1">
+                  <EnvEditor
+                    provider={`acp:${agent.id}`}
+                    example="NAME=value"
+                    onError={props.onError}
+                  />
+                </div>
+              ) : null}
             </li>
           ))}
         </ul>
@@ -401,10 +624,18 @@ function AcpAgents(props: {
 
 const PROVIDER_TAB_KEY = "flixa.settings.provider";
 
-type ProviderTabId = "flixa" | "codex" | "claude-code" | "acp" | ApiProviderId;
+type ProviderTabId = "flixa" | "codex" | "claude-code" | "acp" | ApiProviderId | ExtraProviderId;
 
-/** The pages of the Providers tab: every built-in provider, and one for added agents. */
-const PROVIDER_TABS: ReadonlyArray<{ id: ProviderTabId; label: string; group: string }> = [
+interface ProviderTab {
+  id: ProviderTabId;
+  label: string;
+  group: string;
+  /** Set on a provider added again: the built-in one it repeats. */
+  base?: RepeatableProviderId;
+}
+
+/** The pages every installation has: one per built-in provider, and one for added agents. */
+const PROVIDER_TABS: readonly ProviderTab[] = [
   { id: "flixa", label: "Deni AI Flixa", group: "Deni AI" },
   { id: "codex", label: "Codex", group: "Agents on this computer" },
   { id: "claude-code", label: "Claude Code", group: "Agents on this computer" },
@@ -416,13 +647,26 @@ const PROVIDER_TABS: ReadonlyArray<{ id: ProviderTabId; label: string; group: st
   })),
 ];
 
+/** The pages of the Providers tab: each provider added again comes after the one it repeats. */
+function providerTabs(extras: readonly ExtraProvider[]): ProviderTab[] {
+  return PROVIDER_TABS.flatMap((tab) => [
+    tab,
+    ...extras.flatMap((extra): ProviderTab[] => {
+      const base = baseProviderId(extra.id);
+      return base === tab.id && isRepeatableProviderId(base)
+        ? [{ id: extra.id, label: extra.name, group: tab.group, base }]
+        : [];
+    }),
+  ]);
+}
+
 function isApiTab(tab: ProviderTabId): tab is ApiProviderId {
   return API_PROVIDER_IDS.includes(tab as ApiProviderId);
 }
 
 function loadProviderTab(): ProviderTabId {
-  const saved = localStorage.getItem(PROVIDER_TAB_KEY);
-  return PROVIDER_TABS.find((tab) => tab.id === saved)?.id ?? "flixa";
+  // A page that is no longer there (a removed provider) shows as the first one.
+  return (localStorage.getItem(PROVIDER_TAB_KEY) as ProviderTabId | null) ?? "flixa";
 }
 
 /**
@@ -437,6 +681,7 @@ let lastStatuses: Partial<Record<ProviderId, ProviderStatus>> = {};
  * so the list is as long as what you actually use.
  */
 function ProviderTabs(props: {
+  tabs: readonly ProviderTab[];
   value: ProviderTabId;
   statuses: Partial<Record<ProviderId, ProviderStatus>>;
   /** How many ACP agents are added, shown on their page's tab. */
@@ -447,22 +692,33 @@ function ProviderTabs(props: {
   onChange: (value: ProviderTabId) => void;
   /** A provider was picked from the + menu. */
   onAdd: (value: ProviderTabId) => void;
+  /** "Another …" was picked from the + menu: add the provider again. */
+  onAddAgain: (base: RepeatableProviderId) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const addRef = useRef<HTMLDivElement>(null);
   const [adding, setAdding] = useState(false);
   const addMenu = usePresence(adding);
 
-  const inUse = (tab: ProviderTabId) =>
+  const inUse = ({ id: tab, base }: ProviderTab) =>
     tab === "flixa" ||
+    // One the user added stays listed until they remove it.
+    base !== undefined ||
     // The page in view stays listed while it is being set up.
     tab === props.value ||
     tab === props.defaultProvider ||
     (tab === "acp"
       ? props.agentCount > 0
       : props.statuses[tab]?.state === "ready" && !props.hidden.includes(tab));
-  const listed = PROVIDER_TABS.filter((tab) => inUse(tab.id));
-  const addable = PROVIDER_TABS.filter((tab) => !inUse(tab.id));
+  const listed = props.tabs.filter(inUse);
+  const addable = props.tabs.filter((tab) => !inUse(tab));
+  // A provider in use can be added again, for another account or setup. Never Flixa.
+  const repeatable = listed.flatMap((tab) =>
+    isRepeatableProviderId(tab.id) &&
+    props.tabs.filter((other) => other.base === tab.id).length < MAX_EXTRA_PROVIDERS
+      ? [{ base: tab.id, label: tab.label }]
+      : [],
+  );
 
   useEffect(() => {
     if (!adding) {
@@ -541,7 +797,7 @@ function ProviderTabs(props: {
         })}
       </div>
 
-      {addable.length > 0 ? (
+      {addable.length > 0 || repeatable.length > 0 ? (
         <div ref={addRef} className="relative mt-1.5 border-t border-line pt-1.5">
           <button
             type="button"
@@ -566,7 +822,7 @@ function ProviderTabs(props: {
                   setAdding(false);
                 }
               }}
-              className={`${addMenu.closing ? "pop-out" : "pop-in"} shadow-pop absolute top-full left-0 z-40 mt-1.5 flex w-56 origin-top-left flex-col rounded-xl border border-line bg-canvas p-1`}
+              className={`${addMenu.closing ? "pop-out" : "pop-in"} shadow-pop absolute top-full left-0 z-40 mt-1.5 flex max-h-[60vh] w-56 origin-top-left flex-col overflow-y-auto rounded-xl border border-line bg-canvas p-1`}
             >
               {addable.map((tab, index) => {
                 const heading = tab.group !== addable[index - 1]?.group ? tab.group : null;
@@ -593,6 +849,27 @@ function ProviderTabs(props: {
                   </div>
                 );
               })}
+              {repeatable.length > 0 ? (
+                <div className="px-2.5 pt-2 pb-1 text-[11px] font-medium text-faint">
+                  Another account or setup
+                </div>
+              ) : null}
+              {repeatable.map((item, index) => (
+                <button
+                  key={item.base}
+                  type="button"
+                  role="menuitem"
+                  autoFocus={addable.length === 0 && index === 0}
+                  onClick={() => {
+                    setAdding(false);
+                    props.onAddAgain(item.base);
+                  }}
+                  className="flex h-8 shrink-0 items-center gap-2 rounded-lg px-2.5 text-left text-[13px] hover:bg-hover focus-visible:bg-hover"
+                >
+                  <ProviderLogo id={item.base} />
+                  <span className="min-w-0 truncate">Another {item.label}</span>
+                </button>
+              ))}
             </div>
           ) : null}
         </div>
@@ -716,6 +993,111 @@ function ProviderDefaults(props: {
   );
 }
 
+/**
+ * The page of a built-in provider added again: the same controls as the first one's page,
+ * with its own name, sign-in or key, executable, and environment variables.
+ */
+function ExtraProviderPage(props: {
+  extra: ExtraProvider;
+  status: ProviderStatus | undefined;
+  settings: Settings;
+  version: unknown;
+  onSettings: (patch: Partial<Settings>) => void;
+  onChange: (extra: ExtraProvider) => void;
+  onRemove: () => void;
+  onError: (error: unknown) => void;
+}) {
+  const { extra, status, settings, onError } = props;
+  const base = baseProviderId(extra.id);
+  const [name, setName] = useState(extra.name);
+  return (
+    <>
+      {base === "codex" ? (
+        <CodexSection
+          provider={extra.id}
+          title={extra.name}
+          status={status}
+          path={extra.path}
+          onPath={(path) => props.onChange({ ...extra, path })}
+          onError={onError}
+        />
+      ) : null}
+      {base === "claude-code" ? (
+        <ClaudeCodeSection
+          provider={extra.id}
+          title={extra.name}
+          status={status}
+          path={extra.path}
+          onPath={(path) => props.onChange({ ...extra, path })}
+          settings={settings}
+          onSettings={props.onSettings}
+          onError={onError}
+        />
+      ) : null}
+      {isApiProviderId(base) ? (
+        <ApiKeySection
+          provider={extra.id}
+          base={base}
+          title={extra.name}
+          status={status}
+          baseUrl={extra.baseUrl}
+          onBaseUrl={(baseUrl) => props.onChange({ ...extra, baseUrl })}
+          onError={onError}
+        />
+      ) : null}
+      <ProviderDefaults
+        provider={extra.id}
+        label={extra.name}
+        settings={settings}
+        version={props.version}
+        reasoningToggle={isApiProviderId(base)}
+        onSettings={props.onSettings}
+      />
+      <Section
+        title="This provider"
+        description={`Added beside ${base ? BUILTIN_PROVIDER_LABELS[base] : "the first one"}, and set up on its own: nothing here changes the first one.`}
+      >
+        <form
+          className="flex gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (name.trim()) {
+              props.onChange({ ...extra, name: name.trim() });
+            }
+          }}
+        >
+          <input
+            aria-label="Name"
+            placeholder="Name"
+            maxLength={60}
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            className={inputClass}
+          />
+          <button
+            type="submit"
+            className={buttonClass}
+            disabled={!name.trim() || name.trim() === extra.name}
+          >
+            Rename
+          </button>
+        </form>
+        <Row
+          label="Remove this provider"
+          hint="Its key and environment variables are deleted. Threads that use it stay, and can be continued with another provider."
+        >
+          <button type="button" className={buttonClass} onClick={props.onRemove}>
+            Remove
+          </button>
+        </Row>
+      </Section>
+      {isApiProviderId(base) ? (
+        <p className="px-1 text-[12px] leading-relaxed text-dim">{API_NOTE}</p>
+      ) : null}
+    </>
+  );
+}
+
 function TabIcon({ id, selected }: { id: SettingsTabId; selected: boolean }) {
   const Icon = TAB_ICONS[id];
   return <Icon className={`h-3.5 w-3.5 ${selected ? "text-accent" : ""}`} />;
@@ -744,10 +1126,6 @@ export function SettingsView(props: {
     | { state: "waiting"; code?: string; url?: string }
     | { state: "error"; message: string }
   >({ state: "idle" });
-  const [codexLogin, setCodexLogin] = useState<{ waiting: boolean; error: string | null }>({
-    waiting: false,
-    error: null,
-  });
   const tabsRef = useRef<HTMLDivElement>(null);
 
   const refresh = useCallback(() => {
@@ -789,7 +1167,13 @@ export function SettingsView(props: {
     api.updateSettings(patch).then(onSettingsChange, onError);
   };
 
-  const [providerTab, setProviderTab] = useState<ProviderTabId>(loadProviderTab);
+  const tabs = providerTabs(settings.extraProviders);
+  const [savedProviderTab, setProviderTab] = useState<ProviderTabId>(loadProviderTab);
+  const providerTab = tabs.some((item) => item.id === savedProviderTab)
+    ? savedProviderTab
+    : "flixa";
+  /** The provider added again whose page is in view. */
+  const extra = settings.extraProviders.find((item) => item.id === providerTab);
   const selectProviderTab = (next: ProviderTabId) => {
     setProviderTab(next);
     localStorage.setItem(PROVIDER_TAB_KEY, next);
@@ -800,7 +1184,6 @@ export function SettingsView(props: {
     localStorage.setItem(TAB_KEY, next);
   };
 
-  const codexStatus = statuses.codex;
   const flixaUsage = useFlixaUsage(statuses.flixa?.state === "ready", providersVersion);
   const editor = settings.preferredEditor || "file-manager";
 
@@ -953,6 +1336,7 @@ export function SettingsView(props: {
     panel = (
       <div className="flex items-start gap-4">
         <ProviderTabs
+          tabs={tabs}
           value={providerTab}
           statuses={statuses}
           agentCount={settings.acpAgents.length}
@@ -967,6 +1351,18 @@ export function SettingsView(props: {
                 hiddenProviders: settings.hiddenProviders.filter((id) => id !== next),
               });
             }
+          }}
+          onAddAgain={(base) => {
+            const id = nextExtraProviderId(base, settings.extraProviders);
+            const added: ExtraProvider = {
+              id,
+              // "Claude Code 2", after the number in its id.
+              name: `${BUILTIN_PROVIDER_LABELS[base]} ${id.slice(id.indexOf(":") + 1)}`,
+              path: "",
+              baseUrl: base === "openai-compatible" ? "http://localhost:11434/v1" : "",
+            };
+            selectProviderTab(id);
+            updateSettings({ extraProviders: [...settings.extraProviders, added] });
           }}
         />
         {/* A new page is a new panel, as with the settings tabs. */}
@@ -1064,52 +1460,14 @@ export function SettingsView(props: {
           ) : null}
           {providerTab === "codex" ? (
             <>
-              <Section
+              <CodexSection
+                provider="codex"
                 title="Codex"
-                status={codexStatus}
-                description="Runs OpenAI's Codex CLI with its own sign-in: your ChatGPT plan or an OpenAI API key. Codex's usage analytics and feedback uploads are turned off for sessions started here."
-              >
-                <div className="flex flex-wrap gap-2">
-                  {codexStatus?.state === "ready" ? (
-                    <button
-                      type="button"
-                      className={buttonClass}
-                      onClick={() => void api.signOutCodex().catch(onError)}
-                    >
-                      Sign out of Codex
-                    </button>
-                  ) : codexStatus?.state === "signed_out" ? (
-                    <button
-                      type="button"
-                      className={primaryClass}
-                      disabled={codexLogin.waiting}
-                      onClick={() => {
-                        setCodexLogin({ waiting: true, error: null });
-                        api.startCodexLogin().then(
-                          (result) =>
-                            setCodexLogin({
-                              waiting: false,
-                              error: result.ok ? null : result.error,
-                            }),
-                          (error: unknown) =>
-                            setCodexLogin({ waiting: false, error: describeError(error) }),
-                        );
-                      }}
-                    >
-                      {codexLogin.waiting ? "Waiting for the browser…" : "Sign in with ChatGPT"}
-                    </button>
-                  ) : null}
-                </div>
-                {codexLogin.error ? (
-                  <p className="text-red-600 dark:text-red-400">{codexLogin.error}</p>
-                ) : null}
-                <PathForm
-                  value={settings.codexPath}
-                  placeholder="Path to codex (empty = auto-detect)"
-                  onSave={(value) => updateSettings({ codexPath: value })}
-                />
-              </Section>
-
+                status={statuses.codex}
+                path={settings.codexPath}
+                onPath={(codexPath) => updateSettings({ codexPath })}
+                onError={onError}
+              />
               <ProviderDefaults
                 provider="codex"
                 label="Codex"
@@ -1121,24 +1479,16 @@ export function SettingsView(props: {
           ) : null}
           {providerTab === "claude-code" ? (
             <>
-              <Section
+              <ClaudeCodeSection
+                provider="claude-code"
                 title="Claude Code"
                 status={statuses["claude-code"]}
-                description="Runs Claude Code with its own sign-in. Claude Code's telemetry and error reporting are turned off for sessions started here, unless you allow telemetry below."
-              >
-                <PathForm
-                  value={settings.claudeCodePath}
-                  placeholder="Path to claude (empty = auto-detect)"
-                  onSave={(value) => updateSettings({ claudeCodePath: value })}
-                />
-                <Toggle
-                  label="Allow Claude Code telemetry"
-                  hint="Off by default. With it on, Claude Code may send its own usage data and other non-essential traffic to Anthropic, and lists its older models too. Error reporting stays off. Flixa App itself still collects nothing."
-                  checked={settings.claudeCodeTelemetry}
-                  onChange={(claudeCodeTelemetry) => updateSettings({ claudeCodeTelemetry })}
-                />
-              </Section>
-
+                path={settings.claudeCodePath}
+                onPath={(claudeCodePath) => updateSettings({ claudeCodePath })}
+                settings={settings}
+                onSettings={updateSettings}
+                onError={onError}
+              />
               <ProviderDefaults
                 provider="claude-code"
                 label="Claude Code"
@@ -1153,15 +1503,18 @@ export function SettingsView(props: {
               agents={settings.acpAgents}
               statuses={statuses}
               onChange={(acpAgents) => updateSettings({ acpAgents })}
+              onError={onError}
             />
           ) : null}
           {isApiTab(providerTab) ? (
             <>
               <ApiKeySection
                 provider={providerTab}
+                base={providerTab}
+                title={BUILTIN_PROVIDER_LABELS[providerTab]}
                 status={statuses[providerTab]}
-                settings={settings}
-                onSettings={updateSettings}
+                baseUrl={settings.openaiCompatibleBaseUrl}
+                onBaseUrl={(openaiCompatibleBaseUrl) => updateSettings({ openaiCompatibleBaseUrl })}
                 onError={onError}
               />
               <ProviderDefaults
@@ -1172,11 +1525,31 @@ export function SettingsView(props: {
                 reasoningToggle
                 onSettings={updateSettings}
               />
-              <p className="px-1 text-[12px] leading-relaxed text-dim">
-                API-key providers run Flixa's own tools and approval rules with the model you pick.
-                Keys are encrypted with your system keychain.
-              </p>
+              <p className="px-1 text-[12px] leading-relaxed text-dim">{API_NOTE}</p>
             </>
+          ) : null}
+          {extra ? (
+            <ExtraProviderPage
+              extra={extra}
+              status={statuses[extra.id]}
+              settings={settings}
+              version={providersVersion}
+              onSettings={updateSettings}
+              onChange={(next) =>
+                updateSettings({
+                  extraProviders: settings.extraProviders.map((item) =>
+                    item.id === next.id ? next : item,
+                  ),
+                })
+              }
+              onRemove={() => {
+                selectProviderTab(baseProviderId(extra.id) ?? "flixa");
+                updateSettings({
+                  extraProviders: settings.extraProviders.filter((item) => item.id !== extra.id),
+                });
+              }}
+              onError={onError}
+            />
           ) : null}
         </div>
       </div>

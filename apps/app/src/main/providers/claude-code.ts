@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 import type {
   ModelInfo,
@@ -13,12 +14,16 @@ import type {
   ApprovalLevel,
   BackgroundTask,
   ModelOption,
+  ProviderId,
   ProviderStatus,
 } from "../../shared/types";
 import type { RunImage } from "../attachments";
+import { mergeEnv } from "../executables";
 import { cleanTitle, TITLE_INSTRUCTIONS, titleRequest } from "../titles";
 import {
   errorMessage,
+  NO_ENV,
+  type EnvSource,
   type Provider,
   type ProviderHost,
   type RunContext,
@@ -133,6 +138,40 @@ export interface ClaudeEffortSettings {
   modelSettings?: Record<string, { effortLevel?: string; maxEffortLevel?: string } | undefined>;
 }
 
+/** The effort settings in one of Claude Code's settings files; none when it cannot be read. */
+export async function readEffortSettings(file: string): Promise<ClaudeEffortSettings> {
+  try {
+    const parsed: unknown = JSON.parse(await readFile(file, "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as ClaudeEffortSettings)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Settings with those of a source that goes over them, the way Claude Code merges its
+ * sources: `over` wins setting by setting, and within `modelSettings` model by model.
+ */
+export function mergeEffortSettings(
+  under: ClaudeEffortSettings,
+  over: ClaudeEffortSettings,
+): ClaudeEffortSettings {
+  const modelSettings: NonNullable<ClaudeEffortSettings["modelSettings"]> = {};
+  for (const source of [under.modelSettings, over.modelSettings]) {
+    for (const [model, settings] of Object.entries(isRecord(source) ? source : {})) {
+      modelSettings[model] = { ...modelSettings[model], ...settings };
+    }
+  }
+  return {
+    model: over.model ?? under.model,
+    effortLevel: over.effortLevel ?? under.effortLevel,
+    maxEffortLevel: over.maxEffortLevel ?? under.maxEffortLevel,
+    modelSettings,
+  };
+}
+
 /**
  * The effort Claude Code's settings give `model` (`default` follows the `model` setting):
  * `CLAUDE_CODE_EFFORT_LEVEL`, then the model's own `modelSettings` entry, then
@@ -186,14 +225,14 @@ export function findClaudeOnPath(env: NodeJS.ProcessEnv = process.env): string |
  * this app only shows the transcript and answers permission prompts.
  */
 export class ClaudeCodeProvider implements Provider {
-  readonly id = "claude-code" as const;
-  readonly label = "Claude Code";
+  readonly id: ProviderId;
+  readonly label: string;
   readonly kind = "agent" as const;
   /** Model id -> the effort a session reported when this app set none. Kept for the app's run. */
   private readonly observedEffort = new Map<string, Effort>();
 
   /** Claude Code's model list, once read, and the read in progress. */
-  private models: { options: ModelOption[]; readAt: number; telemetry: boolean } | null = null;
+  private models: { options: ModelOption[]; readAt: number; startedWith: string } | null = null;
   private modelsRead: Promise<ModelOption[]> | null = null;
   private host: ProviderHost | null = null;
   /** Thread id -> its Claude Code process: for one turn, or for as long as it has background tasks. */
@@ -206,14 +245,45 @@ export class ClaudeCodeProvider implements Provider {
     /** How a run's session is started; tests give one that plays a script. */
     private readonly loadQuery: () => Promise<StartQuery> = async () =>
       (await import("@anthropic-ai/claude-agent-sdk")).query,
-  ) {}
+    /** Which provider this is (Claude Code can be added again), and the user's variables for it. */
+    identity: { id?: ProviderId; label?: string; env?: EnvSource } = {},
+  ) {
+    this.id = identity.id ?? "claude-code";
+    this.label = identity.label ?? "Claude Code";
+    this.userEnv = identity.env ?? NO_ENV;
+  }
+
+  private readonly userEnv: EnvSource;
+
+  /** This app's environment with the user's variables for this provider over it. */
+  private async baseEnv(): Promise<NodeJS.ProcessEnv> {
+    return mergeEnv(process.env, [await this.userEnv()]);
+  }
+
+  /** The environment of a process: the app's privacy switches stay over the user's variables. */
+  private async processEnv(): Promise<NodeJS.ProcessEnv> {
+    return claudeCodeEnv(await this.allowTelemetry(), await this.baseEnv());
+  }
+
+  /** What decides which models a process lists. */
+  private async startedWith(): Promise<string> {
+    return JSON.stringify([
+      await this.allowTelemetry(),
+      await this.userEnv(),
+      (await this.executable()) ?? null,
+    ]);
+  }
 
   private async executable(): Promise<string | undefined> {
     const configured = (await this.configuredPath()).trim();
     if (configured) {
       return configured;
     }
-    return findClaudeOnPath() ?? undefined;
+    return findClaudeOnPath(await this.baseEnv()) ?? undefined;
+  }
+
+  restart(): void {
+    this.models = null;
   }
 
   async status(): Promise<ProviderStatus> {
@@ -236,10 +306,11 @@ export class ClaudeCodeProvider implements Provider {
    */
   async listModels(context?: { projectPath?: string }): Promise<ModelOption[]> {
     const settings = await this.effortSettings(context?.projectPath);
+    const env = await this.baseEnv();
     return (await this.modelOptions()).map((model) => ({
       ...model,
       defaultEffort:
-        resolveConfiguredEffort(settings, model.id) ??
+        resolveConfiguredEffort(settings, model.id, env) ??
         this.observedEffort.get(model.id) ??
         startingEffort(model.efforts),
     }));
@@ -250,8 +321,9 @@ export class ClaudeCodeProvider implements Provider {
    * later ones answer from memory and refresh in the background once the list is old.
    */
   private async modelOptions(): Promise<ModelOption[]> {
-    // Claude Code lists more models with its telemetry allowed, so the setting starts a new list.
-    if (this.models && this.models.telemetry !== (await this.allowTelemetry())) {
+    // Claude Code lists more models with its telemetry allowed, and another account (set
+    // through the variables) has its own, so a change of either starts a new list.
+    if (this.models && this.models.startedWith !== (await this.startedWith())) {
       this.models = null;
     }
     if (this.models) {
@@ -277,13 +349,13 @@ export class ClaudeCodeProvider implements Provider {
       try {
         const { query } = await import("@anthropic-ai/claude-agent-sdk");
         const pathToClaudeCodeExecutable = await this.executable();
-        const telemetry = await this.allowTelemetry();
+        const startedWith = await this.startedWith();
         const session = query({
           prompt: noPrompt(),
           options: {
             ...(pathToClaudeCodeExecutable ? { pathToClaudeCodeExecutable } : {}),
             settingSources: ["user"],
-            env: claudeCodeEnv(telemetry),
+            env: await this.processEnv(),
           },
         });
         try {
@@ -291,7 +363,7 @@ export class ClaudeCodeProvider implements Provider {
           if (options.length === 0) {
             return this.models?.options ?? FALLBACK_MODELS;
           }
-          this.models = { options, readAt: Date.now(), telemetry };
+          this.models = { options, readAt: Date.now(), startedWith };
           return options;
         } finally {
           session.close();
@@ -309,11 +381,23 @@ export class ClaudeCodeProvider implements Provider {
   private async effortSettings(projectPath: string | undefined): Promise<ClaudeEffortSettings> {
     try {
       const { resolveSettings } = await import("@anthropic-ai/claude-agent-sdk");
+      // The SDK looks for the user's settings in this app's own environment. A provider
+      // pointed at another configuration folder has them there, so they are read from that
+      // folder here, and the SDK adds what goes over them: the project's and the managed ones.
+      const configDir = (await this.userEnv())["CLAUDE_CONFIG_DIR"]?.trim();
       const resolved = await resolveSettings({
         ...(projectPath ? { cwd: projectPath } : {}),
-        settingSources: projectPath ? ["user", "project", "local"] : ["user"],
+        settingSources: [
+          ...(configDir ? [] : (["user"] as const)),
+          ...(projectPath ? (["project", "local"] as const) : []),
+        ],
       });
-      return resolved.effective;
+      return configDir
+        ? mergeEffortSettings(
+            await readEffortSettings(join(configDir, "settings.json")),
+            resolved.effective,
+          )
+        : resolved.effective;
     } catch {
       return {};
     }
@@ -347,7 +431,7 @@ export class ClaudeCodeProvider implements Provider {
           ...(pathToClaudeCodeExecutable ? { pathToClaudeCodeExecutable } : {}),
           // The user's settings carry how Claude Code signs in; project ones add nothing here.
           settingSources: ["user"],
-          env: claudeCodeEnv(await this.allowTelemetry()),
+          env: await this.processEnv(),
         },
       });
       let title: string | null = null;
@@ -452,6 +536,7 @@ export class ClaudeCodeProvider implements Provider {
       thread.approval,
       (await this.executable()) ?? null,
       await this.allowTelemetry(),
+      await this.userEnv(),
     ]);
   }
 
@@ -480,7 +565,7 @@ export class ClaudeCodeProvider implements Provider {
         disallowedTools: ["AskUserQuestion"],
         // Claude Code repeats each message when it takes it: how a steer is known to have arrived.
         extraArgs: { "replay-user-messages": null },
-        env: claudeCodeEnv(await this.allowTelemetry()),
+        env: await this.processEnv(),
         stderr: (data) => {
           session.stderr.push(data);
           if (session.stderr.length > 50) {

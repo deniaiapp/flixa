@@ -2,11 +2,29 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { findOnPath, readCmdShim, resolveCli } from "./executables";
+import { findOnPath, mergeEnv, readCmdShim, resolveCli } from "./executables";
 
 function tempDir(): string {
   return mkdtempSync(join(tmpdir(), "flixa-exe-"));
 }
+
+describe("mergeEnv", () => {
+  it("sets each layer over the one before, the last one winning", () => {
+    expect(
+      mergeEnv({ A: "1", B: "1" }, [{ B: "2", C: "2" }, undefined, { C: "3" }], "linux"),
+    ).toEqual({ A: "1", B: "2", C: "3" });
+  });
+
+  it("keeps names that differ only in case apart, except on Windows", () => {
+    const base = { Path: "C:\\Windows" };
+    expect(mergeEnv(base, [{ PATH: "C:\\tools" }], "linux")).toEqual({
+      Path: "C:\\Windows",
+      PATH: "C:\\tools",
+    });
+    expect(mergeEnv(base, [{ PATH: "C:\\tools" }], "win32")).toEqual({ PATH: "C:\\tools" });
+    expect(base).toEqual({ Path: "C:\\Windows" });
+  });
+});
 
 describe("resolveCli", () => {
   it("uses a configured executable as is", () => {

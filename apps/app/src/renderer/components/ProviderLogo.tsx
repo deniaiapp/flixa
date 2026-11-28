@@ -27,6 +27,12 @@ const MARK_OF: Record<string, keyof typeof MARKS> = {
   openrouter: "openrouter",
 };
 
+/** A provider added again (`claude-code:2`) has the mark of the one it repeats. */
+function markOf(id: string): keyof typeof MARKS | undefined {
+  const colon = id.indexOf(":");
+  return MARK_OF[id] ?? (colon > 0 ? MARK_OF[id.slice(0, colon)] : undefined);
+}
+
 /**
  * The logo of a provider or model vendor. Flixa has its own mark; providers without a
  * brand of their own (ACP agents, OpenAI-compatible servers) get a plug.
@@ -52,7 +58,7 @@ export function ProviderLogo({ id, className }: { id: string; className?: string
       </svg>
     );
   }
-  const mark = MARK_OF[id];
+  const mark = markOf(id);
   if (!mark) {
     return <PlugIcon className={`${size} shrink-0`} />;
   }
@@ -65,5 +71,5 @@ export function ProviderLogo({ id, className }: { id: string; className?: string
 
 /** Whether `ProviderLogo` has a brand mark for the id, rather than the plug. */
 export function hasProviderLogo(id: string): boolean {
-  return id === "flixa" || id in MARK_OF;
+  return id === "flixa" || markOf(id) !== undefined;
 }

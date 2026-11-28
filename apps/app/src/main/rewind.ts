@@ -1,5 +1,5 @@
 import {
-  isApiProviderId,
+  isApiProvider,
   type ChatMessage,
   type ProviderId,
   type ProviderState,
@@ -149,7 +149,7 @@ export function stateForNewProvider(
   if (provider === "flixa") {
     return { flixaItems: transcriptTurns(messages) };
   }
-  if (isApiProviderId(provider)) {
+  if (isApiProvider(provider)) {
     return { apiMessages: transcriptTurns(messages) };
   }
   return { carryOver: renderCarryOver(messages, reason) };
@@ -164,7 +164,7 @@ export function stateForNewProvider(
  */
 export function moveStoredThread(stored: StoredThread): void {
   const { thread } = stored;
-  if (thread.provider !== "flixa" && !isApiProviderId(thread.provider)) {
+  if (thread.provider !== "flixa" && !isApiProvider(thread.provider)) {
     stored.state = stateForNewProvider(thread.provider, thread.messages, "moved");
   }
   thread.messages = thread.messages.map((message) =>
@@ -213,7 +213,7 @@ export function rewindStoredThread(stored: StoredThread, messageId: string): Rew
           cutAtMark(stored.state.flixaItems, checkpoint?.stateMark, target.text) ??
           transcriptTurns(kept),
       };
-    } else if (isApiProviderId(thread.provider)) {
+    } else if (isApiProvider(thread.provider)) {
       state = {
         apiMessages:
           cutAtMark(stored.state.apiMessages, checkpoint?.stateMark, target.text) ??

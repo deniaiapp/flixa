@@ -14,6 +14,8 @@ import {
   describeClaudeTool,
   findClaudeOnPath,
   handleMessage,
+  mergeEffortSettings,
+  readEffortSettings,
   resolveConfiguredEffort,
   startingEffort,
 } from "./claude-code";
@@ -44,6 +46,48 @@ describe("findClaudeOnPath", () => {
   it("returns null when it is missing", () => {
     const dir = mkdtempSync(join(tmpdir(), "flixa-empty-"));
     expect(findClaudeOnPath({ PATH: dir })).toBeNull();
+  });
+});
+
+describe("the settings of another configuration folder", () => {
+  it("are read from its settings file", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "flixa-claude-config-"));
+    writeFileSync(
+      join(dir, "settings.json"),
+      JSON.stringify({ effortLevel: "low", model: "opus", permissions: { allow: [] } }),
+    );
+    const settings = await readEffortSettings(join(dir, "settings.json"));
+    expect(resolveConfiguredEffort(settings, "default", {})).toBe("low");
+  });
+
+  it("are none when the file is missing or is not settings", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "flixa-claude-config-"));
+    expect(await readEffortSettings(join(dir, "settings.json"))).toEqual({});
+    writeFileSync(join(dir, "settings.json"), "{ not json");
+    expect(await readEffortSettings(join(dir, "settings.json"))).toEqual({});
+    writeFileSync(join(dir, "settings.json"), "[1]");
+    expect(await readEffortSettings(join(dir, "settings.json"))).toEqual({});
+  });
+
+  it("stay under the project's and the managed ones", () => {
+    const user = {
+      model: "opus",
+      effortLevel: "low",
+      modelSettings: {
+        "claude-opus-5-5": { effortLevel: "high", maxEffortLevel: "xhigh" },
+        "claude-sonnet-5-5": { effortLevel: "medium" },
+      },
+    };
+    const merged = mergeEffortSettings(user, {
+      effortLevel: "max",
+      modelSettings: { "claude-opus-5-5": { effortLevel: "max" } },
+    });
+    expect(merged.model).toBe("opus");
+    // The project's level for the model, capped by the cap the user's settings keep.
+    expect(resolveConfiguredEffort(merged, "opus", {})).toBe("xhigh");
+    expect(resolveConfiguredEffort(merged, "sonnet", {})).toBe("medium");
+    expect(resolveConfiguredEffort(merged, "haiku", {})).toBe("max");
+    expect(mergeEffortSettings(user, {})).toMatchObject(user);
   });
 });
 

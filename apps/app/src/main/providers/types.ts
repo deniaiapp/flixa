@@ -96,11 +96,21 @@ export interface Provider {
    * model. Null or a throw keeps the title made from the message itself.
    */
   generateTitle?(request: TitleRequest): Promise<string | null>;
+  /**
+   * What the provider starts its processes with changed (path, environment variables):
+   * end them and forget what was read from them, so the next use starts anew.
+   */
+  restart?(): void;
   /** Drop live state kept for a thread (agent processes), e.g. when it is deleted. */
   forgetThread?(threadId: string): void;
   /** Stop every live process (app quit). */
   dispose?(): void;
 }
+
+/** The environment variables the user set for an agent in Settings. */
+export type EnvSource = () => Promise<Readonly<Record<string, string>>>;
+
+export const NO_ENV: EnvSource = async () => ({});
 
 export function errorMessage(error: unknown): string {
   if (error instanceof Error) {

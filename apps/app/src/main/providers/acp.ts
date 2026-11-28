@@ -12,8 +12,15 @@ import {
   type ModelOption,
   type ProviderStatus,
 } from "../../shared/types";
-import { findOnPath, resolveCli } from "../executables";
-import { errorMessage, type Provider, type RunContext, type RunOutcome } from "./types";
+import { findOnPath, mergeEnv, resolveCli } from "../executables";
+import {
+  errorMessage,
+  NO_ENV,
+  type EnvSource,
+  type Provider,
+  type RunContext,
+  type RunOutcome,
+} from "./types";
 
 type ToolKind = NonNullable<acp.ToolCall["kind"]>;
 
@@ -69,23 +76,33 @@ export class AcpProvider implements Provider {
   /** Live agent processes, one per app thread. */
   private readonly sessions = new Map<string, LiveSession>();
 
-  constructor(private readonly config: AcpAgentConfig) {
+  constructor(
+    private readonly config: AcpAgentConfig,
+    /** The user's environment variables for the agent. */
+    private readonly userEnv: EnvSource = NO_ENV,
+  ) {
     this.id = `acp:${config.id}`;
     this.label = config.name;
   }
 
-  private launch(): { command: string; args: string[]; env?: Record<string, string> } | null {
+  private async launch(): Promise<{
+    command: string;
+    args: string[];
+    env?: Record<string, string>;
+  } | null> {
     const command = this.config.command.trim();
     if (!command) {
       return null;
     }
-    // A bare name such as `gemini` is looked up on PATH (handles npm's .cmd shims).
+    // A bare name such as `gemini` is looked up on PATH (handles npm's .cmd shims): the
+    // user's PATH for the agent, when they set one.
     if (!/[\\/]/.test(command)) {
-      const launch = resolveCli({ configured: "", name: command });
+      const env = mergeEnv(process.env, [await this.userEnv()]);
+      const launch = resolveCli({ configured: "", name: command, env });
       if (launch) {
         return { ...launch, args: [...launch.args, ...this.config.args] };
       }
-      const shim = process.platform === "win32" ? findOnPath([`${command}.cmd`]) : null;
+      const shim = process.platform === "win32" ? findOnPath([`${command}.cmd`], env) : null;
       if (shim) {
         return { command: "cmd.exe", args: ["/d", "/s", "/c", shim, ...this.config.args] };
       }
@@ -96,7 +113,7 @@ export class AcpProvider implements Provider {
   }
 
   async status(): Promise<ProviderStatus> {
-    const launch = this.launch();
+    const launch = await this.launch();
     return launch
       ? {
           state: "ready",
@@ -121,14 +138,14 @@ export class AcpProvider implements Provider {
     existing?.child.kill();
     this.sessions.delete(threadId);
 
-    const launch = this.launch();
+    const launch = await this.launch();
     if (!launch) {
       throw new Error(`${this.config.command} was not found.`);
     }
     const child = spawn(launch.command, launch.args, {
       cwd,
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, ...launch.env },
+      env: mergeEnv(process.env, [await this.userEnv(), launch.env]),
       windowsHide: true,
     });
     await new Promise<void>((resolve, reject) => {
@@ -370,6 +387,10 @@ export class AcpProvider implements Provider {
   forgetThread(threadId: string): void {
     this.sessions.get(threadId)?.child.kill();
     this.sessions.delete(threadId);
+  }
+
+  restart(): void {
+    this.dispose();
   }
 
   dispose(): void {

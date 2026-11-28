@@ -27,6 +27,7 @@ import {
   BUILTIN_PROVIDER_LABELS,
   effortKey,
   type ApiProviderId,
+  type ExtraProviderId,
   type ModelOption,
   type ProviderStatus,
 } from "../../shared/types";
@@ -265,28 +266,38 @@ function userMessage(text: string, images: readonly RunImage[]): ModelMessage {
  */
 export class ApiProvider implements Provider {
   readonly kind = "api" as const;
+  readonly id: ApiProviderId | ExtraProviderId;
   readonly label: string;
   private readonly spec: ApiProviderSpec;
   private readonly shells = new ThreadShells();
   private readonly inbox = new SteerInbox();
 
   constructor(
-    readonly id: ApiProviderId,
+    /** Which API this is; it is `id` unless the provider was added again. */
+    private readonly base: ApiProviderId,
     private readonly secrets: Secrets,
     private readonly baseUrl: () => Promise<string>,
     /** The user's own answers to "does this model reason?", keyed by `effortKey`. */
     private readonly reasoningOverrides: () => Promise<
       Partial<Record<string, boolean>>
     > = async () => ({}),
+    /** A provider added again: its own id and name, and with them its own key. */
+    identity: { id?: ExtraProviderId; label?: string } = {},
   ) {
-    this.label = BUILTIN_PROVIDER_LABELS[id];
-    this.spec = SPECS[id];
+    this.id = identity.id ?? base;
+    this.label = identity.label ?? BUILTIN_PROVIDER_LABELS[base];
+    this.spec = SPECS[base];
   }
 
   private async apiKey(): Promise<string> {
     const saved = await this.secrets.get(`apiKey:${this.id}`);
     if (saved) {
       return saved;
+    }
+    // A key in the app's environment belongs to the first provider. One added again is for
+    // another key, and has none until it is given its own.
+    if (this.id !== this.base) {
+      return "";
     }
     for (const name of this.spec.envKeys) {
       const value = process.env[name]?.trim();
@@ -298,7 +309,7 @@ export class ApiProvider implements Provider {
   }
 
   async status(): Promise<ProviderStatus> {
-    if (this.id === "openai-compatible") {
+    if (this.base === "openai-compatible") {
       const baseUrl = (await this.baseUrl()).trim();
       return baseUrl
         ? { state: "ready", detail: `Server: ${baseUrl}` }
@@ -322,7 +333,7 @@ export class ApiProvider implements Provider {
       const reasons =
         overrides[effortKey(this.id, model.id)] ??
         reasoning ??
-        detectReasoning(this.id, model.id) ??
+        detectReasoning(this.base, model.id) ??
         false;
       return reasons ? { ...model, efforts, defaultEffort } : model;
     });
@@ -330,7 +341,7 @@ export class ApiProvider implements Provider {
 
   private async loadModels(): Promise<ListedModel[]> {
     const apiKey = await this.apiKey();
-    if (!apiKey && !this.spec.keyOptional && this.id !== "openrouter") {
+    if (!apiKey && !this.spec.keyOptional && this.base !== "openrouter") {
       return [...this.spec.fallbackModels];
     }
     try {

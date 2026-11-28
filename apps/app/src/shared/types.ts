@@ -12,7 +12,13 @@ export type BuiltinProviderId =
 
 export type AcpProviderId = `acp:${string}`;
 
-export type ProviderId = BuiltinProviderId | AcpProviderId;
+/** Built-in providers that can be added again in Settings: every one but Flixa. */
+export type RepeatableProviderId = Exclude<BuiltinProviderId, "flixa">;
+
+/** A provider added again in Settings: `<built-in id>:<suffix>`, for example `claude-code:2`. */
+export type ExtraProviderId = `${RepeatableProviderId}:${string}`;
+
+export type ProviderId = BuiltinProviderId | AcpProviderId | ExtraProviderId;
 
 /** Providers that call a model API with the user's key and run Flixa's own tools. */
 export type ApiProviderId = Extract<
@@ -58,6 +64,75 @@ export function isAcpProviderId(value: unknown): value is AcpProviderId {
   return typeof value === "string" && /^acp:[A-Za-z0-9-]{1,64}$/.test(value);
 }
 
+export function isRepeatableProviderId(value: unknown): value is RepeatableProviderId {
+  return value !== "flixa" && isBuiltinProviderId(value);
+}
+
+export function isExtraProviderId(value: unknown): value is ExtraProviderId {
+  if (typeof value !== "string") {
+    return false;
+  }
+  const colon = value.indexOf(":");
+  return (
+    isRepeatableProviderId(value.slice(0, colon)) &&
+    /^[A-Za-z0-9-]{1,64}$/.test(value.slice(colon + 1))
+  );
+}
+
+export function isProviderId(value: unknown): value is ProviderId {
+  return isBuiltinProviderId(value) || isAcpProviderId(value) || isExtraProviderId(value);
+}
+
+/**
+ * The built-in provider behind an id: itself, or the one an added provider repeats
+ * (`claude-code:2` gives `claude-code`). Null for an ACP agent.
+ */
+export function baseProviderId(id: ProviderId): BuiltinProviderId | null {
+  if (isBuiltinProviderId(id)) {
+    return id;
+  }
+  return isExtraProviderId(id) ? (id.slice(0, id.indexOf(":")) as RepeatableProviderId) : null;
+}
+
+/** Whether the provider calls a model API with the user's key (a built-in one or one added again). */
+export function isApiProvider(id: ProviderId): boolean {
+  return isApiProviderId(baseProviderId(id));
+}
+
+/** Providers that start an agent program, which can be given environment variables. */
+export function isAgentProvider(id: ProviderId): boolean {
+  const base = baseProviderId(id);
+  return base === null || base === "codex" || base === "claude-code";
+}
+
+/** How many times each built-in provider can be added again. */
+export const MAX_EXTRA_PROVIDERS = 2;
+
+/**
+ * A built-in provider added again, to use it with another account or setup beside the
+ * first: its own sign-in or key, executable, and environment variables.
+ */
+export interface ExtraProvider {
+  id: ExtraProviderId;
+  /** Shown wherever the provider is named. */
+  name: string;
+  /** Codex, Claude Code: path to the executable. Empty means auto-detect. */
+  path: string;
+  /** OpenAI-compatible: the server's base URL. */
+  baseUrl: string;
+}
+
+/** Environment variables for an agent's process: names to values. */
+export type ProviderEnv = Record<string, string>;
+
+export const MAX_ENV_VARIABLES = 64;
+export const MAX_ENV_VALUE_LENGTH = 8192;
+
+/** A name every system takes for an environment variable. */
+export function isEnvName(value: unknown): boolean {
+  return typeof value === "string" && /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(value);
+}
+
 /**
  * - `flixa`: the Deni AI Flixa API.
  * - `agent`: an agent program on this computer that runs its own tools (Codex, Claude
@@ -82,6 +157,19 @@ export interface AcpAgentConfig {
   /** Executable to start, for example `gemini` or `npx`. */
   command: string;
   args: string[];
+}
+
+/** The id an added provider gets: the first free one of `<base>:2`, `<base>:3`, … */
+export function nextExtraProviderId(
+  base: RepeatableProviderId,
+  existing: readonly ExtraProvider[],
+): ExtraProviderId {
+  for (let n = 2; ; n += 1) {
+    const id: ExtraProviderId = `${base}:${n}`;
+    if (!existing.some((extra) => extra.id === id)) {
+      return id;
+    }
+  }
 }
 
 /**
@@ -497,6 +585,8 @@ export interface Settings {
   /** Base URL for the OpenAI-compatible provider (Ollama, LM Studio, vLLM, …). */
   openaiCompatibleBaseUrl: string;
   acpAgents: AcpAgentConfig[];
+  /** Built-in providers added again (never Flixa), at most `MAX_EXTRA_PROVIDERS` of each. */
+  extraProviders: ExtraProvider[];
   theme: "system" | "light" | "dark";
   /** Show a system notification when a run ends or asks while the window is in the background. */
   notifications: boolean;
@@ -561,6 +651,7 @@ export const DEFAULT_SETTINGS: Settings = {
   codexPath: "",
   openaiCompatibleBaseUrl: "http://localhost:11434/v1",
   acpAgents: [],
+  extraProviders: [],
   theme: "system",
   notifications: true,
   preferredEditor: "",
