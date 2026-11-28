@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -127,6 +127,14 @@ describe("git in a repository", () => {
 
     await gitCheckout(repo, "main", false);
     expect((await gitStatus(repo)).branch).toBe("main");
+  });
+
+  it("can leave whitespace-only changes out of a diff", async () => {
+    const original = readFileSync(join(repo, "a.txt"), "utf8");
+    writeFileSync(join(repo, "a.txt"), original.replace("two", "    two"));
+    expect((await diffUncommitted(repo)).diff).toContain("+    two");
+    expect((await diffUncommitted(repo, { ignoreWhitespace: true })).diff).toBe("");
+    writeFileSync(join(repo, "a.txt"), original);
   });
 
   it("refuses bad branch names and missing snapshots", async () => {

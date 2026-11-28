@@ -1,9 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { NewImage } from "../../shared/types";
 import { api } from "../lib/api";
 import { IMAGE_TYPES, MAX_IMAGES, readImages, type PendingImage } from "../lib/images";
 import { applyMention, findMention } from "../lib/mentions";
+import { IS_MAC, MOD_KEY } from "../lib/platform";
 import { NO_HISTORY, stepHistory } from "../lib/prompt-history";
+import { SettingsContext } from "../lib/settings";
 import { ArrowUpIcon, FileIcon, PaperclipIcon, StopIcon, XIcon } from "./Icons";
 
 interface ComposerProps {
@@ -93,6 +95,8 @@ export function Composer(props: ComposerProps) {
   /** Where to put the caret after the next render (inserting a mention). */
   const nextCaret = useRef<number | null>(null);
 
+  const { sendShortcut } = useContext(SettingsContext);
+  const sendKeys = sendShortcut === "enter" ? "Enter" : `${MOD_KEY}+Enter`;
   const queueing = props.running && props.queueWhileRunning === true;
   const hasContent = text.trim().length > 0 || images.length > 0;
   const canSend = (!props.running || queueing) && !props.disabled && !sending && hasContent;
@@ -196,7 +200,7 @@ export function Composer(props: ComposerProps) {
   };
 
   return (
-    <div className="mx-auto w-full max-w-3xl px-6 pb-5">
+    <div className="mx-auto w-full max-w-(--chat-width) px-6 pb-5">
       {props.above}
       <div
         onClick={(event) => {
@@ -324,7 +328,8 @@ export function Composer(props: ComposerProps) {
                 return;
               }
             }
-            if (event.key === "Enter" && !event.shiftKey) {
+            const modifier = IS_MAC ? event.metaKey : event.ctrlKey;
+            if (event.key === "Enter" && (sendShortcut === "enter" ? !event.shiftKey : modifier)) {
               event.preventDefault();
               void send();
             } else if (
@@ -384,7 +389,7 @@ export function Composer(props: ComposerProps) {
               onClick={() => void send()}
               disabled={!canSend}
               aria-label={queueing ? "Queue message" : "Send"}
-              title={queueing ? "Queue for after this run (Enter)" : "Send (Enter)"}
+              title={queueing ? `Queue for after this run (${sendKeys})` : `Send (${sendKeys})`}
               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-white hover:bg-accent-strong disabled:bg-hover disabled:text-faint"
             >
               <ArrowUpIcon />

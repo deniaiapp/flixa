@@ -278,7 +278,7 @@ export function DiffPanel(props: DiffPanelProps) {
         </button>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-3">
+      <div className="scroll-stable min-h-0 flex-1 overflow-y-auto py-3 pr-0.5 pl-3">
         {current === null ? (
           <div className="flex items-center gap-2 p-2 text-[13px] text-faint">
             <SpinnerIcon className="h-3.5 w-3.5" /> Reading changes…

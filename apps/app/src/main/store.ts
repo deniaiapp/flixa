@@ -27,6 +27,7 @@ export class Store {
   private readonly writes = new Map<string, Promise<void>>();
   private threadCache = new Map<string, StoredThread>();
   private loadedAllThreads = false;
+  private settingsUpdates: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly root: string) {
     this.threadsDir = join(root, "threads");
@@ -43,10 +44,27 @@ export class Store {
     return { ...DEFAULT_SETTINGS, ...saved };
   }
 
-  async updateSettings(patch: Partial<Settings>): Promise<Settings> {
-    const next = { ...(await this.getSettings()), ...patch };
-    await this.writeJson(join(this.root, "settings.json"), next);
-    return next;
+  /** Called after every saved change to the settings. */
+  onSettingsChanged: () => void = () => undefined;
+
+  updateSettings(patch: Partial<Settings>): Promise<Settings> {
+    return this.changeSettings(() => patch);
+  }
+
+  /**
+   * Change settings based on their current values. Changes run one at a time, so two made
+   * together cannot overwrite each other.
+   */
+  changeSettings(change: (current: Settings) => Partial<Settings>): Promise<Settings> {
+    const update = this.settingsUpdates.then(async () => {
+      const current = await this.getSettings();
+      const next = { ...current, ...change(current) };
+      await this.writeJson(join(this.root, "settings.json"), next);
+      this.onSettingsChanged();
+      return next;
+    });
+    this.settingsUpdates = update.catch(() => undefined);
+    return update;
   }
 
   // ── Projects ────────────────────────────────────────────────────────────
@@ -167,7 +185,7 @@ export class Store {
     return this.enqueue(path, async () => {
       const temp = `${path}.${process.pid}.tmp`;
       await writeFile(temp, text, { encoding: "utf8", mode: 0o600 });
-      await rename(temp, path);
+      await renameWithRetry(temp, path);
     });
   }
 
@@ -180,6 +198,25 @@ export class Store {
     );
     this.writes.set(path, settled);
     return next.then(() => undefined);
+  }
+}
+
+/**
+ * Replace `to` with `from`. On Windows this fails for a moment while another program (a
+ * virus scanner, an indexer) has the file open, so those errors are retried briefly.
+ */
+async function renameWithRetry(from: string, to: string): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await rename(from, to);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (attempt >= 5 || (code !== "EPERM" && code !== "EBUSY" && code !== "EACCES")) {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20 * (attempt + 1)));
+    }
   }
 }
 

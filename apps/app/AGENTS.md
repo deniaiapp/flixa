@@ -47,6 +47,16 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
     per thread, file access limited to the project with core's `resolveGuardedPath`.
 - `src/main/executables.ts` — finds CLIs on PATH; npm `.cmd` shims on Windows run their
   JavaScript entry with Electron as Node.js (`ELECTRON_RUN_AS_NODE`).
+- Settings: add a field to `Settings` and `DEFAULT_SETTINGS` in `src/shared/types.ts`
+  (saved files without it get the default), validate it in `updateSettings` in
+  `src/main/ipc.ts`, and put its control on a tab in `components/SettingsView.tsx` (tab
+  ids are in `src/renderer/lib/settings.ts`). Renderer components read settings through
+  `SettingsContext`; the main process reads them from the store when it needs them.
+- Licenses: `scripts/licenses.mjs` writes `dist/licenses.json` during `build` from the
+  files esbuild and Vite bundled, plus Electron, Tailwind, and the Claude Agent SDK with
+  its dependencies. `src/main/licenses.ts` reads it for the Licenses tab
+  (`components/LicensesPanel.tsx`). A package shipped some other way must be added to the
+  script by hand.
 - `src/main/store.ts` / `secrets.ts` — JSON files and `safeStorage`-encrypted keys in the
   app data folder.
 
@@ -56,7 +66,9 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
   home" code or packages; `scripts/check-no-telemetry.mjs` (part of `pnpm test`) enforces
   the obvious cases. New network calls must be ones the user asked for, and must be listed
   in the README privacy table. Agents the app starts get their documented telemetry
-  switches turned off (`CODEX_PRIVACY_CONFIG`, `CLAUDE_CODE_PRIVACY_ENV`).
+  switches turned off (`CODEX_PRIVACY_CONFIG`, `CLAUDE_CODE_PRIVACY_ENV`). The one
+  exception is the user's own opt-in to Claude Code's telemetry (`claudeCodeTelemetry`,
+  off by default); never turn an agent's telemetry on without such a setting.
 - Agent providers never read, store, or forward the agent's own credentials; sign-in runs
   through the agent's own flow.
 - Keep the renderer sandboxed: no Node.js in `src/renderer`, everything through

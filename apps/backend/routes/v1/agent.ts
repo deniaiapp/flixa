@@ -17,6 +17,7 @@ import {
   applyAnthropicNativePromptCaching,
   applyAutomaticPromptCaching,
   AGENTROUTER_PROVIDER_NAME,
+  AGENTROUTER_USER_AGENT,
   getClient,
   isAnthropicModel,
   convertAnthropicResponseToOpenAI,
@@ -337,6 +338,9 @@ function getResponsesHeaders(clientResult: ResponsesClientResult): Record<string
   return {
     "Content-Type": "application/json",
     Authorization: `Bearer ${clientResult.client.apiKey ?? ""}`,
+    ...(clientResult.providerName === AGENTROUTER_PROVIDER_NAME
+      ? { "User-Agent": AGENTROUTER_USER_AGENT }
+      : {}),
   };
 }
 

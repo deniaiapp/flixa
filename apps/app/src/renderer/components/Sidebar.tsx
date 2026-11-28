@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ProviderLogo } from "./ProviderLogo";
 import type { Project, ThreadSummary } from "../../shared/types";
 import { MOD_KEY } from "../lib/platform";
 import { projectThreads } from "../lib/thread-order";
@@ -187,11 +188,8 @@ export function Sidebar(props: SidebarProps) {
   return (
     <aside className="flex h-full w-[264px] shrink-0 flex-col border-r border-line bg-sidebar">
       <div className="drag-region flex h-11 shrink-0 items-center gap-2 px-4 [.platform-darwin_&]:pl-20">
-        <span className="h-2.5 w-2.5 rounded-full bg-accent" />
+        <ProviderLogo id="flixa" className="h-4 w-4" />
         <span className="text-[13px] font-semibold tracking-tight">Flixa</span>
-        <span className="rounded-full border border-line px-1.5 text-[10px] font-medium tracking-wide text-faint uppercase">
-          App
-        </span>
       </div>
 
       <div className="px-2 pb-1">
@@ -228,7 +226,7 @@ export function Sidebar(props: SidebarProps) {
         </button>
       </div>
 
-      <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+      <nav className="scroll-stable min-h-0 flex-1 overflow-y-auto pb-3 pl-2">
         {projects.length === 0 ? (
           <button
             type="button"

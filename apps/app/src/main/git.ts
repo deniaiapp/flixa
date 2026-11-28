@@ -228,7 +228,17 @@ export function isObjectId(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(value);
 }
 
-async function diffTrees(cwd: string, before: string, after: string): Promise<DiffResult> {
+export interface DiffOptions {
+  /** Leave out changes that are only whitespace. */
+  ignoreWhitespace?: boolean;
+}
+
+async function diffTrees(
+  cwd: string,
+  before: string,
+  after: string,
+  options: DiffOptions = {},
+): Promise<DiffResult> {
   const result = await git(cwd, [
     "-c",
     "core.quotepath=false",
@@ -237,6 +247,7 @@ async function diffTrees(cwd: string, before: string, after: string): Promise<Di
     "--no-ext-diff",
     "--no-textconv",
     "-M",
+    ...(options.ignoreWhitespace ? ["-w"] : []),
     before,
     after,
     "--",
@@ -249,13 +260,13 @@ async function diffTrees(cwd: string, before: string, after: string): Promise<Di
 }
 
 /** Everything that differs from the last commit, untracked files included. */
-export async function diffUncommitted(cwd: string): Promise<DiffResult> {
+export async function diffUncommitted(cwd: string, options: DiffOptions = {}): Promise<DiffResult> {
   const tree = await snapshotTree(cwd);
   if (!tree) {
     throw new Error("This folder is not a git repository.");
   }
   const head = await git(cwd, ["rev-parse", "--verify", "--quiet", "HEAD^{tree}"]);
-  return diffTrees(cwd, head.code === 0 ? head.stdout.trim() : EMPTY_TREE, tree);
+  return diffTrees(cwd, head.code === 0 ? head.stdout.trim() : EMPTY_TREE, tree, options);
 }
 
 /** What changed between two snapshots taken with `snapshotTree`. */
@@ -263,12 +274,13 @@ export async function diffSnapshots(
   cwd: string,
   before: string,
   after: string,
+  options: DiffOptions = {},
 ): Promise<DiffResult> {
   if (!isObjectId(before) || !isObjectId(after)) {
     throw new Error("This turn has no saved snapshot.");
   }
   try {
-    return await diffTrees(cwd, before, after);
+    return await diffTrees(cwd, before, after, options);
   } catch {
     throw new Error(
       "This turn's snapshot is no longer in the repository (git removes old ones when it cleans up).",

@@ -1,6 +1,5 @@
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Markdown, { type Components } from "react-markdown";
-import remarkGfm from "remark-gfm";
 import type {
   AssistantMessage,
   AssistantPart,
@@ -10,6 +9,8 @@ import type {
 } from "../../shared/types";
 import { api } from "../lib/api";
 import { formatTokens } from "../lib/format";
+import { MARKDOWN_PLUGINS } from "../lib/markdown";
+import { SettingsContext } from "../lib/settings";
 import { CopyButton } from "./CopyButton";
 import { GitContext } from "./GitControls";
 import {
@@ -23,9 +24,6 @@ import {
   SpinnerIcon,
   XIcon,
 } from "./Icons";
-
-/** GitHub-flavored Markdown: tables, task lists, strikethrough, and bare links. */
-const MARKDOWN_PLUGINS = [remarkGfm];
 
 /** A code block with a copy button that appears on hover. */
 function CodeBlock({ node: _node, ...props }: React.ComponentProps<"pre"> & { node?: unknown }) {
@@ -170,6 +168,41 @@ function Reasoning({ text, live }: { text: string; live: boolean }) {
   );
 }
 
+/** A run of tool calls. With `fold`, a finished run is one line that opens the list. */
+function ToolGroup({ parts, fold }: { parts: ToolPart[]; fold: boolean }) {
+  const [open, setOpen] = useState(false);
+  const listClass =
+    "divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised text-[13px]";
+  if (!fold) {
+    return (
+      <div className={listClass}>
+        {parts.map((part) => (
+          <ToolRow key={part.callId} part={part} />
+        ))}
+      </div>
+    );
+  }
+  return (
+    <div className={listClass}>
+      <button
+        type="button"
+        onClick={() => setOpen((value) => !value)}
+        aria-expanded={open}
+        className="flex h-9 w-full items-center gap-2.5 px-3 text-left hover:bg-hover/60"
+      >
+        <CheckIcon className="h-3.5 w-3.5 text-emerald-500" />
+        <span className="min-w-0 flex-1 truncate text-[12px] text-dim">
+          {parts.length} {parts.length === 1 ? "tool call" : "tool calls"}
+        </span>
+        <ChevronRightIcon
+          className={`h-3.5 w-3.5 text-faint transition-transform ${open ? "rotate-90" : ""}`}
+        />
+      </button>
+      {open ? parts.map((part) => <ToolRow key={part.callId} part={part} />) : null}
+    </div>
+  );
+}
+
 type Block =
   | { kind: "part"; index: number; part: Exclude<AssistantPart, ToolPart> }
   | { kind: "tools"; index: number; parts: ToolPart[] };
@@ -270,6 +303,7 @@ function AssistantBlock({ message }: { message: AssistantMessage }) {
   const live = message.status === "running";
   const lastIndex = message.parts.length - 1;
   const git = useContext(GitContext);
+  const settings = useContext(SettingsContext);
   const { before, after } = message.checkpoint ?? {};
   const changedFiles = Boolean(before && after && before !== after);
   return (
@@ -277,15 +311,25 @@ function AssistantBlock({ message }: { message: AssistantMessage }) {
       {groupParts(message.parts).map((block) => {
         if (block.kind === "tools") {
           return (
-            <div
+            <ToolGroup
               key={block.index}
-              className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised text-[13px]"
-            >
-              {block.parts.map((part) => (
-                <ToolRow key={part.callId} part={part} />
-              ))}
-            </div>
+              parts={block.parts}
+              // Calls that failed, were denied, or are still going stay in view.
+              fold={
+                settings.collapseToolCalls &&
+                !live &&
+                block.parts.every((part) => part.status === "done")
+              }
+            />
           );
+        }
+        if (block.part.type === "reasoning" && !settings.showReasoning) {
+          // While the model is only thinking, there would otherwise be nothing to see.
+          return live && block.index === lastIndex ? (
+            <span key={block.index} className="shimmer self-start text-[13px]">
+              Thinking…
+            </span>
+          ) : null;
         }
         return block.part.type === "text" ? (
           <div key={block.index} className="markdown">
@@ -318,20 +362,22 @@ function AssistantBlock({ message }: { message: AssistantMessage }) {
           <span
             className="text-[11px] text-faint"
             title={
-              message.usage?.inputTokens === undefined
+              message.usage?.inputTokens === undefined || !settings.showUsage
                 ? undefined
                 : "Token counts are for the turn's last model call."
             }
           >
             {message.status === "cancelled" ? "Stopped · " : ""}
             {message.providerLabel ?? message.provider} · {message.model}
-            {message.usage?.inputTokens !== undefined
+            {settings.showUsage && message.usage?.inputTokens !== undefined
               ? ` · ${formatTokens(message.usage.inputTokens)} in`
               : ""}
-            {message.usage?.outputTokens !== undefined
+            {settings.showUsage && message.usage?.outputTokens !== undefined
               ? ` · ${formatTokens(message.usage.outputTokens)} out`
               : ""}
-            {message.usage?.costUsd !== undefined ? ` · $${message.usage.costUsd.toFixed(4)}` : ""}
+            {settings.showUsage && message.usage?.costUsd !== undefined
+              ? ` · $${message.usage.costUsd.toFixed(4)}`
+              : ""}
           </span>
           {changedFiles ? (
             <button
@@ -364,7 +410,8 @@ export function MessageList({
   const stickRef = useRef(true);
   const [atBottom, setAtBottom] = useState(true);
 
-  useEffect(() => {
+  // Before paint, so a thread opens at its end instead of showing its start for a frame.
+  useLayoutEffect(() => {
     if (stickRef.current) {
       endRef.current?.scrollIntoView({ block: "end" });
     }
@@ -379,9 +426,9 @@ export function MessageList({
           stickRef.current = near;
           setAtBottom(near);
         }}
-        className="min-h-0 flex-1 overflow-y-auto"
+        className="scroll-centered min-h-0 flex-1 overflow-y-auto"
       >
-        <div className="mx-auto flex max-w-3xl flex-col gap-6 px-6 pt-6 pb-8">
+        <div className="centered-column flex flex-col gap-6 pt-6 pb-8 [--column-width:var(--chat-width)]">
           {messages.map((message) =>
             message.role === "user" ? (
               <div key={message.id} className="group/user flex flex-col items-end gap-1.5">

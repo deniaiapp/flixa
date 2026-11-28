@@ -17,6 +17,11 @@ function effortLabel(effort: string): string {
   return EFFORT_LABELS[effort] ?? effort.charAt(0).toUpperCase() + effort.slice(1);
 }
 
+/** The panel's width, its height at its tallest, and the space kept to the window's edges. */
+const PANEL_WIDTH = 256;
+const PANEL_HEIGHT = 176;
+const PANEL_MARGIN = 8;
+
 /** Thumb width in px; the stops sit at the thumb's center. */
 const THUMB = 28;
 
@@ -37,7 +42,9 @@ export function EffortSelect(props: {
   onChange: (value: string | undefined) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [up, setUp] = useState(true);
+  const [placement, setPlacement] = useState<{ left: number; top?: number; bottom?: number }>({
+    left: 0,
+  });
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const sliderRef = useRef<HTMLInputElement>(null);
@@ -53,8 +60,16 @@ export function EffortSelect(props: {
         setOpen(false);
       }
     };
+    // The panel is placed for where the button was when it opened.
+    const close = () => setOpen(false);
     document.addEventListener("pointerdown", onPointerDown);
-    return () => document.removeEventListener("pointerdown", onPointerDown);
+    window.addEventListener("resize", close);
+    document.addEventListener("scroll", close, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("resize", close);
+      document.removeEventListener("scroll", close, true);
+    };
   }, [open]);
 
   const efforts = sortEfforts(props.model?.efforts ?? []);
@@ -78,7 +93,21 @@ export function EffortSelect(props: {
   const toggle = () => {
     const rect = buttonRef.current?.getBoundingClientRect();
     if (rect) {
-      setUp(rect.top >= window.innerHeight - rect.bottom);
+      // Beside the button, and pushed back inside the window where the room is short.
+      const { innerWidth, innerHeight } = window;
+      const left = Math.max(
+        PANEL_MARGIN,
+        Math.min(rect.left, innerWidth - PANEL_WIDTH - PANEL_MARGIN),
+      );
+      const up = rect.top >= innerHeight - rect.bottom;
+      const edge = Math.max(
+        PANEL_MARGIN,
+        Math.min(
+          (up ? innerHeight - rect.top : rect.bottom) + 6,
+          innerHeight - PANEL_MARGIN - PANEL_HEIGHT,
+        ),
+      );
+      setPlacement(up ? { left, bottom: edge } : { left, top: edge });
     }
     setOpen((value) => !value);
   };
@@ -113,8 +142,10 @@ export function EffortSelect(props: {
               buttonRef.current?.focus();
             }
           }}
-          className={`pop-in shadow-pop absolute left-0 z-50 w-64 rounded-2xl border border-line bg-canvas p-3.5 ${
-            up ? "bottom-full mb-1.5 origin-bottom-left" : "top-full mt-1.5 origin-top-left"
+          style={{ ...placement, width: PANEL_WIDTH }}
+          // Fixed to the window, so it is never cut off by the edge of a small window.
+          className={`pop-in shadow-pop fixed z-50 max-w-[calc(100vw-1rem)] rounded-2xl border border-line bg-canvas p-3.5 ${
+            placement.bottom === undefined ? "origin-top-left" : "origin-bottom-left"
           }`}
         >
           <div className="flex items-center justify-between">

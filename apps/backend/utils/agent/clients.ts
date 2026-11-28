@@ -33,7 +33,7 @@ const AGENTROUTER_MODELS: ReadonlyMap<string, string> = new Map([
 ]);
 
 /** How the backend identifies itself to AgentRouter. */
-export const AGENTROUTER_USER_AGENT = `codex_cli_rs/0.169.0 (Windows 10.0.26100; x86_64) WindowsTerminal`;
+export const AGENTROUTER_USER_AGENT = `codex-tui/0.172.0 (Windows 10.0.26300; x86_64) unknown (codex-tui; 0.172.0)`;
 
 let agentRouterClient: OpenAI | undefined;
 
@@ -42,7 +42,7 @@ function getAgentRouterClient(apiKey: string): OpenAI {
     agentRouterClient = new OpenAI({
       baseURL: process.env.AGENTROUTER_BASE_URL || "https://agentrouter.org/v1",
       apiKey,
-      defaultHeaders: { "User-Agent": AGENTROUTER_USER_AGENT },
+      defaultHeaders: { "User-Agent": AGENTROUTER_USER_AGENT, "originator": "codex-tui" },
     });
   }
   return agentRouterClient;

@@ -1,15 +1,16 @@
 import { useEffect, useState } from "react";
-import type {
-  ApprovalLevel,
-  Project,
-  ProviderId,
-  ProviderInfo,
-  ProviderStatus,
-  Settings,
+import {
+  effortKey,
+  type ApprovalLevel,
+  type Project,
+  type ProviderId,
+  type ProviderInfo,
+  type ProviderStatus,
+  type Settings,
 } from "../../shared/types";
 import { api } from "../lib/api";
 import { Composer } from "./Composer";
-import { ApprovalSelect, ModelSelect, ProviderSelect, useModels } from "./Controls";
+import { ApprovalSelect, ProviderModelPicker, useModels } from "./Controls";
 import { EffortSelect } from "./EffortSelect";
 import { AlertIcon, FolderIcon } from "./Icons";
 import { GitControls } from "./GitControls";
@@ -32,13 +33,17 @@ interface DraftViewProps {
 export function DraftView({
   project,
   settings,
-  providers,
+  providers: allProviders,
   providersVersion,
   onCreated,
   onOpenSettings,
   onError,
 }: DraftViewProps) {
   const [picked, setProvider] = useState<ProviderId>(settings.defaultProvider);
+  // Providers turned off in Settings are left out, except the one this draft already uses.
+  const providers = allProviders.filter(
+    (candidate) => candidate.id === picked || !settings.hiddenProviders.includes(candidate.id),
+  );
   // A default that no longer exists (a removed ACP agent) falls back to Flixa.
   const provider =
     providers.length === 0 || providers.some((candidate) => candidate.id === picked)
@@ -62,6 +67,18 @@ export function DraftView({
       ? savedModel
       : (models[0]?.id ?? savedModel ?? "");
   const modelOption = models.find((option) => option.id === model);
+  // The effort last picked for this model, while the model still offers it.
+  const rememberedEffort = settings.defaultEfforts[effortKey(provider, model)];
+  const shownEffort =
+    effort ??
+    (rememberedEffort && modelOption?.efforts?.includes(rememberedEffort)
+      ? rememberedEffort
+      : undefined);
+
+  /** Picks are saved as they are made, so leaving this view does not lose them. */
+  const remember = (patch: Partial<Settings>) => {
+    api.updateSettings(patch).catch(onError);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -93,8 +110,8 @@ export function DraftView({
         <h1 className="text-[13px] font-medium">New thread</h1>
       </TopBar>
 
-      <div className="flex min-h-0 flex-1 flex-col justify-center overflow-y-auto pb-[8vh]">
-        <div className="mx-auto flex w-full max-w-3xl flex-col items-center gap-3 px-6 pb-6 text-center">
+      <div className="scroll-centered flex min-h-0 flex-1 flex-col justify-center overflow-y-auto pb-[8vh]">
+        <div className="mx-auto flex w-full max-w-(--chat-width) flex-col items-center gap-3 px-6 pb-6 text-center">
           <h2 className="text-[26px] leading-tight font-semibold tracking-tight text-balance">
             What should we build in {project.name}?
           </h2>
@@ -136,7 +153,7 @@ export function DraftView({
                 provider,
                 model,
                 approval,
-                effort: effort ?? modelOption?.defaultEffort,
+                effort: shownEffort ?? modelOption?.defaultEffort,
               });
               await api.sendMessage(thread.id, text, images);
               onCreated(thread.id);
@@ -146,26 +163,50 @@ export function DraftView({
             }
           }}
         >
-          <ProviderSelect
+          <ProviderModelPicker
             providers={providers}
-            value={provider}
-            onChange={(next) => {
-              setProvider(next);
-              setEffort(undefined);
-            }}
-          />
-          <ModelSelect
+            provider={provider}
+            model={model}
             models={models}
             loading={loading}
-            value={model}
             plan={usage?.plan}
-            onChange={(next) => {
-              setPickedModel((previous) => ({ ...previous, [provider]: next }));
+            projectId={project.id}
+            version={providersVersion}
+            onPick={(nextProvider, nextModel) => {
+              setProvider(nextProvider);
               setEffort(undefined);
+              if (nextModel === null) {
+                remember({ defaultProvider: nextProvider });
+                return;
+              }
+              setPickedModel((previous) => ({ ...previous, [nextProvider]: nextModel }));
+              remember({
+                defaultProvider: nextProvider,
+                defaultModels: { ...settings.defaultModels, [nextProvider]: nextModel },
+              });
             }}
           />
-          <EffortSelect model={modelOption} value={effort} onChange={setEffort} />
-          <ApprovalSelect value={approval} onChange={setApproval} />
+          <EffortSelect
+            model={modelOption}
+            value={shownEffort}
+            onChange={(next) => {
+              setEffort(next);
+              const defaultEfforts = { ...settings.defaultEfforts };
+              if (next) {
+                defaultEfforts[effortKey(provider, model)] = next;
+              } else {
+                delete defaultEfforts[effortKey(provider, model)];
+              }
+              remember({ defaultEfforts });
+            }}
+          />
+          <ApprovalSelect
+            value={approval}
+            onChange={(next) => {
+              setApproval(next);
+              remember({ defaultApproval: next });
+            }}
+          />
         </Composer>
         <p className="text-center text-[11.5px] text-faint">
           The provider is fixed once the thread starts. Model and approval can change later.

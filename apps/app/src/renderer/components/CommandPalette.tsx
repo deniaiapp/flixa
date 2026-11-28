@@ -89,7 +89,11 @@ export function CommandPalette({ items, onClose }: { items: PaletteItem[]; onClo
             className="h-12 min-w-0 flex-1 bg-transparent text-[14px] text-fg placeholder:text-faint"
           />
         </div>
-        <div ref={listRef} role="listbox" className="min-h-0 flex-1 overflow-y-auto p-1.5">
+        <div
+          ref={listRef}
+          role="listbox"
+          className="scroll-stable min-h-0 flex-1 overflow-y-auto py-1.5 pl-1.5"
+        >
           {filtered.length === 0 ? (
             <p className="px-3 py-3 text-[13px] text-faint">No matches.</p>
           ) : null}

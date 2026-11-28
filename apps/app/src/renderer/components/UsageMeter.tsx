@@ -3,13 +3,16 @@ import type { FlixaUsage } from "../../shared/types";
 import { api } from "../lib/api";
 import { formatUsd, PLAN_LABELS } from "../lib/format";
 
+/** The usage last loaded, shown until a fresh read arrives so the meter does not pop in. */
+let lastUsage: FlixaUsage | null = null;
+
 /**
  * The signed-in Deni AI account's plan and usage pool. Reloads when `refreshKey`
  * changes (after sign-in, and after each run). Null while loading, when signed out, or
  * when the request fails: usage is extra information and never blocks the view.
  */
 export function useFlixaUsage(enabled: boolean, refreshKey: unknown): FlixaUsage | null {
-  const [usage, setUsage] = useState<FlixaUsage | null>(null);
+  const [usage, setUsage] = useState<FlixaUsage | null>(lastUsage);
   useEffect(() => {
     if (!enabled) {
       return;
@@ -17,9 +20,11 @@ export function useFlixaUsage(enabled: boolean, refreshKey: unknown): FlixaUsage
     let cancelled = false;
     api.flixaUsage().then(
       (next) => {
+        lastUsage = next;
         if (!cancelled) setUsage(next);
       },
       () => {
+        lastUsage = null;
         if (!cancelled) setUsage(null);
       },
     );
@@ -61,7 +66,7 @@ export function UsageMeter({ usage }: { usage: FlixaUsage | null }) {
     percent === null || percent < 75 ? "bg-accent" : percent < 95 ? "bg-amber-500" : "bg-red-500";
   return (
     <div
-      className="no-drag flex h-7 shrink-0 items-center gap-2 rounded-md px-2 text-[11px] text-dim"
+      className="no-drag flex h-7 shrink-0 items-center gap-2 rounded-md px-2 text-[12px] text-dim"
       title={`${describeUsage(usage)}. Shared with Deni AI chat and Deni Run.`}
     >
       <span className="font-medium">{PLAN_LABELS[usage.plan]}</span>

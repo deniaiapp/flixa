@@ -18,6 +18,7 @@ import { createNodeToolHost } from "@deniai/flixa-core/node";
 import { jsonSchema, streamText, tool, type LanguageModel, type ModelMessage } from "ai";
 import {
   BUILTIN_PROVIDER_LABELS,
+  effortKey,
   type ApiProviderId,
   type ModelOption,
   type ProviderStatus,
@@ -25,6 +26,7 @@ import {
 import { buildAgentInstructions } from "../prompts";
 import type { Secrets } from "../secrets";
 import { FLIXA_APPROVAL_MODES } from "./approval";
+import { detectReasoning } from "./reasoning";
 import { errorMessage, type Provider, type RunContext, type RunOutcome } from "./types";
 
 const MAX_OUTPUT_TOKENS = 32_000;
@@ -39,15 +41,14 @@ interface ApiProviderSpec {
   setupHint: string;
   createModel(options: { apiKey: string; baseUrl: string; model: string }): LanguageModel;
   /** Returns null when the list cannot be loaded. */
-  fetchModels(options: { apiKey: string; baseUrl: string }): Promise<ModelOption[] | null>;
+  fetchModels(options: { apiKey: string; baseUrl: string }): Promise<ListedModel[] | null>;
   fallbackModels: readonly ModelOption[];
-  /**
-   * Reasoning efforts offered for every model of the provider. Model lists do not say
-   * which models reason, so the effort is sent only once the user picks one; a model
-   * that has no reasoning control may ignore or reject it.
-   */
+  /** Reasoning efforts offered for the provider's models that reason. */
   efforts: readonly ReasoningEffort[];
 }
+
+/** A model, and whether the provider's list says it reasons (undefined: it does not say). */
+type ListedModel = ModelOption & { reasoning?: boolean };
 
 type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
@@ -67,7 +68,11 @@ async function getJson(url: string, headers: Record<string, string>): Promise<un
 }
 
 /** `{ data: [{ id, name? | display_name? }] }`, the shape OpenAI-style APIs return. */
-function parseModelList(payload: unknown, labelKeys: readonly string[] = []): ModelOption[] {
+function parseModelList(
+  provider: ApiProviderId,
+  payload: unknown,
+  labelKeys: readonly string[] = [],
+): ListedModel[] {
   const data = isRecord(payload) && Array.isArray(payload["data"]) ? payload["data"] : [];
   return data.flatMap((entry) => {
     if (!isRecord(entry) || typeof entry["id"] !== "string") {
@@ -76,7 +81,13 @@ function parseModelList(payload: unknown, labelKeys: readonly string[] = []): Mo
     const label = labelKeys
       .map((key) => entry[key])
       .find((value): value is string => typeof value === "string" && value.length > 0);
-    return [{ id: entry["id"], label: label ?? entry["id"] }];
+    return [
+      {
+        id: entry["id"],
+        label: label ?? entry["id"],
+        reasoning: detectReasoning(provider, entry["id"], entry),
+      },
+    ];
   });
 }
 
@@ -87,6 +98,7 @@ const SPECS: Readonly<Record<ApiProviderId, ApiProviderSpec>> = {
     createModel: ({ apiKey, model }) => createAnthropic({ apiKey })(model),
     fetchModels: async ({ apiKey }) =>
       parseModelList(
+        "anthropic",
         await getJson("https://api.anthropic.com/v1/models?limit=100", {
           "x-api-key": apiKey,
           "anthropic-version": "2023-06-01",
@@ -106,6 +118,7 @@ const SPECS: Readonly<Record<ApiProviderId, ApiProviderSpec>> = {
     createModel: ({ apiKey, model }) => createOpenAI({ apiKey }).responses(model),
     fetchModels: async ({ apiKey }) =>
       parseModelList(
+        "openai",
         await getJson("https://api.openai.com/v1/models", { authorization: `Bearer ${apiKey}` }),
       )
         // The list also holds embedding, audio, and image models.
@@ -140,7 +153,7 @@ const SPECS: Readonly<Record<ApiProviderId, ApiProviderSpec>> = {
         }
         const id = entry["name"].slice("models/".length);
         const label = typeof entry["displayName"] === "string" ? entry["displayName"] : id;
-        return [{ id, label }];
+        return [{ id, label, reasoning: detectReasoning("google", id, entry) }];
       });
     },
     fallbackModels: [{ id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" }],
@@ -156,7 +169,9 @@ const SPECS: Readonly<Record<ApiProviderId, ApiProviderSpec>> = {
         apiKey,
       })(model),
     fetchModels: async () =>
-      parseModelList(await getJson("https://openrouter.ai/api/v1/models", {}), ["name"]),
+      parseModelList("openrouter", await getJson("https://openrouter.ai/api/v1/models", {}), [
+        "name",
+      ]),
     fallbackModels: [{ id: "openrouter/auto", label: "Auto" }],
     efforts: ["low", "medium", "high"],
   },
@@ -172,6 +187,7 @@ const SPECS: Readonly<Record<ApiProviderId, ApiProviderSpec>> = {
       })(model),
     fetchModels: async ({ apiKey, baseUrl }) =>
       parseModelList(
+        "openai-compatible",
         await getJson(
           `${baseUrl.replace(/\/+$/, "")}/models`,
           apiKey ? { authorization: `Bearer ${apiKey}` } : {},
@@ -206,6 +222,8 @@ export class ApiProvider implements Provider {
     readonly id: ApiProviderId,
     private readonly secrets: Secrets,
     private readonly baseUrl: () => Promise<string>,
+    /** The user's own answers to "does this model reason?", keyed by `effortKey`. */
+    private readonly reasoningOverrides: () => Promise<Partial<Record<string, boolean>>> = async () => ({}),
   ) {
     this.label = BUILTIN_PROVIDER_LABELS[id];
     this.spec = SPECS[id];
@@ -237,12 +255,26 @@ export class ApiProvider implements Provider {
       : { state: "signed_out", detail: this.spec.setupHint };
   }
 
+  /**
+   * A model gets the effort control only when it reasons: the user's own answer first,
+   * then the provider's list or the model's id. A model nothing is known about gets none,
+   * since a model without reasoning may reject an effort.
+   */
   async listModels(): Promise<ModelOption[]> {
+    const overrides = await this.reasoningOverrides();
     const efforts = [...this.spec.efforts];
-    return (await this.loadModels()).map((model) => ({ ...model, efforts }));
+    const defaultEffort = efforts.includes("medium") ? "medium" : efforts[0];
+    return (await this.loadModels()).map(({ reasoning, ...model }) => {
+      const reasons =
+        overrides[effortKey(this.id, model.id)] ??
+        reasoning ??
+        detectReasoning(this.id, model.id) ??
+        false;
+      return reasons ? { ...model, efforts, defaultEffort } : model;
+    });
   }
 
-  private async loadModels(): Promise<ModelOption[]> {
+  private async loadModels(): Promise<ListedModel[]> {
     const apiKey = await this.apiKey();
     if (!apiKey && !this.spec.keyOptional && this.id !== "openrouter") {
       return [...this.spec.fallbackModels];

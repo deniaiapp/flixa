@@ -32,6 +32,8 @@
   --fg-faint: #8f8f97;
   --border: #e5e5e1;
   --border-strong: #cfcfca;
+  /* The "Width" setting overrides this on the app's root element. */
+  --chat-width: 48rem;
   --shadow-pop: 0 12px 32px -8px rgb(0 0 0 / 0.18), 0 2px 6px rgb(0 0 0 / 0.06);
   --shadow-card: 0 1px 2px rgb(0 0 0 / 0.04), 0 8px 24px -12px rgb(0 0 0 / 0.12);
 }
@@ -90,6 +92,33 @@ input:focus-visible,
 * {
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;
+}
+
+/*
+ * Scrolling areas keep room for the scrollbar whether or not it shows, so their content
+ * does not move when it appears. A centered column keeps the room on both sides, which
+ * leaves it centered in the window and in line with what sits above and below it.
+ */
+.scroll-stable {
+  scrollbar-gutter: stable;
+}
+
+.scroll-centered {
+  scrollbar-gutter: stable both-edges;
+}
+
+/*
+ * The column inside a `.scroll-centered` area: at most `--column-width` wide with 1.5rem of
+ * padding, counted from the area's outer edges. The reserved scrollbar room is taken out of
+ * both, so the column lines up with centered content outside the scrolling area (the
+ * message box under the transcript, the tabs above a settings panel).
+ * `--scrollbar-width` is measured in main.tsx; it is 0 where scrollbars overlay the content.
+ */
+.centered-column {
+  width: 100%;
+  max-width: calc(var(--column-width) - 2 * var(--scrollbar-width, 0px));
+  margin-inline: auto;
+  padding-inline: calc(1.5rem - var(--scrollbar-width, 0px));
 }
 
 /* The top bars double as the window's title bar. */

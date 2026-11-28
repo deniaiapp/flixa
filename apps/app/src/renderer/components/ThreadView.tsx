@@ -10,6 +10,7 @@ import { MessageList } from "./Messages";
 import { GitContext, GitControls } from "./GitControls";
 import { RewindDialog } from "./RewindDialog";
 import { OpenInMenu } from "./OpenInMenu";
+import { ProviderLogo } from "./ProviderLogo";
 import { TopBar } from "./TopBar";
 import { UsageMeter, useFlixaUsage } from "./UsageMeter";
 
@@ -169,8 +170,13 @@ export function ThreadView({ thread, project, onThreadChange, onError }: ThreadV
           <FolderIcon className="h-3 w-3" />
           <span className="truncate">{project?.name ?? "Project removed"}</span>
         </span>
-        <span className="flex h-5 shrink-0 items-center rounded-md border border-line px-1.5 text-[11px] text-dim">
-          {thread.providerLabel ?? thread.provider}
+        <span
+          role="img"
+          aria-label={thread.providerLabel ?? thread.provider}
+          title={thread.providerLabel ?? thread.provider}
+          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-line text-dim"
+        >
+          <ProviderLogo id={thread.provider} className="h-3 w-3" />
         </span>
       </TopBar>
 
@@ -290,6 +296,7 @@ export function ThreadView({ thread, project, onThreadChange, onError }: ThreadV
           models={models}
           loading={loading}
           value={thread.model}
+          icon={<ProviderLogo id={thread.provider} />}
           plan={usage?.plan}
           onChange={(model) =>
             update({

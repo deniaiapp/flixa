@@ -37,6 +37,10 @@ Details:
 - Codex is started with `-c analytics.enabled=false -c feedback.enabled=false`.
 - Claude Code sessions get `DISABLE_TELEMETRY=1`, `DISABLE_ERROR_REPORTING=1`,
   `DISABLE_BUG_COMMAND=1`, and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
+  Settings → Providers → "Allow Claude Code telemetry" (off by default) leaves out
+  `DISABLE_TELEMETRY` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`: Claude Code lists
+  its older models only without them. That data goes from Claude Code to Anthropic, not
+  to this app.
 - ACP agents are separate programs; check their own telemetry settings.
 - Chromium spellcheck is off, because it downloads dictionaries from Google.
 - The renderer is sandboxed (context isolation, no Node.js), gets no browser permissions,
@@ -73,6 +77,24 @@ Details:
 - **Notifications**: a system notification when a run finishes, fails, or asks for approval
   while the window is in the background (Settings → Notifications). It is shown locally;
   nothing is sent anywhere.
+
+## Settings
+
+Settings (`Ctrl/Cmd+,`) has seven tabs:
+
+- **General**: theme, interface scale, the approval mode for new threads, whether deleting
+  a thread asks first, where projects open, and notifications.
+- **Chat**: the key that sends a message (Enter or `Ctrl/Cmd+Enter`), the width of the
+  transcript, folding finished tool calls into one line, and whether reasoning and token
+  counts are shown.
+- **Git**: per-turn snapshots (turn them off and new turns have no **Changes** and cannot
+  restore files on rewind), and ignoring whitespace in the changes panel.
+- **Providers**: Deni AI Flixa, Codex, Claude Code, and ACP agents.
+- **API keys**: Anthropic, OpenAI, Google Gemini, OpenRouter, and OpenAI-compatible servers.
+- **Licenses**: the app's MIT license, and every open-source package shipped with it with
+  its license text. The list is written when the app is built (`dist/licenses.json`), from
+  what the bundlers actually included. Chromium's notices open from Electron's own file.
+- **About**: privacy, the data folder, and version details.
 
 ## Git and changes
 

@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
-import type {
-  DiffSource,
-  GitStatus,
-  Project,
-  ProviderInfo,
-  Settings,
-  Thread,
-  ThreadSummary,
+import {
+  DEFAULT_SETTINGS,
+  type DiffSource,
+  type GitStatus,
+  type Project,
+  type ProviderInfo,
+  type Settings,
+  type Thread,
+  type ThreadSummary,
 } from "../shared/types";
 import { CommandPalette, type PaletteItem } from "./components/CommandPalette";
 import { DiffPanel } from "./components/DiffPanel";
@@ -20,6 +21,7 @@ import { ThreadView } from "./components/ThreadView";
 import { LayoutContext, TopBar } from "./components/TopBar";
 import { api, describeError } from "./lib/api";
 import { IS_MAC, MOD_KEY } from "./lib/platform";
+import { CHAT_WIDTH_VALUES, SettingsContext } from "./lib/settings";
 import { neighborThread, sidebarThreads } from "./lib/thread-order";
 import { applyThreadEvent } from "./lib/thread-state";
 
@@ -43,6 +45,7 @@ function useTheme(theme: Settings["theme"] | undefined): void {
 export function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [projectsLoaded, setProjectsLoaded] = useState(false);
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [providersVersion, setProvidersVersion] = useState(0);
@@ -75,14 +78,17 @@ export function App() {
   useEffect(() => {
     document.documentElement.classList.add(`platform-${IS_MAC ? "darwin" : "other"}`);
     api.getSettings().then(setSettings, showError);
-    api.listProjects().then((loaded) => {
-      setProjects(loaded);
-      // Open on a new thread in the most recent project, ready to type.
-      const latest = loaded.at(-1);
-      if (latest) {
-        setSelection((current) => current ?? { kind: "draft", projectId: latest.id });
-      }
-    }, showError);
+    api
+      .listProjects()
+      .then((loaded) => {
+        setProjects(loaded);
+        // Open on a new thread in the most recent project, ready to type.
+        const latest = loaded.at(-1);
+        if (latest) {
+          setSelection((current) => current ?? { kind: "draft", projectId: latest.id });
+        }
+      }, showError)
+      .finally(() => setProjectsLoaded(true));
     void reloadThreads();
     // Runs starting and ending, and coming back to the window, are when files change.
     const refreshGit = () => setGitVersion((value) => value + 1);
@@ -92,6 +98,10 @@ export function App() {
       refreshGit();
     });
     const offProviders = api.onProvidersChanged(() => setProvidersVersion((value) => value + 1));
+    // The main process also saves settings on its own (the model and editor last used).
+    const offSettings = api.onSettingsChanged(() => {
+      api.getSettings().then(setSettings, showError);
+    });
     const offEvents = api.onThreadEvent(({ threadId, event }) => {
       setThread((current) =>
         current && current.id === threadId ? applyThreadEvent(current, event) : current,
@@ -101,6 +111,7 @@ export function App() {
       window.removeEventListener("focus", refreshGit);
       offThreads();
       offProviders();
+      offSettings();
       offEvents();
     };
   }, [reloadThreads, showError]);
@@ -116,13 +127,31 @@ export function App() {
       return;
     }
     let cancelled = false;
-    api.getThread(selectedThreadId).then((loaded) => {
-      if (!cancelled) setThread(loaded);
-    }, showError);
+    api.getThread(selectedThreadId).then(
+      (loaded) => {
+        if (!cancelled) setThread(loaded);
+      },
+      (caught) => {
+        showError(caught);
+        // A thread that cannot be loaded leaves the pane empty, so fall back to the start screen.
+        setSelection((current) =>
+          current?.kind === "thread" && current.threadId === selectedThreadId ? null : current,
+        );
+      },
+    );
     return () => {
       cancelled = true;
     };
   }, [selectedThreadId, showError]);
+
+  // What the main pane shows. A thread takes a moment to load, and until it has, the pane
+  // keeps the view it had, so nothing flashes in between.
+  const ready = selection?.kind !== "thread" || thread?.id === selection.threadId;
+  const [shown, setShown] = useState<Selection>(null);
+  if (ready && shown !== selection) {
+    setShown(selection);
+  }
+  const view = ready ? selection : shown;
 
   const addProject = async () => {
     try {
@@ -154,9 +183,9 @@ export function App() {
 
   /** The project of the thread or draft in view. */
   const currentProjectId =
-    selection?.kind === "draft"
-      ? selection.projectId
-      : selection?.kind === "thread"
+    view?.kind === "draft"
+      ? view.projectId
+      : view?.kind === "thread"
         ? thread?.projectId
         : undefined;
 
@@ -291,7 +320,7 @@ export function App() {
   };
 
   const deleteThread = async (summary: ThreadSummary) => {
-    if (!window.confirm(`Delete “${summary.title}”?`)) {
+    if (settings?.confirmDelete !== false && !window.confirm(`Delete “${summary.title}”?`)) {
       return;
     }
     try {
@@ -305,8 +334,8 @@ export function App() {
   };
 
   const draftProject =
-    selection?.kind === "draft"
-      ? projects.find((project) => project.id === selection.projectId)
+    view?.kind === "draft"
+      ? projects.find((project) => project.id === view.projectId)
       : undefined;
 
   const paletteItems = useMemo((): PaletteItem[] => {
@@ -381,7 +410,7 @@ export function App() {
   }, [paletteOpen, projects, threads, sidebarOpen, currentProjectId, showDiff]);
 
   let content;
-  if (selection?.kind === "settings" && settings) {
+  if (view?.kind === "settings" && settings) {
     content = (
       <SettingsView
         settings={settings}
@@ -398,10 +427,7 @@ export function App() {
         settings={settings}
         providers={providers}
         providersVersion={providersVersion}
-        onCreated={(threadId) => {
-          setSelection({ kind: "thread", threadId });
-          void api.getSettings().then(setSettings);
-        }}
+        onCreated={(threadId) => setSelection({ kind: "thread", threadId })}
         onOpenSettings={() => setSelection({ kind: "settings" })}
         onError={showError}
       />
@@ -414,6 +440,13 @@ export function App() {
         onThreadChange={setThread}
         onError={showError}
       />
+    );
+  } else if (!settings || !projectsLoaded || selection?.kind === "thread") {
+    // Still loading: an empty pane, so the start screen does not flash before the thread shows.
+    content = (
+      <div className="flex h-full min-w-0 flex-1 flex-col">
+        <TopBar />
+      </div>
     );
   } else {
     content = (
@@ -460,57 +493,66 @@ export function App() {
   return (
     <LayoutContext value={layout}>
       <GitContext value={gitUi}>
-        <div className={`relative flex h-full ${showDiff ? "diff-open" : ""}`}>
-          {sidebarOpen ? (
-            <Sidebar
-              projects={projects}
-              threads={threads}
-              selection={selection}
-              onSelect={setSelection}
-              onNewThread={newThread}
-              onAddProject={() => void addProject()}
-              onRemoveProject={(project) => void removeProject(project)}
-              onDeleteThread={(summary) => void deleteThread(summary)}
-              onUpdateThread={updateThread}
-              onOpenPalette={() => setPaletteOpen(true)}
-            />
-          ) : null}
-          <main className="relative flex min-w-0 flex-1">
-            {content}
-            {error ? (
-              <div
-                role="alert"
-                className="pop-in shadow-pop absolute top-14 right-4 left-4 z-40 mx-auto flex max-w-xl items-start gap-2.5 rounded-xl border border-red-500/30 bg-canvas py-2.5 pr-2 pl-3.5 text-[13px]"
-              >
-                <AlertIcon className="mt-0.5 h-4 w-4 text-red-500" />
-                <span className="min-w-0 flex-1 whitespace-pre-wrap text-red-600 dark:text-red-400">
-                  {error}
-                </span>
-                <button
-                  type="button"
-                  aria-label="Dismiss"
-                  onClick={() => setError(null)}
-                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-dim hover:bg-hover hover:text-fg"
-                >
-                  <XIcon className="h-3.5 w-3.5" />
-                </button>
-              </div>
+        <SettingsContext value={settings ?? DEFAULT_SETTINGS}>
+          <div
+            className={`relative flex h-full ${showDiff ? "diff-open" : ""}`}
+            style={
+              {
+                "--chat-width": CHAT_WIDTH_VALUES[settings?.chatWidth ?? "normal"],
+              } as React.CSSProperties
+            }
+          >
+            {sidebarOpen ? (
+              <Sidebar
+                projects={projects}
+                threads={threads}
+                selection={selection}
+                onSelect={setSelection}
+                onNewThread={newThread}
+                onAddProject={() => void addProject()}
+                onRemoveProject={(project) => void removeProject(project)}
+                onDeleteThread={(summary) => void deleteThread(summary)}
+                onUpdateThread={updateThread}
+                onOpenPalette={() => setPaletteOpen(true)}
+              />
             ) : null}
-          </main>
-          {showDiff && currentProjectId ? (
-            <DiffPanel
-              projectId={currentProjectId}
-              thread={selection?.kind === "thread" ? thread : null}
-              source={diffSource}
-              onSourceChange={setDiffSource}
-              version={gitVersion}
-              onClose={toggleDiff}
-            />
-          ) : null}
-          {paletteOpen ? (
-            <CommandPalette items={paletteItems} onClose={() => setPaletteOpen(false)} />
-          ) : null}
-        </div>
+            <main className="relative flex min-w-0 flex-1">
+              {content}
+              {error ? (
+                <div
+                  role="alert"
+                  className="pop-in shadow-pop absolute top-14 right-4 left-4 z-40 mx-auto flex max-w-xl items-start gap-2.5 rounded-xl border border-red-500/30 bg-canvas py-2.5 pr-2 pl-3.5 text-[13px]"
+                >
+                  <AlertIcon className="mt-0.5 h-4 w-4 text-red-500" />
+                  <span className="min-w-0 flex-1 whitespace-pre-wrap text-red-600 dark:text-red-400">
+                    {error}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Dismiss"
+                    onClick={() => setError(null)}
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-dim hover:bg-hover hover:text-fg"
+                  >
+                    <XIcon className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ) : null}
+            </main>
+            {showDiff && currentProjectId ? (
+              <DiffPanel
+                projectId={currentProjectId}
+                thread={view?.kind === "thread" ? thread : null}
+                source={diffSource}
+                onSourceChange={setDiffSource}
+                version={gitVersion}
+                onClose={toggleDiff}
+              />
+            ) : null}
+            {paletteOpen ? (
+              <CommandPalette items={paletteItems} onClose={() => setPaletteOpen(false)} />
+            ) : null}
+          </div>
+        </SettingsContext>
       </GitContext>
     </LayoutContext>
   );

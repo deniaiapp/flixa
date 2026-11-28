@@ -1,12 +1,18 @@
 import { existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import type { PermissionMode, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import type {
+  ModelInfo,
+  PermissionMode,
+  SDKMessage,
+  SDKUserMessage,
+} from "@anthropic-ai/claude-agent-sdk";
 import type { ApprovalLevel, ModelOption, ProviderStatus } from "../../shared/types";
 import { errorMessage, type Provider, type RunContext, type RunOutcome } from "./types";
 
 /**
  * Environment that turns off Claude Code's own telemetry, error reporting, and other
- * non-essential traffic for the sessions this app starts.
+ * non-essential traffic for the sessions this app starts. This is the default; see
+ * `claudeCodeEnv` for what the user's opt-in changes.
  */
 export const CLAUDE_CODE_PRIVACY_ENV: Readonly<Record<string, string>> = {
   DISABLE_TELEMETRY: "1",
@@ -14,6 +20,20 @@ export const CLAUDE_CODE_PRIVACY_ENV: Readonly<Record<string, string>> = {
   DISABLE_BUG_COMMAND: "1",
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
 };
+
+/** The switches the "Allow Claude Code telemetry" setting leaves out. Error reporting stays off. */
+const TELEMETRY_SWITCHES = ["DISABLE_TELEMETRY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"];
+
+/** The environment of a Claude Code process this app starts. */
+export function claudeCodeEnv(
+  allowTelemetry: boolean,
+  base: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const privacy = Object.entries(CLAUDE_CODE_PRIVACY_ENV).filter(
+    ([key]) => !(allowTelemetry && TELEMETRY_SWITCHES.includes(key)),
+  );
+  return { ...base, ...Object.fromEntries(privacy), CLAUDE_AGENT_SDK_CLIENT_APP: "flixa-app" };
+}
 
 const PERMISSION_MODES: Readonly<Record<ApprovalLevel, PermissionMode>> = {
   // Every tool asks through canUseTool unless the user's Claude settings allow it.
@@ -33,12 +53,53 @@ function isEffort(value: string | undefined): value is Effort {
   return EFFORTS.includes(value as Effort);
 }
 
-const MODELS: ModelOption[] = [
+/** Shown when Claude Code cannot be asked for its models (not installed, or too slow). */
+const FALLBACK_MODELS: ModelOption[] = [
   { id: "default", label: "Default (Claude Code settings)" },
-  { id: "opus", label: "Opus" },
-  { id: "sonnet", label: "Sonnet" },
-  { id: "haiku", label: "Haiku" },
+  { id: "opus", label: "Claude Opus" },
+  { id: "sonnet", label: "Claude Sonnet" },
+  { id: "haiku", label: "Claude Haiku" },
 ].map((model) => ({ ...model, efforts: [...EFFORTS] }));
+
+/** How long to wait for Claude Code to start and answer before showing the fallback list. */
+const MODEL_LIST_TIMEOUT_MS = 15_000;
+/** A list older than this is read again in the background the next time it is shown. */
+const MODEL_LIST_MAX_AGE_MS = 10 * 60_000;
+
+/**
+ * Claude Code's own model list as picker rows, named in full: `Claude Opus 5.5`, not
+ * `Opus`. The default row says which model it stands for. Ids stay Claude Code's
+ * (`opus`, `claude-fable-5-2`), so threads saved with an alias keep their model.
+ */
+export function claudeModelOptions(models: readonly ModelInfo[]): ModelOption[] {
+  return models.map((model) => {
+    const isDefault = model.value === "default";
+    // The default row's description starts with the model it resolves to ("Opus 5.5 · Best
+    // for…"). So does every row's when Claude Code names models by family alone ("Opus"),
+    // as it does with non-essential traffic turned off.
+    const [first = "", ...rest] = model.description.split(" · ");
+    const named = rest.length > 0 && (isDefault || first.startsWith(model.displayName));
+    const efforts = model.supportedEffortLevels?.filter(isEffort);
+    return {
+      id: model.value,
+      label: isDefault
+        ? named
+          ? `Default (Claude ${first})`
+          : model.displayName
+        : `Claude ${named ? first : model.displayName}`,
+      description: (named ? rest.join(" · ") : model.description) || undefined,
+      ...(efforts && efforts.length > 0 ? { efforts } : {}),
+    };
+  });
+}
+
+/**
+ * The effort a model starts at when nothing else names one: medium wherever the model
+ * accepts it, as for Flixa's models, else its first level.
+ */
+export function startingEffort(efforts: readonly string[] | undefined): string | undefined {
+  return efforts?.includes("medium") ? "medium" : efforts?.[0];
+}
 
 /** The parts of Claude Code's settings that decide the effort of a session. */
 export interface ClaudeEffortSettings {
@@ -107,7 +168,15 @@ export class ClaudeCodeProvider implements Provider {
   /** Model id -> the effort a session reported when this app set none. Kept for the app's run. */
   private readonly observedEffort = new Map<string, Effort>();
 
-  constructor(private readonly configuredPath: () => Promise<string>) {}
+  /** Claude Code's model list, once read, and the read in progress. */
+  private models: { options: ModelOption[]; readAt: number; telemetry: boolean } | null = null;
+  private modelsRead: Promise<ModelOption[]> | null = null;
+
+  constructor(
+    private readonly configuredPath: () => Promise<string>,
+    /** The user's opt-in to Claude Code's own telemetry. */
+    private readonly allowTelemetry: () => Promise<boolean> = async () => false,
+  ) {}
 
   private async executable(): Promise<string | undefined> {
     const configured = (await this.configuredPath()).trim();
@@ -132,15 +201,78 @@ export class ClaudeCodeProvider implements Provider {
   /**
    * The default effort shown for a model: what Claude Code's settings say (user settings,
    * plus the project's when one is in view), else what the last session without an
-   * effort of ours reported for that model.
+   * effort of ours reported for that model, else the app's starting effort. Every model
+   * with effort levels so has a level to show, never an unnamed "model default".
    */
   async listModels(context?: { projectPath?: string }): Promise<ModelOption[]> {
     const settings = await this.effortSettings(context?.projectPath);
-    return MODELS.map((model) => ({
+    return (await this.modelOptions()).map((model) => ({
       ...model,
       defaultEffort:
-        resolveConfiguredEffort(settings, model.id) ?? this.observedEffort.get(model.id),
+        resolveConfiguredEffort(settings, model.id) ??
+        this.observedEffort.get(model.id) ??
+        startingEffort(model.efforts),
     }));
+  }
+
+  /**
+   * The models Claude Code offers this account. The first read waits for Claude Code;
+   * later ones answer from memory and refresh in the background once the list is old.
+   */
+  private async modelOptions(): Promise<ModelOption[]> {
+    // Claude Code lists more models with its telemetry allowed, so the setting starts a new list.
+    if (this.models && this.models.telemetry !== (await this.allowTelemetry())) {
+      this.models = null;
+    }
+    if (this.models) {
+      if (Date.now() - this.models.readAt > MODEL_LIST_MAX_AGE_MS) {
+        void this.readModels();
+      }
+      return this.models.options;
+    }
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<ModelOption[]>((resolve) => {
+      timer = setTimeout(() => resolve(FALLBACK_MODELS), MODEL_LIST_TIMEOUT_MS);
+    });
+    try {
+      return await Promise.race([this.readModels(), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Ask a Claude Code process for its models. It gets no prompt, so no tokens are spent. */
+  private readModels(): Promise<ModelOption[]> {
+    this.modelsRead ??= (async () => {
+      try {
+        const { query } = await import("@anthropic-ai/claude-agent-sdk");
+        const pathToClaudeCodeExecutable = await this.executable();
+        const telemetry = await this.allowTelemetry();
+        const session = query({
+          prompt: noPrompt(),
+          options: {
+            ...(pathToClaudeCodeExecutable ? { pathToClaudeCodeExecutable } : {}),
+            settingSources: ["user"],
+            env: claudeCodeEnv(telemetry),
+          },
+        });
+        try {
+          const options = claudeModelOptions(await session.supportedModels());
+          if (options.length === 0) {
+            return this.models?.options ?? FALLBACK_MODELS;
+          }
+          this.models = { options, readAt: Date.now(), telemetry };
+          return options;
+        } finally {
+          session.close();
+        }
+      } catch {
+        return this.models?.options ?? FALLBACK_MODELS;
+      } finally {
+        this.modelsRead = null;
+      }
+    })();
+    return this.modelsRead;
   }
 
   /** Read with the SDK's own settings merge; no Claude Code process is started. */
@@ -190,11 +322,7 @@ export class ClaudeCodeProvider implements Provider {
           systemPrompt: { type: "preset", preset: "claude_code" },
           // Questions need their own UI; until then Claude asks in plain text.
           disallowedTools: ["AskUserQuestion"],
-          env: {
-            ...process.env,
-            ...CLAUDE_CODE_PRIVACY_ENV,
-            CLAUDE_AGENT_SDK_CLIENT_APP: "flixa-app",
-          },
+          env: claudeCodeEnv(await this.allowTelemetry()),
           stderr: (data) => {
             stderr.push(data);
             if (stderr.length > 50) {
@@ -388,6 +516,15 @@ function toolResultText(content: unknown): string {
       .join("\n");
   }
   return "";
+}
+
+/** A prompt stream that never sends anything: the session starts and waits. */
+function noPrompt(): AsyncIterable<SDKUserMessage> {
+  return {
+    [Symbol.asyncIterator]: () => ({
+      next: () => new Promise<IteratorResult<SDKUserMessage>>(() => undefined),
+    }),
+  };
 }
 
 /** The message as one streamed user turn with image blocks; a plain string cannot carry them. */

@@ -29,6 +29,8 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 let mainWindow: BrowserWindow | null = null;
+/** The "Interface scale" setting, in percent. */
+let uiScale = 100;
 
 function rendererOrigin(): string {
   return DEV_SERVER_URL ? new URL(DEV_SERVER_URL).origin : "file://";
@@ -112,6 +114,10 @@ function createWindow(): BrowserWindow {
   });
 
   window.once("ready-to-show", () => window.show());
+  // The zoom setting is applied to each page as it loads.
+  window.webContents.on("did-finish-load", () => {
+    window.webContents.setZoomFactor(uiScale / 100);
+  });
 
   // Links open in the default browser; the window never navigates away from the app.
   window.webContents.setWindowOpenHandler(({ url }) => {
@@ -153,7 +159,9 @@ async function main(): Promise<void> {
   const attachments = new Attachments(dataDir);
 
   // The theme setting drives `prefers-color-scheme` in the renderer and the window chrome.
-  nativeTheme.themeSource = (await store.getSettings()).theme;
+  const initial = await store.getSettings();
+  nativeTheme.themeSource = initial.theme;
+  uiScale = initial.uiScale;
   nativeTheme.on("updated", () => {
     for (const window of BrowserWindow.getAllWindows()) {
       applyChromeColors(window);
@@ -163,6 +171,7 @@ async function main(): Promise<void> {
   const settings = () => store.getSettings();
   const threadsChanged = () => broadcast(PUSH_CHANNELS.threadsChanged);
   const providersChanged = () => broadcast(PUSH_CHANNELS.providersChanged);
+  store.onSettingsChanged = () => broadcast(PUSH_CHANNELS.settingsChanged);
 
   const flixa = new FlixaProvider(secrets, app.getVersion());
   const codex = new CodexProvider(
@@ -172,16 +181,25 @@ async function main(): Promise<void> {
   );
   const compatibleUrl = async () => (await settings()).openaiCompatibleBaseUrl;
   const noBaseUrl = async () => "";
+  const reasoningModels = async () => (await settings()).reasoningModels;
   const providers = new ProviderRegistry(
     {
       flixa,
       codex,
-      "claude-code": new ClaudeCodeProvider(async () => (await settings()).claudeCodePath),
-      anthropic: new ApiProvider("anthropic", secrets, noBaseUrl),
-      openai: new ApiProvider("openai", secrets, noBaseUrl),
-      google: new ApiProvider("google", secrets, noBaseUrl),
-      openrouter: new ApiProvider("openrouter", secrets, noBaseUrl),
-      "openai-compatible": new ApiProvider("openai-compatible", secrets, compatibleUrl),
+      "claude-code": new ClaudeCodeProvider(
+        async () => (await settings()).claudeCodePath,
+        async () => (await settings()).claudeCodeTelemetry,
+      ),
+      anthropic: new ApiProvider("anthropic", secrets, noBaseUrl, reasoningModels),
+      openai: new ApiProvider("openai", secrets, noBaseUrl, reasoningModels),
+      google: new ApiProvider("google", secrets, noBaseUrl, reasoningModels),
+      openrouter: new ApiProvider("openrouter", secrets, noBaseUrl, reasoningModels),
+      "openai-compatible": new ApiProvider(
+        "openai-compatible",
+        secrets,
+        compatibleUrl,
+        reasoningModels,
+      ),
     },
     settings,
   );
@@ -216,7 +234,7 @@ async function main(): Promise<void> {
     (event: ThreadEvent) => broadcast(PUSH_CHANNELS.threadEvent, event),
     threadsChanged,
     notify,
-    snapshotTree,
+    async (projectPath) => ((await settings()).turnSnapshots ? snapshotTree(projectPath) : null),
     attachments,
   );
 
@@ -232,6 +250,12 @@ async function main(): Promise<void> {
     providersChanged,
     themeChanged: (theme) => {
       nativeTheme.themeSource = theme;
+    },
+    uiScaleChanged: (scale) => {
+      uiScale = scale;
+      for (const window of BrowserWindow.getAllWindows()) {
+        window.webContents.setZoomFactor(scale / 100);
+      }
     },
     pushFlixaLogin: (event: FlixaLoginEvent) => broadcast(PUSH_CHANNELS.flixaLogin, event),
     isTrustedSender: (event) => {

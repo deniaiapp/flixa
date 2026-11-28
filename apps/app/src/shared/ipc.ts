@@ -5,6 +5,7 @@ import type {
   DiffSource,
   EditorInfo,
   GitStatus,
+  LicenseList,
   FlixaLoginEvent,
   FlixaUsage,
   ModelOption,
@@ -60,6 +61,12 @@ export interface AppApi {
   openExternal(url: string): Promise<void>;
   /** Copy text to the clipboard (the sandboxed renderer has no clipboard permission). */
   copyText(text: string): Promise<void>;
+  /** The app's license and the licenses of the packages shipped with it. */
+  listLicenses(): Promise<LicenseList>;
+  /** Open Electron's notices for Chromium and its other components in the browser. */
+  openChromiumLicenses(): Promise<void>;
+  /** Show the folder that holds threads, settings, and attachments in the file manager. */
+  openDataFolder(): Promise<void>;
   /** The file manager plus the editors found on PATH. */
   listEditors(): Promise<EditorInfo[]>;
   /** Open a project folder in the file manager (`file-manager`) or an editor. */
@@ -125,6 +132,8 @@ export interface AppApi {
   onFlixaLogin(listener: (event: FlixaLoginEvent) => void): () => void;
   /** A provider's sign-in or configuration changed; refresh its status. */
   onProvidersChanged(listener: () => void): () => void;
+  /** Settings were saved, by this window or by the main process; read them again. */
+  onSettingsChanged(listener: () => void): () => void;
 }
 
 /** Push channels from the main process to the renderer. */
@@ -133,6 +142,7 @@ export const PUSH_CHANNELS = {
   threadsChanged: "flixa:threads-changed",
   flixaLogin: "flixa:flixa-login",
   providersChanged: "flixa:providers-changed",
+  settingsChanged: "flixa:settings-changed",
 } as const;
 
 /** Request/response methods; each is invoked on the channel `flixa:<method>`. */
@@ -140,6 +150,9 @@ export const INVOKE_METHODS = [
   "appInfo",
   "openExternal",
   "copyText",
+  "openDataFolder",
+  "listLicenses",
+  "openChromiumLicenses",
   "listEditors",
   "openProjectIn",
   "getSettings",

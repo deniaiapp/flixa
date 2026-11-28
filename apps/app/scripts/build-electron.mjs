@@ -33,11 +33,16 @@ const configs = [
   },
 ];
 
-/** Build once, or watch and call `onRebuild` after each successful rebuild. */
+/**
+ * Build once and return the files that went into the bundles, or watch, call `onRebuild`
+ * after each successful rebuild, and return the esbuild contexts to dispose.
+ */
 export async function buildElectron({ watch = false, onRebuild } = {}) {
   if (!watch) {
-    await Promise.all(configs.map((config) => build(config)));
-    return [];
+    const results = await Promise.all(
+      configs.map((config) => build({ ...config, metafile: true })),
+    );
+    return results.flatMap((result) => Object.keys(result.metafile.inputs));
   }
   const notify = {
     name: "notify-rebuild",

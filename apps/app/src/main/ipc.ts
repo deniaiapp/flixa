@@ -12,6 +12,10 @@ import {
 import { INVOKE_METHODS, invokeChannel, type AppApi, type InvokeMethod } from "../shared/ipc";
 import {
   APPROVAL_LEVELS,
+  effortKey,
+  CHAT_WIDTHS,
+  SEND_SHORTCUTS,
+  UI_SCALES,
   isAcpProviderId,
   isApiProviderId,
   isBuiltinProviderId,
@@ -37,6 +41,7 @@ import {
 import type { CodexProvider } from "./providers/codex";
 import type { FlixaProvider } from "./providers/flixa";
 import type { ProviderRegistry } from "./providers/registry";
+import { chromiumNoticesFile, loadLicenses } from "./licenses";
 import { rewindStoredThread } from "./rewind";
 import type { RunManager } from "./runs";
 import type { Secrets } from "./secrets";
@@ -61,6 +66,8 @@ export interface IpcDependencies {
   providersChanged: () => void;
   /** The theme setting changed; the window chrome follows it. */
   themeChanged: (theme: Settings["theme"]) => void;
+  /** The window zoom setting changed. */
+  uiScaleChanged: (scale: Settings["uiScale"]) => void;
 }
 
 function assertString(value: unknown, name: string): asserts value is string {
@@ -119,21 +126,81 @@ function assertApproval(value: unknown): asserts value is ApprovalLevel {
 const SETTINGS_KEYS: ReadonlySet<keyof Settings> = new Set([
   "defaultProvider",
   "defaultModels",
+  "defaultEfforts",
+  "reasoningModels",
+  "hiddenProviders",
   "defaultApproval",
   "claudeCodePath",
+  "claudeCodeTelemetry",
   "codexPath",
   "openaiCompatibleBaseUrl",
   "acpAgents",
   "theme",
   "notifications",
   "preferredEditor",
+  "sendShortcut",
+  "confirmDelete",
+  "uiScale",
+  "chatWidth",
+  "collapseToolCalls",
+  "showReasoning",
+  "showUsage",
+  "turnSnapshots",
+  "diffIgnoreWhitespace",
 ]);
+
+/** A map of remembered choices from the renderer: short strings only. */
+function assertChoiceMap(value: unknown, name: string): asserts value is Record<string, string> {
+  const entries =
+    value && typeof value === "object" && !Array.isArray(value) ? Object.entries(value) : null;
+  if (
+    !entries ||
+    entries.length > 500 ||
+    entries.some(
+      ([key, choice]) => key.length > 300 || typeof choice !== "string" || choice.length > 300,
+    )
+  ) {
+    throw new TypeError(`${name} must map names to names.`);
+  }
+}
+
+const BOOLEAN_SETTINGS = [
+  "claudeCodeTelemetry",
+  "notifications",
+  "confirmDelete",
+  "collapseToolCalls",
+  "showReasoning",
+  "showUsage",
+  "turnSnapshots",
+  "diffIgnoreWhitespace",
+] as const satisfies readonly (keyof Settings)[];
+
+function assertOneOf<T>(value: unknown, allowed: readonly T[], name: string): asserts value is T {
+  if (!allowed.includes(value as T)) {
+    throw new TypeError(`Unknown ${name}.`);
+  }
+}
 
 export function registerIpc(deps: IpcDependencies): void {
   const { store, runs, providers } = deps;
 
   /** The saved thread plus its in-memory queue of follow-ups. */
   const withQueue = (thread: Thread): Thread => ({ ...thread, queued: runs.queued(thread.id) });
+
+  /**
+   * Remember the model (and its effort) a thread now uses, so the next new thread with that
+   * provider starts from it. `effort` null forgets the model's remembered effort.
+   */
+  const rememberChoice = (provider: ProviderId, model: string, effort?: string | null) =>
+    store.changeSettings((current) => {
+      const defaultEfforts = { ...current.defaultEfforts };
+      if (typeof effort === "string") {
+        defaultEfforts[effortKey(provider, model)] = effort;
+      } else if (effort === null) {
+        delete defaultEfforts[effortKey(provider, model)];
+      }
+      return { defaultModels: { ...current.defaultModels, [provider]: model }, defaultEfforts };
+    });
 
   const projectPath = async (projectId: unknown): Promise<string> => {
     assertString(projectId, "projectId");
@@ -164,6 +231,23 @@ export function registerIpc(deps: IpcDependencies): void {
       assertString(text, "text");
       clipboard.writeText(text);
     },
+    listLicenses: () => loadLicenses(),
+    openChromiumLicenses: async () => {
+      const file = chromiumNoticesFile();
+      if (!file) {
+        throw new Error("The notices file is not included in this build.");
+      }
+      const failure = await shell.openPath(file);
+      if (failure) {
+        throw new Error(failure);
+      }
+    },
+    openDataFolder: async () => {
+      const failure = await shell.openPath(app.getPath("userData"));
+      if (failure) {
+        throw new Error(failure);
+      }
+    },
     listEditors: async () => listEditors(),
     openProjectIn: async (projectId, editorId) => {
       assertString(projectId, "projectId");
@@ -186,6 +270,30 @@ export function registerIpc(deps: IpcDependencies): void {
       }
       if (clean.defaultProvider !== undefined) assertProvider(clean.defaultProvider);
       if (clean.defaultApproval !== undefined) assertApproval(clean.defaultApproval);
+      if (clean.defaultModels !== undefined) assertChoiceMap(clean.defaultModels, "defaultModels");
+      if (clean.defaultEfforts !== undefined) {
+        assertChoiceMap(clean.defaultEfforts, "defaultEfforts");
+      }
+      if (clean.reasoningModels !== undefined) {
+        const entries =
+          clean.reasoningModels && typeof clean.reasoningModels === "object"
+            ? Object.entries(clean.reasoningModels)
+            : null;
+        if (
+          !entries ||
+          entries.length > 500 ||
+          entries.some(([key, value]) => key.length > 300 || typeof value !== "boolean")
+        ) {
+          throw new TypeError("reasoningModels must map models to true or false.");
+        }
+      }
+      if (clean.hiddenProviders !== undefined) {
+        if (!Array.isArray(clean.hiddenProviders) || clean.hiddenProviders.length > 100) {
+          throw new TypeError("hiddenProviders must be a list of providers.");
+        }
+        clean.hiddenProviders.forEach(assertProvider);
+        clean.hiddenProviders = [...new Set(clean.hiddenProviders)];
+      }
       if (clean.claudeCodePath !== undefined) assertString(clean.claudeCodePath, "claudeCodePath");
       if (clean.codexPath !== undefined) assertString(clean.codexPath, "codexPath");
       if (clean.openaiCompatibleBaseUrl !== undefined) {
@@ -199,15 +307,25 @@ export function registerIpc(deps: IpcDependencies): void {
       if (clean.theme !== undefined && !["system", "light", "dark"].includes(clean.theme)) {
         throw new TypeError("Unknown theme.");
       }
-      if (clean.notifications !== undefined && typeof clean.notifications !== "boolean") {
-        throw new TypeError("notifications must be true or false.");
+      for (const key of BOOLEAN_SETTINGS) {
+        if (clean[key] !== undefined && typeof clean[key] !== "boolean") {
+          throw new TypeError(`${key} must be true or false.`);
+        }
       }
+      if (clean.sendShortcut !== undefined) {
+        assertOneOf(clean.sendShortcut, SEND_SHORTCUTS, "send shortcut");
+      }
+      if (clean.uiScale !== undefined) assertOneOf(clean.uiScale, UI_SCALES, "interface scale");
+      if (clean.chatWidth !== undefined) assertOneOf(clean.chatWidth, CHAT_WIDTHS, "chat width");
       if (clean.preferredEditor !== undefined) {
         assertString(clean.preferredEditor, "preferredEditor");
       }
       const next = await store.updateSettings(clean);
       if (clean.theme !== undefined) {
         deps.themeChanged(next.theme);
+      }
+      if (clean.uiScale !== undefined) {
+        deps.uiScaleChanged(next.uiScale);
       }
       if (clean.codexPath !== undefined) {
         deps.codex.dispose();
@@ -216,6 +334,8 @@ export function registerIpc(deps: IpcDependencies): void {
         clean.acpAgents !== undefined ||
         clean.codexPath !== undefined ||
         clean.claudeCodePath !== undefined ||
+        clean.claudeCodeTelemetry !== undefined ||
+        clean.reasoningModels !== undefined ||
         clean.openaiCompatibleBaseUrl !== undefined
       ) {
         deps.providersChanged();
@@ -285,12 +405,11 @@ export function registerIpc(deps: IpcDependencies): void {
         messages: [],
       };
       await store.saveThread({ thread, state: {} });
-      const settings = await store.getSettings();
       await store.updateSettings({
         defaultProvider: input.provider,
         defaultApproval: input.approval,
-        defaultModels: { ...settings.defaultModels, [input.provider]: input.model },
       });
+      await rememberChoice(input.provider, input.model, thread.effort);
       deps.threadsChanged();
       return thread;
     },
@@ -310,6 +429,14 @@ export function registerIpc(deps: IpcDependencies): void {
       }
       if (input.effort !== undefined) {
         stored.thread.effort = typeof input.effort === "string" ? input.effort : undefined;
+      }
+      if (input.model !== undefined || input.effort !== undefined) {
+        // The model and effort last picked are where the next new thread starts.
+        await rememberChoice(
+          stored.thread.provider,
+          stored.thread.model,
+          input.effort === undefined ? undefined : (stored.thread.effort ?? null),
+        );
       }
       if (input.title !== undefined) {
         assertString(input.title, "title");
@@ -437,8 +564,9 @@ export function registerIpc(deps: IpcDependencies): void {
     },
     gitDiff: async (projectId, source) => {
       const path = await projectPath(projectId);
+      const options = { ignoreWhitespace: (await store.getSettings()).diffIgnoreWhitespace };
       if (source?.kind === "uncommitted") {
-        return diffUncommitted(path);
+        return diffUncommitted(path, options);
       }
       if (source?.kind !== "turn") {
         throw new TypeError("Unknown diff source.");
@@ -451,7 +579,7 @@ export function registerIpc(deps: IpcDependencies): void {
       }
       const message = stored.thread.messages.find((candidate) => candidate.id === source.messageId);
       const checkpoint = message?.role === "assistant" ? message.checkpoint : undefined;
-      return diffSnapshots(path, checkpoint?.before ?? "", checkpoint?.after ?? "");
+      return diffSnapshots(path, checkpoint?.before ?? "", checkpoint?.after ?? "", options);
     },
     gitCommit: async (projectId, message) => {
       const path = await projectPath(projectId);

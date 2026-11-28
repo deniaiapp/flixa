@@ -338,11 +338,29 @@ export interface ThreadEvent {
 
 export interface Settings {
   defaultProvider: ProviderId;
-  /** Last model used per provider. */
+  /** The model last picked for each provider, in a new thread or an open one. */
   defaultModels: Partial<Record<ProviderId, string>>;
+  /** The effort last picked for each model, keyed by `effortKey`. */
+  defaultEfforts: Partial<Record<string, string>>;
+  /**
+   * Whether a model of an API-key provider takes a reasoning effort, where the user said
+   * so, keyed by `effortKey`. Without an entry the app goes by the provider's model list
+   * and the model's id.
+   */
+  reasoningModels: Partial<Record<string, boolean>>;
+  /**
+   * Providers turned off in Settings: left out of the model menu of a new thread. Threads
+   * that already use one keep working.
+   */
+  hiddenProviders: ProviderId[];
   defaultApproval: ApprovalLevel;
   /** Path to the `claude` executable. Empty means auto-detect (PATH, then the SDK's own). */
   claudeCodePath: string;
+  /**
+   * Let Claude Code send its own telemetry and non-essential traffic. Off unless the user
+   * turns it on; Claude Code lists its older models only with it on.
+   */
+  claudeCodeTelemetry: boolean;
   /** Path to the `codex` executable. Empty means auto-detect on PATH. */
   codexPath: string;
   /** Base URL for the OpenAI-compatible provider (Ollama, LM Studio, vLLM, …). */
@@ -353,7 +371,34 @@ export interface Settings {
   notifications: boolean;
   /** Editor id used by "Open in editor" (see `EditorInfo`). Empty means the file manager. */
   preferredEditor: string;
+  /** Which key sends a message: Enter, or Ctrl/Cmd+Enter (Enter then starts a new line). */
+  sendShortcut: SendShortcut;
+  /** Ask before deleting a thread. */
+  confirmDelete: boolean;
+  /** Zoom of the whole window, in percent. */
+  uiScale: UiScale;
+  /** Width of the message column and the message box. */
+  chatWidth: ChatWidth;
+  /** Fold a finished group of tool calls into one line. */
+  collapseToolCalls: boolean;
+  /** Show the model's reasoning ("Thought") in replies. */
+  showReasoning: boolean;
+  /** Show token counts and cost under replies. */
+  showUsage: boolean;
+  /** Snapshot the project around each turn (per-turn changes, restoring files on rewind). */
+  turnSnapshots: boolean;
+  /** Leave whitespace-only changes out of the diff panel. */
+  diffIgnoreWhitespace: boolean;
 }
+
+export type SendShortcut = "enter" | "mod-enter";
+export const SEND_SHORTCUTS: readonly SendShortcut[] = ["enter", "mod-enter"];
+
+export type UiScale = 90 | 100 | 110 | 125;
+export const UI_SCALES: readonly UiScale[] = [90, 100, 110, 125];
+
+export type ChatWidth = "narrow" | "normal" | "wide";
+export const CHAT_WIDTHS: readonly ChatWidth[] = ["narrow", "normal", "wide"];
 
 /** A place a project folder can be opened in: the file manager or an editor found on PATH. */
 export interface EditorInfo {
@@ -361,18 +406,57 @@ export interface EditorInfo {
   label: string;
 }
 
+/** The key of a model's remembered effort in `Settings.defaultEfforts`. */
+export function effortKey(provider: ProviderId, model: string): string {
+  return `${provider}/${model}`;
+}
+
 export const DEFAULT_SETTINGS: Settings = {
   defaultProvider: "flixa",
   defaultModels: {},
+  defaultEfforts: {},
+  reasoningModels: {},
+  hiddenProviders: [],
   defaultApproval: "safe",
   claudeCodePath: "",
+  claudeCodeTelemetry: false,
   codexPath: "",
   openaiCompatibleBaseUrl: "http://localhost:11434/v1",
   acpAgents: [],
   theme: "system",
   notifications: true,
   preferredEditor: "",
+  sendShortcut: "enter",
+  confirmDelete: true,
+  uiScale: 100,
+  chatWidth: "normal",
+  collapseToolCalls: false,
+  showReasoning: true,
+  showUsage: true,
+  turnSnapshots: true,
+  diffIgnoreWhitespace: false,
 };
+
+/** The license of the app or of one package shipped with it. */
+export interface LicenseEntry {
+  name: string;
+  version: string;
+  /** As the package declares it, usually an SPDX name such as `MIT`. */
+  license: string;
+  /** An https link to the source, when the package gives one. */
+  repository?: string;
+  /** The license file's text; empty when the package ships none. */
+  text: string;
+}
+
+export interface LicenseList {
+  app: LicenseEntry | null;
+  packages: LicenseEntry[];
+  /** False in a development run: the list is written when the app is built. */
+  generated: boolean;
+  /** Electron's file of notices for Chromium and its other components is present. */
+  chromiumNotices: boolean;
+}
 
 export type ProviderStatus =
   | { state: "ready"; detail?: string }

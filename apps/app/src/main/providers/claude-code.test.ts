@@ -2,7 +2,14 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { describeClaudeTool, findClaudeOnPath, resolveConfiguredEffort } from "./claude-code";
+import {
+  claudeCodeEnv,
+  claudeModelOptions,
+  describeClaudeTool,
+  findClaudeOnPath,
+  resolveConfiguredEffort,
+  startingEffort,
+} from "./claude-code";
 
 describe("describeClaudeTool", () => {
   it("shows the file for file tools", () => {
@@ -73,5 +80,77 @@ describe("resolveConfiguredEffort", () => {
     expect(
       resolveConfiguredEffort({ effortLevel: "low", maxEffortLevel: "high" }, "sonnet", {}),
     ).toBe("low");
+  });
+});
+
+describe("claudeModelOptions", () => {
+  it("names models in full and says which model the default stands for", () => {
+    const options = claudeModelOptions([
+      {
+        value: "default",
+        displayName: "Default (recommended)",
+        description: "Opus 5.5 · Best for everyday, complex tasks",
+        supportedEffortLevels: ["low", "medium", "high"],
+      },
+      { value: "opus", displayName: "Opus 5.5", description: "Best for everyday, complex tasks" },
+      { value: "claude-haiku-4-5-20251001", displayName: "Haiku 4.5", description: "" },
+    ]);
+    expect(options).toEqual([
+      {
+        id: "default",
+        label: "Default (Claude Opus 5.5)",
+        description: "Best for everyday, complex tasks",
+        efforts: ["low", "medium", "high"],
+      },
+      { id: "opus", label: "Claude Opus 5.5", description: "Best for everyday, complex tasks" },
+      { id: "claude-haiku-4-5-20251001", label: "Claude Haiku 4.5", description: undefined },
+    ]);
+  });
+
+  it("takes the full name from the description when a row is named by family alone", () => {
+    expect(
+      claudeModelOptions([
+        {
+          value: "claude-fable-5-2[1m]",
+          displayName: "Fable",
+          description: "Fable 5.2 · Most capable for your hardest tasks",
+        },
+      ]),
+    ).toEqual([
+      {
+        id: "claude-fable-5-2[1m]",
+        label: "Claude Fable 5.2",
+        description: "Most capable for your hardest tasks",
+      },
+    ]);
+  });
+});
+
+describe("claudeCodeEnv", () => {
+  it("turns Claude Code's telemetry off unless the user allowed it", () => {
+    expect(claudeCodeEnv(false, { PATH: "x" })).toEqual({
+      PATH: "x",
+      DISABLE_TELEMETRY: "1",
+      DISABLE_ERROR_REPORTING: "1",
+      DISABLE_BUG_COMMAND: "1",
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+      CLAUDE_AGENT_SDK_CLIENT_APP: "flixa-app",
+    });
+  });
+
+  it("keeps error reporting off when telemetry is allowed", () => {
+    expect(claudeCodeEnv(true, {})).toEqual({
+      DISABLE_ERROR_REPORTING: "1",
+      DISABLE_BUG_COMMAND: "1",
+      CLAUDE_AGENT_SDK_CLIENT_APP: "flixa-app",
+    });
+  });
+});
+
+describe("startingEffort", () => {
+  it("is medium where the model accepts it, else the first level, else none", () => {
+    expect(startingEffort(["low", "medium", "high"])).toBe("medium");
+    expect(startingEffort(["high", "max"])).toBe("high");
+    expect(startingEffort(undefined)).toBeUndefined();
   });
 });

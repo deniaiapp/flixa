@@ -17,12 +17,17 @@ const invokers = Object.fromEntries(
 const api: AppApi = {
   ...(invokers as unknown as Omit<
     AppApi,
-    "onThreadEvent" | "onThreadsChanged" | "onFlixaLogin" | "onProvidersChanged"
+    | "onThreadEvent"
+    | "onThreadsChanged"
+    | "onFlixaLogin"
+    | "onProvidersChanged"
+    | "onSettingsChanged"
   >),
   onThreadEvent: (listener) => subscribe(PUSH_CHANNELS.threadEvent, listener),
   onThreadsChanged: (listener) => subscribe(PUSH_CHANNELS.threadsChanged, () => listener()),
   onFlixaLogin: (listener) => subscribe(PUSH_CHANNELS.flixaLogin, listener),
   onProvidersChanged: (listener) => subscribe(PUSH_CHANNELS.providersChanged, () => listener()),
+  onSettingsChanged: (listener) => subscribe(PUSH_CHANNELS.settingsChanged, () => listener()),
 };
 
 contextBridge.exposeInMainWorld("flixa", api);
