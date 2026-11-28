@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import type { GitStatus } from "../../shared/types";
 import { api } from "../lib/api";
-import { MOD_KEY } from "../lib/platform";
+import { shortcutSuffix, useShortcut } from "../lib/keybindings";
 import { BranchIcon, DiffIcon } from "./Icons";
 import { Picker } from "./Picker";
 
@@ -76,6 +76,7 @@ export function BranchPicker() {
 /** Top-bar git controls: the branch, and the button that opens the diff panel. */
 export function GitControls() {
   const git = useContext(GitContext);
+  const diffKeys = useShortcut("toggleDiff");
   if (!git.status?.isRepo) {
     return null;
   }
@@ -87,7 +88,7 @@ export function GitControls() {
         type="button"
         aria-label={git.panelOpen ? "Hide changes" : "Show changes"}
         aria-pressed={git.panelOpen}
-        title={`${git.panelOpen ? "Hide" : "Show"} changes (${MOD_KEY}+D)`}
+        title={`${git.panelOpen ? "Hide" : "Show"} changes${shortcutSuffix(diffKeys)}`}
         onClick={git.togglePanel}
         className={`flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[12px] hover:bg-hover hover:text-fg ${
           git.panelOpen ? "bg-hover text-fg" : "text-dim"

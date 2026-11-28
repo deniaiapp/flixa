@@ -1,3 +1,4 @@
+import type { KeybindingOverrides } from "./keybindings";
 /** Providers built into the app. ACP agents the user adds get `acp:<id>`. */
 export type BuiltinProviderId =
   | "flixa"
@@ -397,6 +398,8 @@ export interface Settings {
   preferredEditor: string;
   /** Which key sends a message: Enter, or Ctrl/Cmd+Enter (Enter then starts a new line). */
   sendShortcut: SendShortcut;
+  /** The user's own keyboard shortcuts; actions not listed keep their default. */
+  keybindings: KeybindingOverrides;
   /**
    * Name a new thread with a title written by the provider's light model, from the first
    * message. Off: the title is the start of that message.
@@ -456,6 +459,7 @@ export const DEFAULT_SETTINGS: Settings = {
   notifications: true,
   preferredEditor: "",
   sendShortcut: "enter",
+  keybindings: {},
   generateTitles: true,
   confirmDelete: true,
   uiScale: 100,

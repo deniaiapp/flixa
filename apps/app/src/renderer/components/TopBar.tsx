@@ -1,5 +1,5 @@
 import { createContext, useContext, type ReactNode } from "react";
-import { MOD_KEY } from "../lib/platform";
+import { shortcutSuffix, useShortcut } from "../lib/keybindings";
 import { PanelLeftIcon } from "./Icons";
 
 interface Layout {
@@ -25,6 +25,7 @@ export function TopBar({
   actions?: ReactNode;
 }) {
   const { sidebarOpen, toggleSidebar } = useContext(LayoutContext);
+  const sidebarKeys = useShortcut("toggleSidebar");
   return (
     <header
       className={`drag-region titlebar-inset flex h-11 shrink-0 items-center gap-2 border-b border-line pl-3 ${
@@ -36,7 +37,7 @@ export function TopBar({
         onClick={toggleSidebar}
         aria-label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
         aria-pressed={sidebarOpen}
-        title={`${sidebarOpen ? "Hide" : "Show"} sidebar (${MOD_KEY}+B)`}
+        title={`${sidebarOpen ? "Hide" : "Show"} sidebar${shortcutSuffix(sidebarKeys)}`}
         className={iconButtonClass}
       >
         <PanelLeftIcon />

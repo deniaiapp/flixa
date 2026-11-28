@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ProviderLogo } from "./ProviderLogo";
 import { NO_PROJECT_ID, type Project, type ThreadSummary } from "../../shared/types";
-import { MOD_KEY } from "../lib/platform";
+import { useShortcut } from "../lib/keybindings";
 import { projectThreads, sidebarProjects } from "../lib/thread-order";
 import { formatRelativeTime } from "../lib/time";
 import {
@@ -170,6 +170,8 @@ function ThreadRow({ thread, active, onSelect, onDelete, onUpdate }: ThreadRowPr
 
 export function Sidebar(props: SidebarProps) {
   const { projects, threads, selection } = props;
+  const newThreadKeys = useShortcut("newThread");
+  const paletteKeys = useShortcut("commandPalette");
   const [collapsed, setCollapsed] = useState(loadCollapsed);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const sections = sidebarProjects(projects);
@@ -202,7 +204,9 @@ export function Sidebar(props: SidebarProps) {
         >
           <NewThreadIcon className="h-4 w-4 text-dim" />
           <span className="flex-1">New thread</span>
-          <kbd className="font-sans text-[11px] text-faint">{MOD_KEY} N</kbd>
+          {newThreadKeys ? (
+            <kbd className="font-sans text-[11px] text-faint">{newThreadKeys}</kbd>
+          ) : null}
         </button>
         <button
           type="button"
@@ -211,7 +215,9 @@ export function Sidebar(props: SidebarProps) {
         >
           <SearchIcon className="h-4 w-4 text-dim" />
           <span className="flex-1">Search</span>
-          <kbd className="font-sans text-[11px] text-faint">{MOD_KEY} K</kbd>
+          {paletteKeys ? (
+            <kbd className="font-sans text-[11px] text-faint">{paletteKeys}</kbd>
+          ) : null}
         </button>
       </div>
 

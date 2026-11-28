@@ -66,7 +66,8 @@ Details:
 
 - **Search and commands**: `Ctrl/Cmd+K` opens a palette over threads (archived ones too)
   and actions. `Ctrl/Cmd+Shift+[` and `]` move to the previous and next thread,
-  `Ctrl/Cmd+N` (or `Ctrl/Cmd+Shift+O`) starts a thread, `Ctrl/Cmd+B` toggles the sidebar.
+  `Ctrl/Cmd+N` starts a thread, `Ctrl/Cmd+B` toggles the sidebar. These are the defaults;
+  Settings → Keyboard changes any of them.
 - **Rename, pin, archive**: double-click a thread's title to rename it; hover a thread in
   the sidebar to pin it to the top of its project or move it to **Archived**.
 - **Follow-ups while a run is in progress** are queued and sent when the run completes.
@@ -91,13 +92,16 @@ Details:
 
 ## Settings
 
-Settings (`Ctrl/Cmd+,`) has seven tabs:
+Settings (`Ctrl/Cmd+,`) has eight tabs:
 
 - **General**: theme, interface scale, the approval mode for new threads, whether deleting
   a thread asks first, where projects open, and notifications.
 - **Chat**: the key that sends a message (Enter or `Ctrl/Cmd+Enter`), the width of the
   transcript, folding finished tool calls into one line, and whether reasoning and token
   counts are shown.
+- **Keyboard**: the app's shortcuts. Click one and press the new keys; a combination another
+  action had moves over. A shortcut needs Ctrl/Cmd or Alt, or is a function key, and the
+  text-editing combinations (copy, paste, undo, select all) cannot be taken.
 - **Git**: per-turn snapshots (turn them off and new turns have no **Changes** and cannot
   restore files on rewind), and ignoring whitespace in the changes panel.
 - **Providers**: Deni AI Flixa, Codex, Claude Code, and ACP agents.

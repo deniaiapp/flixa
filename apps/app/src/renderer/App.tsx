@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
 import {
+  actionForBinding,
+  formatBinding,
+  pressBinding,
+  resolveKeybindings,
+  type KeyActionId,
+} from "../shared/keybindings";
+import {
   DEFAULT_SETTINGS,
   NO_PROJECT,
   type DiffSource,
@@ -22,7 +29,7 @@ import { Sidebar, type Selection } from "./components/Sidebar";
 import { ThreadView } from "./components/ThreadView";
 import { LayoutContext, TopBar } from "./components/TopBar";
 import { api, describeError } from "./lib/api";
-import { IS_MAC, MOD_KEY } from "./lib/platform";
+import { IS_MAC } from "./lib/platform";
 import { CHAT_WIDTH_VALUES, SettingsContext } from "./lib/settings";
 import { neighborThread, sidebarProjects, sidebarThreads } from "./lib/thread-order";
 import { useLastValue, usePresence } from "./lib/use-presence";
@@ -257,41 +264,54 @@ export function App() {
     }
   };
 
-  const onShortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (!(IS_MAC ? event.metaKey : event.ctrlKey) || event.altKey) {
-      return;
-    }
-    const key = event.key.toLowerCase();
-    if (event.shiftKey) {
-      if (event.code === "BracketLeft" || event.code === "BracketRight") {
-        event.preventDefault();
-        stepThread(event.code === "BracketLeft" ? -1 : 1);
-      } else if (key === "o") {
-        event.preventDefault();
+  const bindings = useMemo(
+    () => resolveKeybindings(settings?.keybindings ?? {}),
+    [settings?.keybindings],
+  );
+  /** An action's shortcut for hints; undefined when it is turned off. */
+  const shortcut = (action: KeyActionId) => {
+    const binding = bindings[action];
+    return binding ? formatBinding(binding, IS_MAC) : undefined;
+  };
+
+  const runAction = (action: KeyActionId): boolean => {
+    switch (action) {
+      case "newThread":
         newThread();
-      }
-      return;
-    }
-    if (key === "k") {
-      event.preventDefault();
-      setPaletteOpen((open) => !open);
-    } else if (key === "d") {
-      if (currentGitStatus?.isRepo) {
-        event.preventDefault();
+        return true;
+      case "commandPalette":
+        setPaletteOpen((open) => !open);
+        return true;
+      case "toggleSidebar":
+        toggleSidebar();
+        return true;
+      case "toggleDiff":
+        // Without a repository there is no panel; the keys stay with the page.
+        if (!currentGitStatus?.isRepo) {
+          return false;
+        }
         toggleDiff();
-      }
-    } else if (key === "o") {
+        return true;
+      case "openProject":
+        openCurrentProject();
+        return true;
+      case "openSettings":
+        setSelection({ kind: "settings" });
+        return true;
+      case "previousThread":
+        stepThread(-1);
+        return true;
+      case "nextThread":
+        stepThread(1);
+        return true;
+    }
+  };
+
+  const onShortcut = useEffectEvent((event: KeyboardEvent) => {
+    const binding = pressBinding(event, IS_MAC);
+    const action = binding ? actionForBinding(bindings, binding) : null;
+    if (action && runAction(action)) {
       event.preventDefault();
-      openCurrentProject();
-    } else if (key === "n") {
-      event.preventDefault();
-      newThread();
-    } else if (key === "b") {
-      event.preventDefault();
-      toggleSidebar();
-    } else if (key === ",") {
-      event.preventDefault();
-      setSelection({ kind: "settings" });
     }
   });
   useEffect(() => {
@@ -352,7 +372,13 @@ export function App() {
     const projectNames = new Map(allProjects.map((project) => [project.id, project.name]));
     const select = (next: Selection) => () => setSelection(next);
     return [
-      { id: "new", group: "Actions", label: "New thread", hint: `${MOD_KEY} N`, run: newThread },
+      {
+        id: "new",
+        group: "Actions",
+        label: "New thread",
+        hint: shortcut("newThread"),
+        run: newThread,
+      },
       {
         id: `new:${NO_PROJECT.id}`,
         group: "Actions",
@@ -374,7 +400,7 @@ export function App() {
               id: "open",
               group: "Actions",
               label: "Open project in editor",
-              hint: `${MOD_KEY} O`,
+              hint: shortcut("openProject"),
               keywords: "file manager explorer finder vscode cursor zed",
               run: openCurrentProject,
             },
@@ -386,7 +412,7 @@ export function App() {
               id: "diff",
               group: "Actions",
               label: showDiff ? "Hide changes" : "Show changes",
-              hint: `${MOD_KEY} D`,
+              hint: shortcut("toggleDiff"),
               keywords: "git diff commit branch",
               run: toggleDiff,
             },
@@ -396,14 +422,14 @@ export function App() {
         id: "sidebar",
         group: "Actions",
         label: sidebarOpen ? "Hide sidebar" : "Show sidebar",
-        hint: `${MOD_KEY} B`,
+        hint: shortcut("toggleSidebar"),
         run: toggleSidebar,
       },
       {
         id: "settings",
         group: "Actions",
         label: "Settings",
-        hint: `${MOD_KEY} ,`,
+        hint: shortcut("openSettings"),
         keywords: "preferences providers api keys theme",
         run: select({ kind: "settings" }),
       },
@@ -421,7 +447,7 @@ export function App() {
     ];
     // Built when the palette opens; the handlers it calls read current state when run.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [palette.mounted, projects, threads, sidebarOpen, currentProjectId, showDiff]);
+  }, [palette.mounted, projects, threads, sidebarOpen, currentProjectId, showDiff, bindings]);
 
   let content;
   if (view?.kind === "settings" && settings) {

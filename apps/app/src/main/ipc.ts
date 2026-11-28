@@ -10,6 +10,7 @@ import {
   type IpcMainInvokeEvent,
 } from "electron";
 import { INVOKE_METHODS, invokeChannel, type AppApi, type InvokeMethod } from "../shared/ipc";
+import { isBinding, isKeyActionId } from "../shared/keybindings";
 import {
   NO_PROJECT_ID,
   APPROVAL_LEVELS,
@@ -140,6 +141,7 @@ const SETTINGS_KEYS: ReadonlySet<keyof Settings> = new Set([
   "notifications",
   "preferredEditor",
   "sendShortcut",
+  "keybindings",
   "generateTitles",
   "confirmDelete",
   "uiScale",
@@ -317,6 +319,23 @@ export function registerIpc(deps: IpcDependencies): void {
       }
       if (clean.sendShortcut !== undefined) {
         assertOneOf(clean.sendShortcut, SEND_SHORTCUTS, "send shortcut");
+      }
+      if (clean.keybindings !== undefined) {
+        const entries =
+          clean.keybindings && typeof clean.keybindings === "object"
+            ? Object.entries(clean.keybindings)
+            : null;
+        if (
+          !entries ||
+          Array.isArray(clean.keybindings) ||
+          entries.some(
+            ([action, binding]) =>
+              !isKeyActionId(action) || !(binding === null || isBinding(binding)),
+          )
+        ) {
+          throw new TypeError("keybindings must map the app's actions to key combinations.");
+        }
+        clean.keybindings = Object.fromEntries(entries);
       }
       if (clean.uiScale !== undefined) assertOneOf(clean.uiScale, UI_SCALES, "interface scale");
       if (clean.chatWidth !== undefined) assertOneOf(clean.chatWidth, CHAT_WIDTHS, "chat width");

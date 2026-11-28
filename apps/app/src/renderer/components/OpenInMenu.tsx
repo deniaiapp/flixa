@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { EditorInfo } from "../../shared/types";
 import { api } from "../lib/api";
 import { usePresence } from "../lib/use-presence";
-import { MOD_KEY } from "../lib/platform";
+import { useShortcut } from "../lib/keybindings";
 import { CheckIcon, OpenIcon } from "./Icons";
 import { iconButtonClass } from "./TopBar";
 
@@ -23,6 +23,7 @@ export function OpenInMenu({
   onError: (error: unknown) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const openKeys = useShortcut("openProject");
   const { mounted, closing } = usePresence(open);
   const [editors, setEditors] = useState<EditorInfo[]>([]);
   const [preferred, setPreferred] = useState(FILE_MANAGER_ID);
@@ -67,7 +68,9 @@ export function OpenInMenu({
         aria-label="Open project in…"
         aria-haspopup="menu"
         aria-expanded={open}
-        title={`Open project in… (${MOD_KEY}+O opens the last one used)`}
+        title={
+          openKeys ? `Open project in… (${openKeys} opens the last one used)` : "Open project in…"
+        }
         onClick={() => setOpen((value) => !value)}
         className={iconButtonClass}
       >

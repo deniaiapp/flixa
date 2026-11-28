@@ -14,6 +14,7 @@ export const CHAT_WIDTH_VALUES: Readonly<Record<ChatWidth, string>> = {
 export const SETTINGS_TABS = [
   { id: "general", label: "General" },
   { id: "chat", label: "Chat" },
+  { id: "keyboard", label: "Keyboard" },
   { id: "git", label: "Git" },
   { id: "providers", label: "Providers" },
   { id: "licenses", label: "Licenses" },

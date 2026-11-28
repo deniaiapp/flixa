@@ -19,6 +19,7 @@ import {
 } from "../../shared/types";
 import { api, describeError } from "../lib/api";
 import { splitArgs } from "../lib/args";
+import { shortcutSuffix, useShortcut } from "../lib/keybindings";
 import { MOD_KEY } from "../lib/platform";
 import {
   isSettingsTabId,
@@ -33,11 +34,13 @@ import {
   BranchIcon,
   ChatIcon,
   InfoIcon,
+  KeyboardIcon,
   PlugIcon,
   PlusIcon,
   ScaleIcon,
   SettingsIcon,
 } from "./Icons";
+import { KeybindingsPanel } from "./KeybindingsPanel";
 import { LicensesPanel, loadLicenses } from "./LicensesPanel";
 import { Picker } from "./Picker";
 import { ProviderLogo } from "./ProviderLogo";
@@ -50,6 +53,7 @@ const TAB_KEY = "flixa.settings.tab";
 const TAB_ICONS: Record<SettingsTabId, (props: { className?: string }) => ReactNode> = {
   general: SettingsIcon,
   chat: ChatIcon,
+  keyboard: KeyboardIcon,
   git: BranchIcon,
   providers: PlugIcon,
   licenses: ScaleIcon,
@@ -799,6 +803,7 @@ export function SettingsView(props: {
   const flixaUsage = useFlixaUsage(statuses.flixa?.state === "ready", providersVersion);
   const editor = settings.preferredEditor || "file-manager";
 
+  const openKeys = useShortcut("openProject");
   let panel: ReactNode;
   if (tab === "general") {
     panel = (
@@ -842,7 +847,7 @@ export function SettingsView(props: {
           />
           <Row
             label="Open projects in"
-            hint={`What the top-bar button and ${MOD_KEY}+O open. Editors are found on PATH.`}
+            hint={`What the top-bar button and its shortcut${shortcutSuffix(openKeys)} open. Editors are found on PATH.`}
           >
             <Picker
               label="Editor"
@@ -911,6 +916,13 @@ export function SettingsView(props: {
           />
         </Section>
       </>
+    );
+  } else if (tab === "keyboard") {
+    panel = (
+      <KeybindingsPanel
+        overrides={settings.keybindings}
+        onChange={(keybindings) => updateSettings({ keybindings })}
+      />
     );
   } else if (tab === "git") {
     panel = (

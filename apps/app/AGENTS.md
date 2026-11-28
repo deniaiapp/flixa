@@ -17,6 +17,10 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
   (`src/shared/types.ts`). It is not in `projects.json`; `Store.getProject` resolves it to
   the `scratch` folder in the app data folder, so look projects up through it, not through
   `listProjects`. The renderer lists it ahead of the saved projects (`sidebarProjects`).
+- Keyboard shortcuts: `src/shared/keybindings.ts` lists the actions (`KEY_ACTIONS`) with
+  their defaults and reads a key press as a binding (`Mod+Shift+N`). `Settings.keybindings`
+  holds only the user's changes. To add a shortcut, add it to `KEY_ACTIONS` and to
+  `runAction` in `App.tsx`; show it with `useShortcut`, never a hard-coded key.
 - `src/main/titles.ts` — thread titles: `runs.ts` asks `Provider.generateTitle` (the
   provider's light model; `pickLightModel` finds it in a model list) beside the first turn
   and sends `title_changed`. ACP agents call `RunContext.suggestTitle` with their session's
