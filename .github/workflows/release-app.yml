@@ -129,7 +129,7 @@ jobs:
             echo "| Windows (64-bit) | \`Flixa-App-${VERSION}-win-x64.exe\` |"
             echo "| Mac with Apple silicon | \`Flixa-App-${VERSION}-mac-arm64.dmg\` |"
             echo "| Mac with an Intel processor | \`Flixa-App-${VERSION}-mac-x64.dmg\` |"
-            echo "| Linux (64-bit) | \`Flixa-App-${VERSION}-linux-x64.AppImage\` |"
+            echo "| Linux (64-bit) | \`Flixa-App-${VERSION}-linux-x86_64.AppImage\` |"
             echo
             echo "The app has no telemetry and does not update itself: install a newer release over this one to update."
           } > notes.md

@@ -9,12 +9,12 @@ before they run the app for the first time. The steps below are the normal way t
 app you chose to trust. Each release lists the SHA-256 of every file in `SHA256SUMS.txt`, to
 check that a download is the file the release was built with.
 
-| Your computer                | File                                     |
-| ---------------------------- | ---------------------------------------- |
-| Windows (64-bit)             | `Flixa-App-<version>-win-x64.exe`        |
-| Mac with Apple silicon (M1…) | `Flixa-App-<version>-mac-arm64.dmg`      |
-| Mac with an Intel processor  | `Flixa-App-<version>-mac-x64.dmg`        |
-| Linux (64-bit)               | `Flixa-App-<version>-linux-x64.AppImage` |
+| Your computer                | File                                        |
+| ---------------------------- | ------------------------------------------- |
+| Windows (64-bit)             | `Flixa-App-<version>-win-x64.exe`           |
+| Mac with Apple silicon (M1…) | `Flixa-App-<version>-mac-arm64.dmg`         |
+| Mac with an Intel processor  | `Flixa-App-<version>-mac-x64.dmg`           |
+| Linux (64-bit)               | `Flixa-App-<version>-linux-x86_64.AppImage` |
 
 ## Windows
 
@@ -42,8 +42,8 @@ it was changed on the way: download the file for your Mac again and compare its 
 ## Linux
 
 ```sh
-chmod +x Flixa-App-*-linux-x64.AppImage
-./Flixa-App-*-linux-x64.AppImage
+chmod +x Flixa-App-*-linux-x86_64.AppImage
+./Flixa-App-*-linux-x86_64.AppImage
 ```
 
 AppImages need FUSE 2 (`libfuse2` on Debian and Ubuntu). Without it, run the file with
@@ -100,8 +100,8 @@ xattr -dr com.apple.quarantine "/Applications/Deni AI Flixa App.app"
 ## Linux
 
 ```sh
-chmod +x Flixa-App-*-linux-x64.AppImage
-./Flixa-App-*-linux-x64.AppImage
+chmod +x Flixa-App-*-linux-x86_64.AppImage
+./Flixa-App-*-linux-x86_64.AppImage
 ```
 
 AppImage には FUSE 2（Debian / Ubuntu では `libfuse2`）が必要です。無い場合は
