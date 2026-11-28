@@ -4,6 +4,9 @@ Flixa App is an open-source desktop app for coding agents. Open a project folder
 threads, and let an agent read, edit, and run commands in it, with every risky step shown
 for approval.
 
+The app is in beta. [INSTALL.md](INSTALL.md) has the downloads and how to open them: the
+builds are not signed with a paid certificate, so Windows and macOS ask first.
+
 Each thread uses one provider:
 
 | Kind                   | Provider                                     | Sign-in                                     | Who runs the tools                     |
@@ -204,3 +207,15 @@ pnpm --filter @deniai/flixa-app package    # installers in release/ (not signed)
 
 Environment overrides, as in the CLI: `FLIXA_BASE_URL`, `FLIXA_API_KEY`, `ANTHROPIC_API_KEY`,
 `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`.
+
+### Releasing
+
+`.github/workflows/release-app.yml` builds the installers on Windows, macOS and Linux
+runners. Run it by hand to try a build (the installers are artifacts of the run). To
+release, set the version in `package.json`, commit, and push the tag `app-v<version>`: the
+workflow then opens a **draft** pre-release with the installers, `SHA256SUMS.txt` and a link
+to the install guide. Publish the draft on GitHub when it has been tried.
+
+There is no signing certificate: the macOS build is ad-hoc signed (`identity: "-"` in
+`electron-builder.yml`) and the Windows installer is unsigned. The app icon is
+`resources/icon.png`.

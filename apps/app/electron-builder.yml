@@ -3,7 +3,8 @@ productName: Deni AI Flixa App
 copyright: Copyright © 2026 Team Zisty
 directories:
   output: release
-  buildResources: build
+  # Not `build`: the repository ignores folders of that name.
+  buildResources: resources
 files:
   - dist/**
   - package.json
@@ -13,17 +14,33 @@ asarUnpack:
   - node_modules/@anthropic-ai/claude-agent-sdk*/**
 # No auto-update feed and no publish target: updates are manual downloads.
 publish: null
+# One file name per platform and CPU, the same in every release, so INSTALL.md can name them.
+artifactName: Flixa-App-${version}-${os}-${arch}.${ext}
 mac:
   category: public.app-category.developer-tools
+  # No Apple Developer ID: the app is ad-hoc signed. Apple Silicon runs no unsigned code, and
+  # electron-builder does not fall back to this on its own. macOS still asks the user to
+  # allow the app on first launch (INSTALL.md), since it is not notarized.
+  identity: "-"
+  # The hardened runtime is for notarization; with an ad-hoc signature it stops the app from
+  # loading its own frameworks.
+  hardenedRuntime: false
   target:
-    - dmg
+    - target: dmg
+      arch:
+        - arm64
+        - x64
 win:
   target:
-    - nsis
+    - target: nsis
+      arch:
+        - x64
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
 linux:
   category: Development
   target:
-    - AppImage
+    - target: AppImage
+      arch:
+        - x64

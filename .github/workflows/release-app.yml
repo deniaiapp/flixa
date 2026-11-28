@@ -1,0 +1,139 @@
+name: Release Flixa App
+
+# Builds the desktop app (apps/app) on Windows, macOS and Linux.
+#
+# - Run by hand (workflow_dispatch): builds the installers and keeps them as artifacts of the
+#   run, to try a build without releasing anything.
+# - An app-v<version> tag: also opens a DRAFT pre-release on GitHub with the installers,
+#   their SHA-256 sums and the install guide. Nothing is public until someone publishes the
+#   draft. The tag must match apps/app/package.json.
+#
+# No signing secrets: the macOS build is ad-hoc signed (apps/app/electron-builder.yml) and the
+# Windows installer is unsigned. apps/app/INSTALL.md tells users how to open them.
+
+on:
+  push:
+    tags:
+      - "app-v*"
+  workflow_dispatch:
+
+concurrency:
+  group: release-app-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+          - name: macOS
+            os: macos-latest
+          - name: Linux
+            os: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "26"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify the tag matches the app version
+        if: startsWith(github.ref, 'refs/tags/app-v')
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./apps/app/package.json').version")
+          if [ "${GITHUB_REF_NAME}" != "app-v${VERSION}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match apps/app/package.json version ${VERSION}." >&2
+            exit 1
+          fi
+
+      - name: Typecheck and test
+        run: pnpm --filter @deniai/flixa-app run typecheck && pnpm --filter @deniai/flixa-app run test
+
+      # No certificate is configured on purpose; this keeps electron-builder from looking for one.
+      - name: Package
+        run: pnpm --filter @deniai/flixa-app run package
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+      # The app must start on the Mac it was built on: an unsigned or badly signed build does not.
+      - name: Check the macOS signature
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          for app in apps/app/release/mac*/*.app; do
+            echo "== ${app}"
+            codesign --verify --deep --strict --verbose=2 "${app}"
+            codesign --display --verbose=2 "${app}" 2>&1 | grep -E "Signature|flags|Identifier"
+          done
+
+      - name: Upload the installers
+        uses: actions/upload-artifact@v6
+        with:
+          name: flixa-app-${{ matrix.name }}
+          if-no-files-found: error
+          path: |
+            apps/app/release/*.exe
+            apps/app/release/*.dmg
+            apps/app/release/*.AppImage
+
+  release:
+    name: Draft the release
+    if: startsWith(github.ref, 'refs/tags/app-v')
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v7
+        with:
+          path: installers
+          merge-multiple: true
+
+      - name: Write the checksums
+        working-directory: installers
+        run: sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Draft the pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#app-v}"
+          {
+            echo "Deni AI Flixa App ${VERSION} (beta)."
+            echo
+            echo "These builds are not signed with a paid developer certificate, so Windows and macOS ask before the first launch. **Read the install guide first:** [INSTALL.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/apps/app/INSTALL.md) (English / 日本語)."
+            echo
+            echo "| Your computer | File |"
+            echo "| --- | --- |"
+            echo "| Windows (64-bit) | \`Flixa-App-${VERSION}-win-x64.exe\` |"
+            echo "| Mac with Apple silicon | \`Flixa-App-${VERSION}-mac-arm64.dmg\` |"
+            echo "| Mac with an Intel processor | \`Flixa-App-${VERSION}-mac-x64.dmg\` |"
+            echo "| Linux (64-bit) | \`Flixa-App-${VERSION}-linux-x64.AppImage\` |"
+            echo
+            echo "The app has no telemetry and does not update itself: install a newer release over this one to update."
+          } > notes.md
+          gh release create "${GITHUB_REF_NAME}" installers/* \
+            --draft --prerelease \
+            --title "Flixa App ${VERSION}" \
+            --notes-file notes.md
