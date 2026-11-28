@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Project, Thread, ThreadEvent } from "../shared/types";
 import type { ProviderRegistry } from "./providers/registry";
-import type { Provider, RunContext, RunOutcome } from "./providers/types";
+import type { Provider, RunContext, RunOutcome, SteerMessage } from "./providers/types";
 import { RunManager, type RunNotice } from "./runs";
 import type { Store, StoredThread } from "./store";
 
@@ -33,9 +33,13 @@ function setup(snapshot?: () => Promise<string | null>, generateTitle?: Provider
     finish: (outcome: RunOutcome) => void;
     fail: (error: Error) => void;
   }> = [];
+  /** Messages handed to the turn in progress. */
+  const steers: SteerMessage[] = [];
   const provider = {
+    label: "Test agent",
     run: (context: RunContext) =>
       new Promise<RunOutcome>((finish, fail) => pending.push({ context, finish, fail })),
+    steer: async (_threadId: string, message: SteerMessage) => void steers.push(message),
     generateTitle,
   } as unknown as Provider;
   const providers = { get: async () => provider } as unknown as ProviderRegistry;
@@ -54,7 +58,7 @@ function setup(snapshot?: () => Promise<string | null>, generateTitle?: Provider
   );
   const prompts = () =>
     thread.messages.flatMap((message) => (message.role === "user" ? [message.text] : []));
-  return { runs, pending, events, notices, prompts, thread, stored };
+  return { runs, pending, events, notices, prompts, thread, stored, steers, provider };
 }
 
 /** Let the run's promise chain and the queued start settle. */
@@ -123,6 +127,112 @@ describe("RunManager queue", () => {
     expect(runs.isRunning("t")).toBe(false);
     expect(runs.queued("t")).toHaveLength(1);
     expect(notices).toEqual([]);
+  });
+});
+
+describe("RunManager steer", () => {
+  it("hands a queued message to the turn in progress and shows it once the agent has it", async () => {
+    const { runs, pending, events, prompts, thread, steers } = setup();
+    await runs.submit("t", "first");
+    await runs.submit("t", "second");
+    const queuedId = runs.queued("t")[0]!.id;
+
+    await runs.sendQueued("t", queuedId);
+    expect(steers).toEqual([{ id: queuedId, text: "second", images: [] }]);
+    // Still in the queue, and it cannot be taken back.
+    expect(runs.queued("t")).toMatchObject([{ id: queuedId, steering: true }]);
+    runs.removeQueued("t", queuedId);
+    expect(runs.queued("t")).toHaveLength(1);
+
+    pending[0]!.context.steered(queuedId);
+    expect(runs.queued("t")).toEqual([]);
+    expect(events.map(({ event }) => event).filter((event) => event.type === "steered")).toEqual([
+      { type: "steered", id: queuedId, text: "second" },
+    ]);
+    const reply = thread.messages.at(-1);
+    expect(reply?.role === "assistant" && reply.parts).toEqual([
+      { type: "steer", id: queuedId, text: "second" },
+    ]);
+
+    pending[0]!.finish({ state: {}, status: "completed" });
+    await settle();
+    // It was part of the first turn; no turn of its own follows.
+    expect(prompts()).toEqual(["first"]);
+    expect(pending).toHaveLength(1);
+  });
+
+  it("sends a message the agent did not take as the next turn", async () => {
+    const { runs, pending, prompts } = setup();
+    await runs.submit("t", "first");
+    await runs.submit("t", "second");
+    await runs.sendQueued("t", runs.queued("t")[0]!.id);
+
+    pending[0]!.finish({ state: {}, status: "completed" });
+    await settle();
+    expect(prompts()).toEqual(["first", "second"]);
+    expect(runs.queued("t")).toEqual([]);
+  });
+
+  it("keeps the message queued when the provider cannot steer", async () => {
+    const { runs, provider } = setup();
+    delete (provider as { steer?: unknown }).steer;
+    await runs.submit("t", "first");
+    await runs.submit("t", "second");
+    await expect(runs.sendQueued("t", runs.queued("t")[0]!.id)).rejects.toThrow(
+      "Test agent takes a new message only between turns.",
+    );
+    expect(runs.queued("t")).toMatchObject([{ text: "second" }]);
+    expect(runs.queued("t")[0]!.steering).toBeUndefined();
+  });
+});
+
+describe("RunManager background tasks", () => {
+  it("keeps what a provider reports and tells the renderer", () => {
+    const { runs, events } = setup();
+    const task = { id: "bg_1", kind: "shell" as const, title: "pnpm dev", startedAt: 1 };
+    runs.setBackgroundTasks("t", [task]);
+    expect(runs.backgroundTasks("t")).toEqual([task]);
+    runs.setBackgroundTasks("t", []);
+    // Nothing to report twice.
+    runs.setBackgroundTasks("t", []);
+    expect(events.map(({ event }) => event)).toEqual([
+      { type: "background_tasks_changed", tasks: [task] },
+      { type: "background_tasks_changed", tasks: [] },
+    ]);
+  });
+
+  it("shows a turn the agent began itself as a run without a user message", async () => {
+    const { runs, pending, events, notices, thread } = setup();
+    await runs.submit("t", "first");
+    pending[0]!.finish({ state: {}, status: "completed" });
+    await settle();
+
+    runs.wake("t");
+    // A second report of the same turn changes nothing.
+    runs.wake("t");
+    await settle();
+    expect(pending).toHaveLength(2);
+    expect(pending[1]!.context.wake).toBe(true);
+    expect(pending[1]!.context.prompt).toBe("");
+    expect(thread.messages.map((message) => message.role)).toEqual([
+      "user",
+      "assistant",
+      "assistant",
+    ]);
+    const started = events.flatMap(({ event }) => (event.type === "run_started" ? [event] : []));
+    expect(started[1]!.userMessage).toBeUndefined();
+
+    pending[1]!.finish({ state: {}, status: "completed" });
+    await settle();
+    expect(notices.map((notice) => notice.kind)).toEqual(["finished", "finished"]);
+  });
+
+  it("leaves a running thread alone when its agent reports a turn", async () => {
+    const { runs, pending } = setup();
+    await runs.submit("t", "first");
+    runs.wake("t");
+    await settle();
+    expect(pending).toHaveLength(1);
   });
 });
 

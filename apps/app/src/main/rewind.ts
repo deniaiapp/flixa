@@ -1,6 +1,5 @@
 import {
   isApiProviderId,
-  type AssistantMessage,
   type ChatMessage,
   type ProviderId,
   type ProviderState,
@@ -10,10 +9,28 @@ import type { StoredThread } from "./store";
 /** The most earlier conversation an agent gets as text after a rewind or a provider change. */
 const MAX_CARRY_OVER_CHARS = 24_000;
 
-function replyText(message: AssistantMessage): string {
-  return message.parts
-    .flatMap((part) => (part.type === "text" && part.text.trim() ? [part.text.trim()] : []))
-    .join("\n\n");
+/**
+ * What was said in a message, in order. A reply is split where the user added a message to
+ * its turn (a steer).
+ */
+function spokenTexts(message: ChatMessage): Array<{ role: "user" | "assistant"; text: string }> {
+  if (message.role === "user") {
+    return [{ role: "user", text: message.text.trim() }];
+  }
+  const texts: Array<{ role: "user" | "assistant"; text: string }> = [];
+  for (const part of message.parts) {
+    if ((part.type !== "text" && part.type !== "steer") || !part.text.trim()) {
+      continue;
+    }
+    const role = part.type === "steer" ? "user" : "assistant";
+    const last = texts.at(-1);
+    if (last?.role === role) {
+      last.text = `${last.text}\n\n${part.text.trim()}`;
+    } else {
+      texts.push({ role, text: part.text.trim() });
+    }
+  }
+  return texts;
 }
 
 /** The text of a Responses item or an AI SDK message: a string, or its text parts joined. */
@@ -46,9 +63,7 @@ function transcriptTurns(
   messages: readonly ChatMessage[],
 ): Array<{ role: string; content: string }> {
   const turns: Array<{ role: string; content: string }> = [];
-  for (const message of messages) {
-    const role = message.role;
-    const text = (message.role === "user" ? message.text : replyText(message)).trim();
+  for (const { role, text } of messages.flatMap(spokenTexts)) {
     if (!text) {
       continue;
     }

@@ -33,6 +33,7 @@ Network traffic is limited to what you ask for:
 | Flixa sign-in, models, usage, runs | `deniai.app` (device login), `flixa-api.deniai.app`                                                                              |
 | API-key threads and models         | That provider only (`api.anthropic.com`, `api.openai.com`, `generativelanguage.googleapis.com`, `openrouter.ai`, or your server) |
 | Codex, Claude Code, ACP            | Whatever that agent itself calls                                                                                                 |
+| You open the pull requests         | GitHub, through your own GitHub CLI (`gh`) and its sign-in; the app holds no GitHub token                                        |
 | You click a link                   | Your default browser                                                                                                             |
 
 Details:
@@ -85,6 +86,19 @@ Details:
 - **Follow-ups while a run is in progress** are queued and sent when the run completes.
   After a stopped or failed run they wait until you send or remove them. The queue is kept
   in memory only.
+- **Steering**: **Send now** on a queued message adds it to the turn in progress instead.
+  The agent reads it after the step it is in (Flixa, the API-key providers, Codex, Claude
+  Code) and the message shows in the reply at that point. A message that arrives as the
+  turn ends is answered right after it. ACP agents take a message only between turns, so
+  theirs stay queued.
+- **Background tasks**: commands an agent starts in the background (a dev server, a long
+  test run) and Claude Code's background agents are listed above the message box, each
+  with a stop button, for as long as they run. Flixa and the API-key providers read and
+  stop theirs with `BashOutput` and `KillShell`. When one of Claude Code's tasks ends,
+  Claude Code goes on by itself and the thread shows that turn without a message of
+  yours. Background tasks end when the app quits, when their thread is deleted or rewound,
+  and, for Claude Code, when you stop a run or send a message after changing the thread's
+  model, effort, or approval level.
 - **Drafts and history**: unsent text is kept per thread and per project. In an empty box,
   Up and Down step through the thread's earlier prompts.
 - **Files**: type `@` in the message box to search the project's files (git's list when the
@@ -135,6 +149,20 @@ button (`Ctrl/Cmd+D`) that opens a side panel:
 - **Commit all** stages every change and commits it with your message. The `+` button
   creates a branch from the current commit; the branch menu in the top bar switches
   branches (not while a run is in progress in that project).
+
+### Pull requests
+
+The pull-request button in the top bar (and in the panel's header) lists the open pull
+requests of the project's GitHub repository, the one of the checked-out branch first. Pick
+one to read it in the panel: its state, branches, review decision, checks, description,
+comments and reviews, and its diff. **Open on GitHub** and the check links open in your
+browser.
+
+This needs the [GitHub CLI](https://cli.github.com) signed in (`gh auth login`); the app
+runs `gh pr list`, `gh pr view`, and `gh pr diff` for you and only reads. GitHub is
+contacted when you open the list or a pull request, or refresh the panel while one is
+shown, never in the background. Comments on lines of the diff and images in descriptions
+are not shown.
 
 ### Rewinding
 

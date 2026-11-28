@@ -70,6 +70,8 @@ export interface ProviderInfo {
   id: ProviderId;
   label: string;
   kind: ProviderKind;
+  /** A message can be added to a turn in progress (see `SteerPart`). */
+  steers: boolean;
 }
 
 /** An Agent Client Protocol agent the user added (for example Gemini CLI). */
@@ -186,10 +188,22 @@ export interface ToolPart {
   writing?: boolean;
 }
 
+/**
+ * A message the user added to the turn while it ran: the agent read it between two of its
+ * steps and went on. `id` is the queued message's.
+ */
+export interface SteerPart {
+  type: "steer";
+  id: string;
+  text: string;
+  images?: ImageAttachment[];
+}
+
 export type AssistantPart =
   | { type: "text"; text: string }
   | { type: "reasoning"; text: string }
-  | ToolPart;
+  | ToolPart
+  | SteerPart;
 
 export type RunStatus = "running" | "completed" | "cancelled" | "failed";
 
@@ -269,7 +283,60 @@ export interface GitStatus {
 /** Which changes the diff panel shows. */
 export type DiffSource =
   | { kind: "uncommitted" }
-  | { kind: "turn"; threadId: string; messageId: string };
+  | { kind: "turn"; threadId: string; messageId: string }
+  /** A pull request of the project's GitHub repository. */
+  | { kind: "pr"; number: number };
+
+/** A pull request as a list shows it. Read with the user's GitHub CLI (`gh`). */
+export interface PullRequestSummary {
+  number: number;
+  title: string;
+  state: "open" | "closed" | "merged";
+  draft: boolean;
+  /** The branch it comes from. */
+  branch: string;
+  author: string;
+  /** ISO time. */
+  updatedAt: string;
+}
+
+/** One CI check or commit status of a pull request's last commit. */
+export interface PullRequestCheck {
+  name: string;
+  state: "passed" | "failed" | "pending" | "skipped";
+  /** Its page on GitHub or the CI service (https). */
+  url?: string;
+}
+
+/** A comment on a pull request, or a submitted review. */
+export interface PullRequestComment {
+  id: string;
+  author: string;
+  /** Markdown. */
+  body: string;
+  /** ISO time. */
+  createdAt: string;
+  /** Set when this is a review. */
+  review?: "approved" | "changes_requested" | "commented";
+}
+
+export interface PullRequest extends PullRequestSummary {
+  /** Markdown. */
+  body: string;
+  /** Its page on GitHub; empty when unknown. */
+  url: string;
+  /** The branch it merges into. */
+  baseBranch: string;
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  reviewDecision?: "approved" | "changes_requested" | "review_required";
+  /** It cannot be merged as it is. */
+  conflicts?: boolean;
+  checks: PullRequestCheck[];
+  /** Comments and reviews, oldest first. Comments on lines of the diff are not included. */
+  comments: PullRequestComment[];
+}
 
 export interface DiffResult {
   /** Unified diff text (`git diff`). */
@@ -321,6 +388,22 @@ export interface QueuedMessage {
   text: string;
   createdAt: number;
   images?: ImageAttachment[];
+  /** Handed to the turn in progress; it leaves the queue when the agent takes it. */
+  steering?: boolean;
+}
+
+/**
+ * Work an agent left running beside the conversation: a shell command started in the
+ * background, a subagent. It can outlive the turn that started it.
+ */
+export interface BackgroundTask {
+  id: string;
+  kind: "shell" | "agent" | "other";
+  /** What it is: the command, or the agent's description of it. */
+  title: string;
+  /** Its latest progress, when the agent reports any. */
+  detail?: string;
+  startedAt: number;
 }
 
 export interface Thread {
@@ -339,11 +422,17 @@ export interface Thread {
   messages: ChatMessage[];
   /** Follow-ups waiting for the run to finish. Lives in memory only; never saved. */
   queued?: QueuedMessage[];
+  /** What the agent has running in the background. Lives in memory only; never saved. */
+  backgroundTasks?: BackgroundTask[];
 }
 
 /** Events the main process sends while a run streams. */
 export type RunEvent =
-  | { type: "run_started"; userMessage: UserMessage; message: AssistantMessage }
+  /**
+   * A turn begins. Without `userMessage` the agent began it itself: a background task of
+   * its own ended and it goes on from there.
+   */
+  | { type: "run_started"; userMessage?: UserMessage; message: AssistantMessage }
   | { type: "text_delta"; delta: string }
   | { type: "reasoning_delta"; delta: string }
   /**
@@ -364,6 +453,10 @@ export type RunEvent =
     }
   | ({ type: "usage" } & MessageUsage)
   | { type: "queue_changed"; queued: QueuedMessage[] }
+  /** The agent took a queued message into the turn in progress. */
+  | ({ type: "steered" } & Omit<SteerPart, "type">)
+  /** Not part of a message; may arrive between runs. */
+  | { type: "background_tasks_changed"; tasks: BackgroundTask[] }
   /** The thread got a generated title. Not part of a message; may arrive after the run. */
   | { type: "title_changed"; title: string }
   | ({ type: "checkpoint" } & TurnCheckpoint)

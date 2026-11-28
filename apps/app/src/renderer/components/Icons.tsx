@@ -218,6 +218,14 @@ export function BranchIcon(props: IconProps) {
   );
 }
 
+export function PullRequestIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M6 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM18 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM6 9v12M13 6h3a2 2 0 0 1 2 2v7" />
+    </Icon>
+  );
+}
+
 export function DiffIcon(props: IconProps) {
   return (
     <Icon {...props}>

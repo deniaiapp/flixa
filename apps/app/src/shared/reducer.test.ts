@@ -106,6 +106,19 @@ describe("applyRunEvent", () => {
     expect(result.parts[0]).toMatchObject({ status: "denied" });
   });
 
+  it("shows a message added to the turn where the agent read it", () => {
+    const result = apply([
+      { type: "text_delta", delta: "Working." },
+      { type: "steered", id: "q1", text: "Use pnpm." },
+      { type: "text_delta", delta: "Switching to pnpm." },
+    ]);
+    expect(result.parts).toEqual([
+      { type: "text", text: "Working." },
+      { type: "steer", id: "q1", text: "Use pnpm." },
+      { type: "text", text: "Switching to pnpm." },
+    ]);
+  });
+
   it("closes unfinished tools when the run stops", () => {
     const result = apply([
       { type: "tool_started", callId: "c1", name: "Bash", title: "sleep" },

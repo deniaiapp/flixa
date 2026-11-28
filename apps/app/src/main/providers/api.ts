@@ -6,10 +6,10 @@ import {
   CORE_TOOLS,
   DEFAULT_MAX_AGENT_STEPS,
   createDeniedToolResult,
-  getCoreTool,
   needsApproval,
   runTool,
   summarizeToolCall,
+  type AgentTool,
   type ApprovalMode,
   type ToolHost,
   type ToolResult,
@@ -30,16 +30,21 @@ import {
   type ModelOption,
   type ProviderStatus,
 } from "../../shared/types";
+import type { RunImage } from "../attachments";
 import { buildAgentInstructions } from "../prompts";
 import type { Secrets } from "../secrets";
 import { FLIXA_APPROVAL_MODES } from "./approval";
 import { detectReasoning } from "./reasoning";
+import { ThreadShells } from "./shells";
+import { SteerInbox } from "./steer";
 import { cleanTitle, pickLightModel, TITLE_INSTRUCTIONS, titleRequest } from "../titles";
 import {
   errorMessage,
   type Provider,
+  type ProviderHost,
   type RunContext,
   type RunOutcome,
+  type SteerMessage,
   type TitleRequest,
 } from "./types";
 
@@ -222,15 +227,36 @@ const SPECS: Readonly<Record<ApiProviderId, ApiProviderSpec>> = {
   },
 };
 
-const AI_TOOLS = Object.fromEntries(
-  CORE_TOOLS.map((coreTool) => [
-    coreTool.name,
-    tool({
-      description: coreTool.description,
-      inputSchema: jsonSchema(coreTool.parameters as never),
-    }),
-  ]),
-);
+/** The agent's tools as the AI SDK takes them; this app runs them itself. */
+function aiTools(tools: readonly AgentTool[]) {
+  return Object.fromEntries(
+    tools.map((agentTool) => [
+      agentTool.name,
+      tool({
+        description: agentTool.description,
+        inputSchema: jsonSchema(agentTool.parameters as never),
+      }),
+    ]),
+  );
+}
+
+/** A user message with its images inline. */
+function userMessage(text: string, images: readonly RunImage[]): ModelMessage {
+  return {
+    role: "user",
+    content:
+      images.length === 0
+        ? text
+        : [
+            ...(text ? [{ type: "text" as const, text }] : []),
+            ...images.map((image) => ({
+              type: "image" as const,
+              image: image.base64,
+              mediaType: image.mediaType,
+            })),
+          ],
+  };
+}
 
 /**
  * A model API used with the user's own key (or a local OpenAI-compatible server). Runs the
@@ -241,6 +267,8 @@ export class ApiProvider implements Provider {
   readonly kind = "api" as const;
   readonly label: string;
   private readonly spec: ApiProviderSpec;
+  private readonly shells = new ThreadShells();
+  private readonly inbox = new SteerInbox();
 
   constructor(
     readonly id: ApiProviderId,
@@ -353,6 +381,16 @@ export class ApiProvider implements Provider {
   }
 
   async run(context: RunContext): Promise<RunOutcome> {
+    // Messages for the turn are taken while it runs (see `steer`).
+    this.inbox.open(context.thread.id);
+    try {
+      return await this.turn(context);
+    } finally {
+      this.inbox.close(context.thread.id);
+    }
+  }
+
+  private async turn(context: RunContext): Promise<RunOutcome> {
     const apiKey = await this.apiKey();
     if (!apiKey && !this.spec.keyOptional) {
       throw new Error(this.spec.setupHint);
@@ -366,36 +404,32 @@ export class ApiProvider implements Provider {
     const host = createNodeToolHost({
       workspaceRoot: project.path,
       additionalRoots: project.extraPaths,
+      background: this.shells.manager(thread.id),
     });
     const system = await buildAgentInstructions(project.path, project.extraPaths);
     const mode = FLIXA_APPROVAL_MODES[thread.approval];
+    const agentTools = [...CORE_TOOLS, ...this.shells.tools(thread.id)];
+    const tools = aiTools(agentTools);
 
     // Saved messages hold references to attached images; the API gets them inline.
     const history = await context.imageRefs.hydrate(
       (context.state.apiMessages ?? []) as ModelMessage[],
       "base64",
     );
-    let messages: ModelMessage[] = [
-      ...history,
-      {
-        role: "user",
-        content:
-          context.images.length === 0
-            ? context.prompt
-            : [
-                ...(context.prompt ? [{ type: "text" as const, text: context.prompt }] : []),
-                ...context.images.map((image) => ({
-                  type: "image" as const,
-                  image: image.base64,
-                  mediaType: image.mediaType,
-                })),
-              ],
-      },
-    ];
+    let messages: ModelMessage[] = [...history, userMessage(context.prompt, context.images)];
     const outcome = (status: RunOutcome["status"]): RunOutcome => ({
       state: { ...context.state, apiMessages: context.imageRefs.dehydrate(messages) },
       status,
     });
+    /** Add the messages sent to this turn meanwhile. False when there were none. */
+    const takeSteers = (): boolean => {
+      const steers = this.inbox.take(thread.id);
+      for (const steer of steers) {
+        messages = [...messages, userMessage(steer.text, steer.images)];
+        context.steered(steer.id);
+      }
+      return steers.length > 0;
+    };
 
     for (let step = 0; step < DEFAULT_MAX_AGENT_STEPS; step += 1) {
       if (signal.aborted) {
@@ -408,7 +442,7 @@ export class ApiProvider implements Provider {
           model,
           system,
           messages,
-          tools: AI_TOOLS,
+          tools,
           toolChoice: "auto",
           maxOutputTokens: MAX_OUTPUT_TOKENS,
           // Unset leaves the provider's own default.
@@ -464,6 +498,10 @@ export class ApiProvider implements Provider {
       }
 
       if (calls.length === 0) {
+        // A message sent while the model wrote its answer is answered in the same turn.
+        if (takeSteers()) {
+          continue;
+        }
         return outcome("completed");
       }
 
@@ -471,7 +509,7 @@ export class ApiProvider implements Provider {
         const input = isRecord(call.input) ? call.input : {};
         const result = signal.aborted
           ? createDeniedToolResult(call.toolName, "", "The run was stopped.")
-          : await executeTool(call.toolCallId, call.toolName, input, mode, context, host);
+          : await executeTool(call, input, { mode, context, host, tools: agentTools });
         messages = [
           ...messages,
           {
@@ -487,20 +525,45 @@ export class ApiProvider implements Provider {
           },
         ];
       }
+      takeSteers();
     }
     return outcome("completed");
+  }
+
+  connect(host: ProviderHost): void {
+    this.shells.onChange = (threadId, tasks) => host.backgroundTasksChanged(threadId, tasks);
+  }
+
+  /** The loop takes the message after the step it is in. */
+  async steer(threadId: string, message: SteerMessage): Promise<void> {
+    this.inbox.add(threadId, message);
+  }
+
+  async stopBackgroundTask(threadId: string, taskId: string): Promise<void> {
+    this.shells.stop(threadId, taskId);
+  }
+
+  forgetThread(threadId: string): void {
+    this.shells.forget(threadId);
+  }
+
+  dispose(): void {
+    this.shells.dispose();
   }
 }
 
 async function executeTool(
-  callId: string,
-  name: string,
+  call: { toolCallId: string; toolName: string },
   input: Record<string, unknown>,
-  mode: ApprovalMode,
-  context: RunContext,
-  host: ToolHost,
+  {
+    mode,
+    context,
+    host,
+    tools,
+  }: { mode: ApprovalMode; context: RunContext; host: ToolHost; tools: readonly AgentTool[] },
 ): Promise<ToolResult> {
-  const coreTool = getCoreTool(name);
+  const { toolCallId: callId, toolName: name } = call;
+  const coreTool = tools.find((candidate) => candidate.name === name);
   const summary = summarizeToolCall(name, JSON.stringify(input));
   const title = coreTool?.title?.(input) ?? summary;
   context.emit({ type: "tool_started", callId, name, title });

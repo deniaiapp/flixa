@@ -31,8 +31,22 @@ export function applyRunEvent(message: AssistantMessage, event: RunEvent): Assis
   switch (event.type) {
     case "run_started":
     case "queue_changed":
+    case "background_tasks_changed":
     case "title_changed":
       return message;
+    case "steered":
+      return {
+        ...message,
+        parts: [
+          ...message.parts,
+          {
+            type: "steer",
+            id: event.id,
+            text: event.text,
+            ...(event.images?.length ? { images: event.images } : {}),
+          },
+        ],
+      };
     case "text_delta":
     case "reasoning_delta":
       // Thinking a provider keeps to itself arrives as empty deltas; they are not a part.

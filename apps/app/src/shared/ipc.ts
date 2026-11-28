@@ -5,6 +5,8 @@ import type {
   DiffSource,
   EditorInfo,
   GitStatus,
+  PullRequest,
+  PullRequestSummary,
   LicenseList,
   FlixaLoginEvent,
   FlixaUsage,
@@ -113,8 +115,13 @@ export interface AppApi {
   /** Make the project folder match a snapshot (used to undo a rewind's restore). */
   restoreFiles(projectId: string, tree: string): Promise<number>;
   removeQueuedMessage(threadId: string, messageId: string): Promise<void>;
-  /** Send a queued message now; only when the thread is idle. */
+  /**
+   * Send a queued message now. An idle thread starts a run with it; a running one gets it
+   * added to the turn in progress, when its provider can (`ProviderInfo.steers`).
+   */
   sendQueuedMessage(threadId: string, messageId: string): Promise<void>;
+  /** Stop one of the thread's background tasks (`Thread.backgroundTasks`). */
+  stopBackgroundTask(threadId: string, taskId: string): Promise<void>;
   stopRun(threadId: string): Promise<void>;
   respondApproval(approvalId: string, approved: boolean): Promise<void>;
 
@@ -124,6 +131,12 @@ export interface AppApi {
   /** Switch branches, or create one from the current commit. Refused while a run is in progress. */
   gitCheckout(projectId: string, branch: string, create: boolean): Promise<void>;
   gitDiff(projectId: string, source: DiffSource): Promise<DiffResult>;
+  /**
+   * The open pull requests of the project's GitHub repository, through the user's GitHub
+   * CLI. Called only when the user opens them.
+   */
+  listPullRequests(projectId: string): Promise<PullRequestSummary[]>;
+  getPullRequest(projectId: string, number: number): Promise<PullRequest>;
   /** Stage everything and commit. Resolves to the new commit's short id and subject. */
   gitCommit(projectId: string, message: string): Promise<string>;
 
@@ -189,12 +202,15 @@ export const INVOKE_METHODS = [
   "restoreFiles",
   "removeQueuedMessage",
   "sendQueuedMessage",
+  "stopBackgroundTask",
   "stopRun",
   "respondApproval",
   "gitStatus",
   "gitBranches",
   "gitCheckout",
   "gitDiff",
+  "listPullRequests",
+  "getPullRequest",
   "gitCommit",
   "listProviders",
   "providerStatus",

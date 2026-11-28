@@ -1,4 +1,5 @@
 import type {
+  BackgroundTask,
   ModelOption,
   Project,
   ProviderId,
@@ -13,6 +14,11 @@ import type { ImageRefs, RunImage } from "../attachments";
 export interface RunContext {
   thread: Thread;
   project: Project;
+  /**
+   * The agent began this turn itself (see `ProviderHost.wake`): there is no message, and
+   * `prompt` and `images` are empty.
+   */
+  wake?: boolean;
   /** The message text; may be empty when the message is only images. */
   prompt: string;
   /** Images attached to the message. */
@@ -27,6 +33,27 @@ export interface RunContext {
   suggestTitle(title: string): void;
   /** Ask the user about a tool call shown in the transcript. Resolves false when aborted. */
   requestApproval(callId: string, note: string): Promise<boolean>;
+  /** The agent has the message given to `Provider.steer`; it shows in the transcript here. */
+  steered(id: string): void;
+}
+
+/** A message for a turn in progress. */
+export interface SteerMessage {
+  /** Given back through `RunContext.steered`. */
+  id: string;
+  text: string;
+  images: readonly RunImage[];
+}
+
+/** What a provider tells the app outside of a run. */
+export interface ProviderHost {
+  /** The thread's background tasks are now these (all of them, each time). */
+  backgroundTasksChanged(threadId: string, tasks: BackgroundTask[]): void;
+  /**
+   * The agent of an idle thread began a turn itself. The app answers with a `run` whose
+   * context has `wake`; nothing happens when the thread is already running.
+   */
+  wake(threadId: string): void;
 }
 
 export interface RunOutcome {
@@ -54,6 +81,16 @@ export interface Provider {
   listModels(context?: { projectPath?: string }): Promise<ModelOption[]>;
   /** Run one turn. Throws on failure; the run manager reports the error. */
   run(context: RunContext): Promise<RunOutcome>;
+  /** Given once, before any run. */
+  connect?(host: ProviderHost): void;
+  /**
+   * Add a message to the thread's turn in progress. Resolves once the agent is sure to get
+   * it (the provider calls `RunContext.steered` when it has); throws when it cannot, and
+   * the message then waits for the run to end.
+   */
+  steer?(threadId: string, message: SteerMessage): Promise<void>;
+  /** Stop one of the background tasks reported through `ProviderHost`. */
+  stopBackgroundTask?(threadId: string, taskId: string): Promise<void>;
   /**
    * A short title for a thread that starts with `prompt`, written by the provider's light
    * model. Null or a throw keeps the title made from the message itself.

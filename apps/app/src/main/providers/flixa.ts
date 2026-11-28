@@ -22,9 +22,18 @@ import type { FlixaLoginEvent, FlixaUsage, ModelOption, ProviderStatus } from ".
 import { buildAgentInstructions } from "../prompts";
 import type { Secrets } from "../secrets";
 import { FLIXA_APPROVAL_MODES } from "./approval";
-import { toDataUrl } from "../attachments";
+import { toDataUrl, type RunImage } from "../attachments";
 import { cleanTitle, TITLE_INSTRUCTIONS, titleRequest } from "../titles";
-import type { Provider, RunContext, RunOutcome, TitleRequest } from "./types";
+import { ThreadShells } from "./shells";
+import { SteerInbox } from "./steer";
+import type {
+  Provider,
+  ProviderHost,
+  RunContext,
+  RunOutcome,
+  SteerMessage,
+  TitleRequest,
+} from "./types";
 
 /**
  * Flixa's light models, for the work around a run (thread titles, the AI safety review of
@@ -40,6 +49,8 @@ export class FlixaProvider implements Provider {
   readonly label = "Deni AI Flixa";
   readonly kind = "flixa" as const;
   private login: AbortController | null = null;
+  private readonly shells = new ThreadShells();
+  private readonly inbox = new SteerInbox();
 
   constructor(
     private readonly secrets: Secrets,
@@ -182,6 +193,16 @@ export class FlixaProvider implements Provider {
   }
 
   async run(context: RunContext): Promise<RunOutcome> {
+    // Messages for the turn are taken while it runs (see `steer`).
+    this.inbox.open(context.thread.id);
+    try {
+      return await this.turn(context);
+    } finally {
+      this.inbox.close(context.thread.id);
+    }
+  }
+
+  private async turn(context: RunContext): Promise<RunOutcome> {
     const apiKey = await this.apiKey();
     if (!apiKey) {
       throw new Error("Sign in to Deni AI Flixa in Settings first.");
@@ -191,27 +212,25 @@ export class FlixaProvider implements Provider {
     const host = createNodeToolHost({
       workspaceRoot: project.path,
       additionalRoots: project.extraPaths,
+      background: this.shells.manager(thread.id),
     });
     // Saved items hold references to attached images; the API gets them inline.
     const history = await context.imageRefs.hydrate(context.state.flixaItems ?? [], "dataUrl");
-    const content =
-      context.images.length === 0
-        ? context.prompt
-        : [
-            ...(context.prompt ? [{ type: "input_text", text: context.prompt }] : []),
-            ...context.images.map((image) => ({
-              type: "input_image",
-              image_url: toDataUrl(image),
-            })),
-          ];
+    /** Messages the loop took from the inbox, until it reports them in the conversation. */
+    const taken: string[] = [];
 
     const result = await runAgentLoop({
       client,
       model: thread.model,
       instructions: await buildAgentInstructions(project.path, project.extraPaths),
-      input: [...history, { role: "user", content }],
-      tools: CORE_TOOLS,
+      input: [...history, userItem(context.prompt, context.images)],
+      tools: [...CORE_TOOLS, ...this.shells.tools(thread.id)],
       host,
+      pendingInput: () => {
+        const messages = this.inbox.take(thread.id);
+        taken.push(...messages.map((message) => message.id));
+        return messages.map((message) => userItem(message.text, message.images));
+      },
       approval: FLIXA_APPROVAL_MODES[thread.approval],
       reasoningEffort: thread.effort,
       signal,
@@ -228,7 +247,15 @@ export class FlixaProvider implements Provider {
           signal,
         }),
       compaction: { thresholdTokens: DEFAULT_COMPACT_TOKEN_THRESHOLD },
-      onEvent: (event) => forwardEvent(event, context),
+      onEvent: (event) => {
+        if (event.type === "input_added") {
+          for (const id of taken.splice(0)) {
+            context.steered(id);
+          }
+          return;
+        }
+        forwardEvent(event, context);
+      },
     });
 
     return {
@@ -236,6 +263,41 @@ export class FlixaProvider implements Provider {
       status: result.stopReason === "cancelled" ? "cancelled" : "completed",
     };
   }
+
+  connect(host: ProviderHost): void {
+    this.shells.onChange = (threadId, tasks) => host.backgroundTasksChanged(threadId, tasks);
+  }
+
+  /** The loop takes the message after the step it is in. */
+  async steer(threadId: string, message: SteerMessage): Promise<void> {
+    this.inbox.add(threadId, message);
+  }
+
+  async stopBackgroundTask(threadId: string, taskId: string): Promise<void> {
+    this.shells.stop(threadId, taskId);
+  }
+
+  forgetThread(threadId: string): void {
+    this.shells.forget(threadId);
+  }
+
+  dispose(): void {
+    this.shells.dispose();
+  }
+}
+
+/** A user message as a Responses input item, with its images inline. */
+function userItem(text: string, images: readonly RunImage[]): Record<string, unknown> {
+  return {
+    role: "user",
+    content:
+      images.length === 0
+        ? text
+        : [
+            ...(text ? [{ type: "input_text", text }] : []),
+            ...images.map((image) => ({ type: "input_image", image_url: toDataUrl(image) })),
+          ],
+  };
 }
 
 function forwardEvent(event: AgentEvent, context: RunContext): void {

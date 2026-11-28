@@ -8,7 +8,7 @@ import {
   type Settings,
 } from "../../shared/types";
 import { AcpProvider } from "./acp";
-import type { Provider } from "./types";
+import type { Provider, ProviderHost } from "./types";
 
 /** Built-in providers plus the ACP agents configured in Settings. */
 export class ProviderRegistry {
@@ -46,10 +46,12 @@ export class ProviderRegistry {
 
   async list(): Promise<ProviderInfo[]> {
     const builtins = BUILTIN_PROVIDER_IDS.map((id) => this.builtins[id]);
-    return [...builtins, ...(await this.acpProviders())].map((provider) => ({
+    const providers: Provider[] = [...builtins, ...(await this.acpProviders())];
+    return providers.map((provider) => ({
       id: provider.id,
       label: provider.label,
       kind: provider.kind,
+      steers: provider.steer !== undefined,
     }));
   }
 
@@ -65,6 +67,13 @@ export class ProviderRegistry {
       throw new Error("This ACP agent was removed in Settings.");
     }
     throw new Error("Unknown provider.");
+  }
+
+  /** Where providers report what happens outside of a run. ACP agents have nothing to. */
+  connect(host: ProviderHost): void {
+    for (const provider of Object.values(this.builtins)) {
+      provider.connect?.(host);
+    }
   }
 
   async forgetThread(threadId: string): Promise<void> {

@@ -41,6 +41,7 @@ import {
   gitStatus,
   restoreSnapshot,
 } from "./git";
+import { getPullRequest, listPullRequests, pullRequestDiff } from "./github";
 import type { CodexProvider } from "./providers/codex";
 import type { FlixaProvider } from "./providers/flixa";
 import type { ProviderRegistry } from "./providers/registry";
@@ -187,11 +188,21 @@ function assertOneOf<T>(value: unknown, allowed: readonly T[], name: string): as
   }
 }
 
+function assertPullRequestNumber(value: unknown): asserts value is number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) {
+    throw new TypeError("number must be a pull request number.");
+  }
+}
+
 export function registerIpc(deps: IpcDependencies): void {
   const { store, runs, providers } = deps;
 
-  /** The saved thread plus its in-memory queue of follow-ups. */
-  const withQueue = (thread: Thread): Thread => ({ ...thread, queued: runs.queued(thread.id) });
+  /** The saved thread plus what lives in memory: queued follow-ups and background tasks. */
+  const withQueue = (thread: Thread): Thread => ({
+    ...thread,
+    queued: runs.queued(thread.id),
+    backgroundTasks: runs.backgroundTasks(thread.id),
+  });
 
   /**
    * Remember the model (and its effort) a thread now uses, so the next new thread with that
@@ -445,6 +456,8 @@ export function registerIpc(deps: IpcDependencies): void {
         if (thread.projectId === projectId) {
           runs.clearQueue(thread.id);
           runs.stop(thread.id);
+          // What the thread's agent left running in the background ends with it.
+          await providers.forgetThread(thread.id);
           await deps.attachments.removeThread(thread.id);
         }
       }
@@ -643,6 +656,11 @@ export function registerIpc(deps: IpcDependencies): void {
       assertString(messageId, "messageId");
       await runs.sendQueued(threadId, messageId);
     },
+    stopBackgroundTask: async (threadId, taskId) => {
+      assertString(threadId, "threadId");
+      assertString(taskId, "taskId");
+      await runs.stopBackgroundTask(threadId, taskId);
+    },
     stopRun: async (threadId) => {
       assertString(threadId, "threadId");
       runs.stop(threadId);
@@ -669,6 +687,10 @@ export function registerIpc(deps: IpcDependencies): void {
       if (source?.kind === "uncommitted") {
         return diffUncommitted(path, options);
       }
+      if (source?.kind === "pr") {
+        assertPullRequestNumber(source.number);
+        return pullRequestDiff(path, source.number);
+      }
       if (source?.kind !== "turn") {
         throw new TypeError("Unknown diff source.");
       }
@@ -681,6 +703,12 @@ export function registerIpc(deps: IpcDependencies): void {
       const message = stored.thread.messages.find((candidate) => candidate.id === source.messageId);
       const checkpoint = message?.role === "assistant" ? message.checkpoint : undefined;
       return diffSnapshots(path, checkpoint?.before ?? "", checkpoint?.after ?? "", options);
+    },
+    listPullRequests: async (projectId) => listPullRequests(await projectPath(projectId)),
+    getPullRequest: async (projectId, number) => {
+      const path = await projectPath(projectId);
+      assertPullRequestNumber(number);
+      return getPullRequest(path, number);
     },
     gitCommit: async (projectId, message) => {
       const path = await projectPath(projectId);

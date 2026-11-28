@@ -10,8 +10,16 @@ export function applyThreadEvent(thread: Thread, event: RunEvent): Thread {
     const isFirst = thread.messages.length === 0;
     return {
       ...thread,
-      title: isFirst ? deriveThreadTitle(event.userMessage.text || "Image") : thread.title,
-      messages: [...thread.messages, event.userMessage, event.message],
+      title:
+        isFirst && event.userMessage
+          ? deriveThreadTitle(event.userMessage.text || "Image")
+          : thread.title,
+      // The agent begins a turn itself, without a message, when a background task of its ends.
+      messages: [
+        ...thread.messages,
+        ...(event.userMessage ? [event.userMessage] : []),
+        event.message,
+      ],
     };
   }
   if (event.type === "title_changed") {
@@ -19,6 +27,9 @@ export function applyThreadEvent(thread: Thread, event: RunEvent): Thread {
   }
   if (event.type === "queue_changed") {
     return { ...thread, queued: event.queued };
+  }
+  if (event.type === "background_tasks_changed") {
+    return { ...thread, backgroundTasks: event.tasks };
   }
   let index = -1;
   for (let i = thread.messages.length - 1; i >= 0; i -= 1) {

@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useState } from "react";
 import type { GitStatus } from "../../shared/types";
 import { api } from "../lib/api";
 import { shortcutSuffix, useShortcut } from "../lib/keybindings";
-import { BranchIcon, DiffIcon } from "./Icons";
+import { BranchIcon, DiffIcon, PullRequestIcon } from "./Icons";
 import { Picker } from "./Picker";
 
 /** Git state of the project in view, shared by the top bar, the transcript, and the diff panel. */
@@ -16,6 +16,8 @@ export interface GitUi {
   togglePanel: () => void;
   /** Open the diff panel on what one turn changed. */
   showTurn: (messageId: string) => void;
+  /** Open the panel on the repository's pull requests (read from GitHub then, not before). */
+  showPullRequests: () => void;
   onError: (error: unknown) => void;
 }
 
@@ -26,6 +28,7 @@ export const GitContext = createContext<GitUi>({
   panelOpen: false,
   togglePanel: () => undefined,
   showTurn: () => undefined,
+  showPullRequests: () => undefined,
   onError: () => undefined,
 });
 
@@ -84,6 +87,15 @@ export function GitControls() {
   return (
     <div className="no-drag flex shrink-0 items-center gap-0.5">
       <BranchPicker />
+      <button
+        type="button"
+        aria-label="Show pull requests"
+        title="Pull requests"
+        onClick={git.showPullRequests}
+        className="flex h-7 shrink-0 items-center rounded-md px-2 text-dim hover:bg-hover hover:text-fg"
+      >
+        <PullRequestIcon className="h-3.5 w-3.5" />
+      </button>
       <button
         type="button"
         aria-label={git.panelOpen ? "Hide changes" : "Show changes"}

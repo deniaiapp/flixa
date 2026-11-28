@@ -90,9 +90,10 @@ function ToolRow({ part }: { part: ToolPart }) {
   };
   const hasOutput = Boolean(part.output?.trim());
   const pending = part.status === "pending_approval";
-  // While the model writes the call, nothing runs yet.
+  // While the model writes the call, nothing runs yet. Not "Writing": that reads as
+  // writing a file, and a Write call would show "Write … Writing".
   const statusLabel =
-    part.writing && part.status === "running" ? "Writing" : STATUS_LABELS[part.status];
+    part.writing && part.status === "running" ? "Preparing" : STATUS_LABELS[part.status];
 
   return (
     <div className={pending ? "bg-amber-500/8" : ""}>
@@ -317,7 +318,7 @@ function replyText(message: AssistantMessage): string {
     .join("\n\n");
 }
 
-function AssistantBlock({ message }: { message: AssistantMessage }) {
+function AssistantBlock({ threadId, message }: { threadId: string; message: AssistantMessage }) {
   const live = message.status === "running";
   const lastIndex = message.parts.length - 1;
   const git = useContext(GitContext);
@@ -339,6 +340,25 @@ function AssistantBlock({ message }: { message: AssistantMessage }) {
                 block.parts.every((part) => part.status === "done")
               }
             />
+          );
+        }
+        // A message the user added to the turn: shown where the agent read it.
+        if (block.part.type === "steer") {
+          return (
+            <div key={block.index} className="flex flex-col items-end gap-1.5">
+              {block.part.images?.length ? (
+                <div className="flex max-w-[80%] flex-wrap justify-end gap-1.5">
+                  {block.part.images.map((image) => (
+                    <AttachedImage key={image.id} threadId={threadId} image={image} />
+                  ))}
+                </div>
+              ) : null}
+              {block.part.text ? (
+                <div className="max-w-[80%] rounded-2xl rounded-br-md border border-line bg-raised px-4 py-2.5 leading-relaxed whitespace-pre-wrap">
+                  {block.part.text}
+                </div>
+              ) : null}
+            </div>
           );
         }
         if (block.part.type === "reasoning" && !settings.showReasoning) {
@@ -486,7 +506,7 @@ export function MessageList({
                 ) : null}
               </div>
             ) : (
-              <AssistantBlock key={message.id} message={message} />
+              <AssistantBlock key={message.id} threadId={threadId} message={message} />
             ),
           )}
           <div ref={endRef} />

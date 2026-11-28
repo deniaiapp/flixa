@@ -2,9 +2,10 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyRunEvent, deriveThreadTitle } from "../shared/reducer";
-import { Attachments } from "./attachments";
+import { Attachments, type ImageRefs } from "./attachments";
 import type {
   AssistantMessage,
+  BackgroundTask,
   ImageAttachment,
   Project,
   QueuedMessage,
@@ -23,6 +24,8 @@ const SAVE_INTERVAL_MS = 750;
 interface ActiveRun {
   controller: AbortController;
   stored: StoredThread;
+  provider: Provider;
+  imageRefs: ImageRefs;
   saveTimer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -43,6 +46,10 @@ export class RunManager {
   private readonly approvals = new Map<string, PendingApproval>();
   /** Follow-ups sent while a thread was running. In memory only. */
   private readonly queues = new Map<string, QueuedMessage[]>();
+  /** Threads whose run is being set up; they count as running. */
+  private readonly starting = new Set<string>();
+  /** What each thread's agent has running in the background, as its provider reported it. */
+  private readonly tasks = new Map<string, BackgroundTask[]>();
   /**
    * Thread id -> the title this app gave the thread. Only a thread that still has it gets
    * a new one, so a title the user typed stays. In memory only.
@@ -71,7 +78,7 @@ export class RunManager {
 
   /** Start a run, or queue the message behind the one in progress. */
   async submit(threadId: string, text: string, images: ImageAttachment[] = []): Promise<void> {
-    if (!this.runs.has(threadId)) {
+    if (!this.isRunning(threadId)) {
       await this.start(threadId, text, images);
       return;
     }
@@ -90,16 +97,33 @@ export class RunManager {
     ]);
   }
 
+  /** Take a message out of the queue. One already handed to the agent stays. */
   removeQueued(threadId: string, messageId: string): void {
+    this.setQueue(
+      threadId,
+      this.queued(threadId).filter((message) => message.id !== messageId || message.steering),
+    );
+  }
+
+  private dropQueued(threadId: string, messageId: string): void {
     this.setQueue(
       threadId,
       this.queued(threadId).filter((message) => message.id !== messageId),
     );
   }
 
-  /** Send one queued message now. The rest stay queued behind it. */
+  /**
+   * Send one queued message now; the rest stay queued behind it. An idle thread starts a
+   * run with it. A running one gets it added to the turn in progress (a steer): it stays
+   * in the queue, marked, until the agent takes it.
+   */
   async sendQueued(threadId: string, messageId: string): Promise<void> {
-    if (this.runs.has(threadId)) {
+    const run = this.runs.get(threadId);
+    if (run) {
+      await this.steer(threadId, run, messageId);
+      return;
+    }
+    if (this.starting.has(threadId)) {
       throw new Error("This thread is already running.");
     }
     const message = this.queued(threadId).find((candidate) => candidate.id === messageId);
@@ -107,7 +131,54 @@ export class RunManager {
       return;
     }
     await this.start(threadId, message.text, message.images ?? []);
-    this.removeQueued(threadId, messageId);
+    this.dropQueued(threadId, messageId);
+  }
+
+  private async steer(threadId: string, run: ActiveRun, messageId: string): Promise<void> {
+    const queuedMessage = () =>
+      this.queued(threadId).find((candidate) => candidate.id === messageId);
+    const message = queuedMessage();
+    if (!message || message.steering) {
+      return;
+    }
+    if (!run.provider.steer) {
+      throw new Error(
+        `${run.provider.label} takes a new message only between turns. It is sent when this run ends.`,
+      );
+    }
+    this.markSteering(threadId, messageId, true);
+    try {
+      const images = await this.attachments.load(threadId, message.images ?? []);
+      // The run may have ended meanwhile, and the queue sent the message as the next turn.
+      if (this.runs.get(threadId) !== run || !queuedMessage()?.steering) {
+        return;
+      }
+      run.imageRefs.add(images);
+      await run.provider.steer(threadId, { id: messageId, text: message.text, images });
+    } catch (error) {
+      this.markSteering(threadId, messageId, false);
+      throw error;
+    }
+  }
+
+  /** Mark one queued message, or with null all of them, as handed to the agent or not. */
+  private markSteering(threadId: string, messageId: string | null, steering: boolean): void {
+    const queued = this.queued(threadId);
+    const changes = (message: QueuedMessage) =>
+      (messageId === null || message.id === messageId) && Boolean(message.steering) !== steering;
+    if (!queued.some(changes)) {
+      return;
+    }
+    this.setQueue(
+      threadId,
+      queued.map((message) => {
+        if (!changes(message)) {
+          return message;
+        }
+        const { steering: _steering, ...rest } = message;
+        return steering ? { ...rest, steering: true } : rest;
+      }),
+    );
   }
 
   clearQueue(threadId: string): void {
@@ -130,7 +201,33 @@ export class RunManager {
   }
 
   isRunning(threadId: string): boolean {
-    return this.runs.has(threadId);
+    return this.runs.has(threadId) || this.starting.has(threadId);
+  }
+
+  backgroundTasks(threadId: string): BackgroundTask[] {
+    return this.tasks.get(threadId) ?? [];
+  }
+
+  /** A provider's report of what a thread's agent has running in the background. */
+  setBackgroundTasks(threadId: string, tasks: BackgroundTask[]): void {
+    if (tasks.length === 0 && !this.tasks.has(threadId)) {
+      return;
+    }
+    if (tasks.length === 0) {
+      this.tasks.delete(threadId);
+    } else {
+      this.tasks.set(threadId, tasks);
+    }
+    this.send({ threadId, event: { type: "background_tasks_changed", tasks } });
+  }
+
+  async stopBackgroundTask(threadId: string, taskId: string): Promise<void> {
+    const stored = await this.store.getThread(threadId);
+    if (!stored || !this.backgroundTasks(threadId).some((task) => task.id === taskId)) {
+      return;
+    }
+    const provider = await this.providers.get(stored.thread.provider);
+    await provider.stopBackgroundTask?.(threadId, taskId);
   }
 
   async start(threadId: string, text: string, images: ImageAttachment[] = []): Promise<void> {
@@ -138,9 +235,41 @@ export class RunManager {
     if (!prompt && images.length === 0) {
       throw new Error("The message is empty.");
     }
-    if (this.runs.has(threadId)) {
+    await this.begin(threadId, { prompt, images });
+  }
+
+  /**
+   * The agent of an idle thread began a turn itself (a background task of its ended): show
+   * it as a run without a user message. A running thread already shows what the agent does.
+   */
+  wake(threadId: string): void {
+    if (!this.isRunning(threadId)) {
+      void this.begin(threadId, null).catch(() => undefined);
+    }
+  }
+
+  /** Start a run: with the user's message, or with none when the agent began the turn. */
+  private async begin(
+    threadId: string,
+    input: { prompt: string; images: ImageAttachment[] } | null,
+  ): Promise<void> {
+    if (this.isRunning(threadId)) {
       throw new Error("This thread is already running.");
     }
+    this.starting.add(threadId);
+    try {
+      await this.launch(threadId, input);
+    } finally {
+      this.starting.delete(threadId);
+    }
+  }
+
+  private async launch(
+    threadId: string,
+    input: { prompt: string; images: ImageAttachment[] } | null,
+  ): Promise<void> {
+    const prompt = input?.prompt ?? "";
+    const images = input?.images ?? [];
     const stored = await this.store.getThread(threadId);
     if (!stored) {
       throw new Error("Thread not found.");
@@ -152,13 +281,15 @@ export class RunManager {
     const provider = await this.providers.get(stored.thread.provider);
 
     const now = Date.now();
-    const userMessage: UserMessage = {
-      id: randomUUID(),
-      role: "user",
-      text: prompt,
-      createdAt: now,
-      ...(images.length > 0 ? { images } : {}),
-    };
+    const userMessage: UserMessage | null = input
+      ? {
+          id: randomUUID(),
+          role: "user",
+          text: prompt,
+          createdAt: now,
+          ...(images.length > 0 ? { images } : {}),
+        }
+      : null;
     const assistant: AssistantMessage = {
       id: randomUUID(),
       role: "assistant",
@@ -170,18 +301,28 @@ export class RunManager {
       createdAt: now,
     };
     const thread = stored.thread;
-    const isFirstMessage = thread.messages.length === 0;
+    const isFirstMessage = thread.messages.length === 0 && userMessage !== null;
     if (isFirstMessage) {
       thread.title = deriveThreadTitle(prompt || "Image");
       this.autoTitles.set(threadId, thread.title);
     }
-    thread.messages = [...thread.messages, userMessage, assistant];
+    thread.messages = [...thread.messages, ...(userMessage ? [userMessage] : []), assistant];
     thread.updatedAt = now;
 
-    const run: ActiveRun = { controller: new AbortController(), stored, saveTimer: null };
+    const imageRefs = this.attachments.refs(threadId);
+    const run: ActiveRun = {
+      controller: new AbortController(),
+      stored,
+      provider,
+      imageRefs,
+      saveTimer: null,
+    };
     this.runs.set(threadId, run);
     await this.store.saveThread(stored);
-    this.send({ threadId, event: { type: "run_started", userMessage, message: assistant } });
+    this.send({
+      threadId,
+      event: { type: "run_started", ...(userMessage ? { userMessage } : {}), message: assistant },
+    });
     this.threadsChanged();
     if (isFirstMessage && prompt) {
       void this.nameThread(stored, provider, prompt, project);
@@ -189,7 +330,6 @@ export class RunManager {
 
     const emit = (event: RunEvent) => this.apply(threadId, run, assistant.id, event);
     const runImages = await this.attachments.load(threadId, images);
-    const imageRefs = this.attachments.refs(threadId);
     imageRefs.add(runImages);
     // Where the provider's own conversation list stood, so a rewind can cut back to here.
     emit({
@@ -197,10 +337,11 @@ export class RunManager {
       stateMark: (stored.state.flixaItems ?? stored.state.apiMessages ?? []).length,
     });
     // After a rewind, an agent's new session gets the kept conversation ahead of the message.
-    const carryOver = stored.state.carryOver;
+    const carryOver = input ? stored.state.carryOver : undefined;
     const context: RunContext = {
       thread: { ...thread },
       project,
+      ...(input ? {} : { wake: true }),
       prompt: carryOver ? `${carryOver}\n${prompt}` : prompt,
       images: runImages,
       imageRefs,
@@ -209,6 +350,19 @@ export class RunManager {
       emit,
       suggestTitle: (title) => void this.retitle(stored, cleanTitle(title)),
       requestApproval: (callId, note) => this.requestApproval(threadId, run, callId, note, emit),
+      steered: (id) => {
+        const message = this.queued(threadId).find((candidate) => candidate.id === id);
+        if (!message) {
+          return;
+        }
+        this.dropQueued(threadId, id);
+        emit({
+          type: "steered",
+          id,
+          text: message.text,
+          ...(message.images?.length ? { images: message.images } : {}),
+        });
+      },
     };
 
     // Snapshots around the turn let the diff panel show what this turn changed.
@@ -229,8 +383,10 @@ export class RunManager {
       .then(
         async (outcome) => {
           stored.state = { ...outcome.state };
-          // The agent has the earlier conversation now.
-          delete stored.state.carryOver;
+          if (input) {
+            // The agent has the earlier conversation now.
+            delete stored.state.carryOver;
+          }
           finalStatus = outcome.status;
           await snapshotAfter();
           emit({ type: "run_finished", status: outcome.status });
@@ -251,6 +407,8 @@ export class RunManager {
           clearTimeout(run.saveTimer);
         }
         this.runs.delete(threadId);
+        // What the agent did not take in this turn waits like any other queued message.
+        this.markSteering(threadId, null, false);
         stored.thread.updatedAt = Date.now();
         void this.store.saveThread(stored).finally(() => this.threadsChanged());
         // A completed run sends the oldest queued follow-up; a stopped or failed one waits.

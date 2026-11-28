@@ -3,8 +3,17 @@ import type { DiffResult, DiffSource, Thread } from "../../shared/types";
 import { api, describeError } from "../lib/api";
 import { diffTotals, parseDiff, type DiffFile } from "../lib/diff";
 import { GitContext } from "./GitControls";
-import { AlertIcon, ChevronRightIcon, PlusIcon, RefreshIcon, SpinnerIcon, XIcon } from "./Icons";
+import {
+  AlertIcon,
+  ChevronRightIcon,
+  PlusIcon,
+  PullRequestIcon,
+  RefreshIcon,
+  SpinnerIcon,
+  XIcon,
+} from "./Icons";
 import { Picker, type PickerOption } from "./Picker";
+import { PullRequestList, PullRequestView } from "./PullRequests";
 import { iconButtonClass } from "./TopBar";
 
 const UNCOMMITTED = "uncommitted";
@@ -152,6 +161,9 @@ interface DiffPanelProps {
   thread: Thread | null;
   source: DiffSource;
   onSourceChange: (source: DiffSource) => void;
+  /** Show the repository's pull requests to pick one, instead of a diff. */
+  pullRequestsListed: boolean;
+  onPullRequestsListedChange: (listed: boolean) => void;
   /** Bumped whenever the diff should be read again. */
   version: number;
   onClose: () => void;
@@ -159,9 +171,13 @@ interface DiffPanelProps {
 
 type Loaded = { key: string; result: DiffResult } | { key: string; error: string };
 
-/** Side panel: what changed in the project folder, or in one turn, with a commit box. */
+/**
+ * Side panel: what changed in the project folder, in one turn, or in a pull request, with
+ * a commit box for the folder's own changes.
+ */
 export function DiffPanel(props: DiffPanelProps) {
   const { projectId, thread, source } = props;
+  const listed = props.pullRequestsListed;
   const git = useContext(GitContext);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [message, setMessage] = useState("");
@@ -169,11 +185,20 @@ export function DiffPanel(props: DiffPanelProps) {
   const [notice, setNotice] = useState<string | null>(null);
   const [newBranch, setNewBranch] = useState<string | null>(null);
 
-  const sourceValue = source.kind === "turn" ? source.messageId : UNCOMMITTED;
+  const sourceValue =
+    source.kind === "turn"
+      ? source.messageId
+      : source.kind === "pr"
+        ? `pr:${source.number}`
+        : UNCOMMITTED;
   const key = `${projectId}:${sourceValue}`;
   const sourceJson = JSON.stringify(source);
 
   useEffect(() => {
+    // The list of pull requests is in view; no diff is.
+    if (listed) {
+      return;
+    }
     let cancelled = false;
     api.gitDiff(projectId, JSON.parse(sourceJson) as DiffSource).then(
       (result) => {
@@ -186,7 +211,7 @@ export function DiffPanel(props: DiffPanelProps) {
     return () => {
       cancelled = true;
     };
-  }, [projectId, key, sourceJson, props.version]);
+  }, [projectId, key, sourceJson, props.version, listed]);
 
   // Keep showing the previous diff of the same source while it reloads.
   const current = loaded?.key === key ? loaded : null;
@@ -196,6 +221,9 @@ export function DiffPanel(props: DiffPanelProps) {
   const options: PickerOption<string>[] = [
     { value: UNCOMMITTED, label: "Uncommitted changes", group: "Project" },
     ...turnOptions(thread),
+    ...(source.kind === "pr"
+      ? [{ value: sourceValue, label: `Pull request #${source.number}`, group: "GitHub" }]
+      : []),
   ];
 
   const run = async (task: () => Promise<string | void>) => {
@@ -237,19 +265,26 @@ export function DiffPanel(props: DiffPanelProps) {
     >
       <header className="drag-region titlebar-inset flex h-11 shrink-0 items-center gap-1.5 border-b border-line pl-2">
         <div className="no-drag flex min-w-0 flex-1 items-center gap-2">
-          <Picker
-            label="Changes shown"
-            value={sourceValue}
-            options={options}
-            onChange={(value) =>
-              props.onSourceChange(
-                value === UNCOMMITTED || !thread
-                  ? { kind: "uncommitted" }
-                  : { kind: "turn", threadId: thread.id, messageId: value },
-              )
-            }
-          />
-          {files.length > 0 ? (
+          {listed ? (
+            <span className="px-1.5 text-[13px] font-medium">Pull requests</span>
+          ) : (
+            <Picker
+              label="Changes shown"
+              value={sourceValue}
+              options={options}
+              onChange={(value) => {
+                if (value === sourceValue) {
+                  return;
+                }
+                props.onSourceChange(
+                  value === UNCOMMITTED || !thread
+                    ? { kind: "uncommitted" }
+                    : { kind: "turn", threadId: thread.id, messageId: value },
+                );
+              }}
+            />
+          )}
+          {!listed && files.length > 0 ? (
             <span className="flex min-w-0 items-center gap-2 text-[11.5px] text-faint">
               <span className="truncate">
                 {files.length} {files.length === 1 ? "file" : "files"}
@@ -258,6 +293,16 @@ export function DiffPanel(props: DiffPanelProps) {
             </span>
           ) : null}
         </div>
+        <button
+          type="button"
+          aria-label={listed ? "Back to the changes" : "Show pull requests"}
+          aria-pressed={listed}
+          title={listed ? "Back to the changes" : "Pull requests"}
+          onClick={() => props.onPullRequestsListedChange(!listed)}
+          className={`${iconButtonClass} ${listed ? "bg-hover text-fg" : ""}`}
+        >
+          <PullRequestIcon />
+        </button>
         <button
           type="button"
           aria-label="Refresh changes"
@@ -278,8 +323,23 @@ export function DiffPanel(props: DiffPanelProps) {
         </button>
       </header>
 
-      <div className="scroll-stable min-h-0 flex-1 overflow-y-auto py-3 pr-0.5 pl-3">
-        {current === null ? (
+      <div className="scroll-stable flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto py-3 pr-0.5 pl-3">
+        {listed ? (
+          <div className="pr-2.5">
+            <PullRequestList
+              projectId={projectId}
+              version={props.version}
+              onPick={(number) => {
+                props.onSourceChange({ kind: "pr", number });
+                props.onPullRequestsListedChange(false);
+              }}
+            />
+          </div>
+        ) : null}
+        {!listed && source.kind === "pr" ? (
+          <PullRequestView projectId={projectId} number={source.number} version={props.version} />
+        ) : null}
+        {listed ? null : current === null ? (
           <div className="flex items-center gap-2 p-2 text-[13px] text-faint">
             <SpinnerIcon className="h-3.5 w-3.5" /> Reading changes…
           </div>
@@ -290,7 +350,11 @@ export function DiffPanel(props: DiffPanelProps) {
           </div>
         ) : files.length === 0 ? (
           <p className="p-2 text-[13px] text-faint">
-            {source.kind === "turn" ? "This turn changed no files." : "No uncommitted changes."}
+            {source.kind === "turn"
+              ? "This turn changed no files."
+              : source.kind === "pr"
+                ? "This pull request changes no files."
+                : "No uncommitted changes."}
           </p>
         ) : (
           <div className="flex flex-col gap-2.5">
@@ -306,7 +370,7 @@ export function DiffPanel(props: DiffPanelProps) {
         )}
       </div>
 
-      {source.kind === "uncommitted" ? (
+      {source.kind === "uncommitted" && !listed ? (
         <footer className="flex shrink-0 flex-col gap-2 border-t border-line p-3">
           {notice ? <p className="truncate text-[12px] text-dim">{notice}</p> : null}
           {newBranch === null ? null : (

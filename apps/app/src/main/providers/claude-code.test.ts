@@ -1,11 +1,14 @@
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it } from "vitest";
-import type { RunEvent } from "../../shared/types";
+import type { BackgroundTask, RunEvent } from "../../shared/types";
 import type { RunContext } from "./types";
 import {
+  BackgroundTaskList,
+  ClaudeCodeProvider,
+  type StartQuery,
   claudeCodeEnv,
   claudeModelOptions,
   describeClaudeTool,
@@ -167,6 +170,7 @@ describe("a tool call Claude is still writing", () => {
       streamed: new Set<string>(),
       deniedCalls: new Set<string>(),
       writing: new Map(),
+      subagentSteps: new Map(),
     };
     const stream = (event: unknown) =>
       handleMessage(
@@ -201,5 +205,298 @@ describe("a tool call Claude is still writing", () => {
         writing: true,
       },
     ]);
+  });
+});
+
+describe("a subagent at work", () => {
+  it("shows its tool calls inside its Agent call, and keeps them above its report", () => {
+    const events: RunEvent[] = [];
+    const context = { emit: (event: RunEvent) => events.push(event) } as unknown as RunContext;
+    const seen = {
+      streamed: new Set<string>(),
+      deniedCalls: new Set<string>(),
+      writing: new Map(),
+      subagentSteps: new Map<string, string[]>(),
+    };
+    const handle = (message: unknown) =>
+      handleMessage(message as SDKMessage, context, seen, "msg_1");
+    const subagentCall = (id: string, name: string, input: Record<string, unknown>) =>
+      handle({
+        type: "assistant",
+        parent_tool_use_id: "toolu_agent",
+        message: {
+          id: `msg_${id}`,
+          content: [
+            { type: "text", text: "Looking around." },
+            { type: "tool_use", id, name, input },
+          ],
+        },
+      });
+
+    subagentCall("toolu_a", "Grep", { pattern: "Running" });
+    subagentCall("toolu_b", "Read", { file_path: "src/a.ts" });
+    // The subagent's tool result belongs to it, not to the transcript.
+    handle({
+      type: "user",
+      parent_tool_use_id: "toolu_agent",
+      message: { content: [{ type: "tool_result", tool_use_id: "toolu_b", content: "x" }] },
+    });
+    handle({
+      type: "user",
+      parent_tool_use_id: null,
+      message: {
+        content: [{ type: "tool_result", tool_use_id: "toolu_agent", content: "Found it." }],
+      },
+    });
+
+    expect(events).toEqual([
+      { type: "tool_output", callId: "toolu_agent", output: "Grep Running" },
+      { type: "tool_output", callId: "toolu_agent", output: "Grep Running\nRead src/a.ts" },
+      {
+        type: "tool_finished",
+        callId: "toolu_agent",
+        status: "done",
+        output: "Grep Running\nRead src/a.ts\n\nFound it.",
+      },
+    ]);
+    expect(seen.subagentSteps.size).toBe(0);
+  });
+});
+
+/** A Claude Code that sends what the test tells it to, and records what it is sent. */
+function fakeClaudeCode() {
+  const sent: SDKUserMessage[] = [];
+  const stopped: string[] = [];
+  const waiting: unknown[] = [];
+  let notify: (() => void) | null = null;
+  let ended = false;
+  const end = () => {
+    ended = true;
+    notify?.();
+  };
+  async function* output(): AsyncGenerator<SDKMessage> {
+    for (;;) {
+      if (waiting.length > 0) {
+        yield waiting.shift() as SDKMessage;
+        continue;
+      }
+      if (ended) {
+        return;
+      }
+      await new Promise<void>((resolve) => {
+        notify = resolve;
+      });
+      notify = null;
+    }
+  }
+  let starts = 0;
+  const query = ((params: { prompt: AsyncIterable<SDKUserMessage> }) => {
+    starts += 1;
+    // Like the real one, it exits when its input ends.
+    void (async () => {
+      for await (const message of params.prompt) {
+        sent.push(message);
+      }
+      end();
+    })();
+    return Object.assign(output(), {
+      close: end,
+      stopTask: async (taskId: string) => void stopped.push(taskId),
+    });
+  }) as unknown as StartQuery;
+  return {
+    query,
+    sent,
+    stopped,
+    starts: () => starts,
+    /** Claude Code sends a message. */
+    send: (message: Record<string, unknown>) => {
+      waiting.push({ session_id: "session-1", ...message });
+      notify?.();
+    },
+  };
+}
+
+function claudeRun(overrides: Partial<RunContext> = {}) {
+  const events: RunEvent[] = [];
+  const steered: string[] = [];
+  const controller = new AbortController();
+  const context = {
+    thread: { id: "t", model: "default", approval: "safe" },
+    project: { path: "/p" },
+    prompt: "first",
+    images: [],
+    state: {},
+    signal: controller.signal,
+    emit: (event: RunEvent) => events.push(event),
+    steered: (id: string) => steered.push(id),
+    requestApproval: async () => true,
+    ...overrides,
+  } as unknown as RunContext;
+  return { context, events, steered, controller };
+}
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+const result = { type: "result", subtype: "success", usage: {}, total_cost_usd: 0 };
+const backgroundTasks = (ids: string[]) => ({
+  type: "system",
+  subtype: "background_tasks_changed",
+  tasks: ids.map((id) => ({ task_id: id, task_type: "local_bash", description: `run ${id}` })),
+});
+
+function claudeProvider() {
+  const claude = fakeClaudeCode();
+  const reported: BackgroundTask[][] = [];
+  const woken: string[] = [];
+  const provider = new ClaudeCodeProvider(
+    async () => "",
+    async () => false,
+    async () => claude.query,
+  );
+  provider.connect({
+    backgroundTasksChanged: (_threadId, tasks) => reported.push(tasks),
+    wake: (threadId) => woken.push(threadId),
+  });
+  return { claude, provider, reported, woken };
+}
+
+describe("a message for a turn in progress", () => {
+  it("is shown once Claude Code has taken it", async () => {
+    const { claude, provider } = claudeProvider();
+    const { context, steered } = claudeRun();
+    const run = provider.run(context);
+    await tick();
+    expect(claude.sent.map((message) => message.message.content)).toEqual(["first"]);
+
+    await provider.steer("t", { id: "q1", text: "Use pnpm.", images: [] });
+    await tick();
+    expect(claude.sent[1]).toMatchObject({
+      priority: "next",
+      message: { role: "user", content: "Use pnpm." },
+    });
+    expect(steered).toEqual([]);
+
+    claude.send({ type: "user", isReplay: true, uuid: claude.sent[1]!.uuid, message: {} });
+    await tick();
+    expect(steered).toEqual(["q1"]);
+
+    claude.send(result);
+    await expect(run).resolves.toEqual({
+      state: { claudeSessionId: "session-1" },
+      status: "completed",
+    });
+    await expect(provider.steer("t", { id: "q2", text: "late", images: [] })).rejects.toThrow(
+      "no turn in progress",
+    );
+  });
+
+  it("keeps the run going for the turn Claude Code gives a message that came too late", async () => {
+    const { claude, provider } = claudeProvider();
+    const { context, steered } = claudeRun();
+    let settled = false;
+    const run = provider.run(context).finally(() => {
+      settled = true;
+    });
+    await tick();
+    await provider.steer("t", { id: "q1", text: "One more thing.", images: [] });
+    await tick();
+
+    // The first turn ends without the message.
+    claude.send(result);
+    await tick();
+    expect(settled).toBe(false);
+
+    claude.send({ type: "user", isReplay: true, uuid: claude.sent[1]!.uuid, message: {} });
+    claude.send(result);
+    await expect(run).resolves.toMatchObject({ status: "completed" });
+    expect(steered).toEqual(["q1"]);
+  });
+});
+
+describe("Claude Code's background tasks", () => {
+  it("keeps the process after the turn, and shows the turn Claude Code begins when one ends", async () => {
+    const { claude, provider, reported, woken } = claudeProvider();
+    const first = claudeRun();
+    const run = provider.run(first.context);
+    await tick();
+    claude.send(backgroundTasks(["b1"]));
+    claude.send(result);
+    await expect(run).resolves.toMatchObject({ status: "completed" });
+    expect(reported).toMatchObject([[{ id: "b1", kind: "shell", title: "run b1" }]]);
+
+    await provider.stopBackgroundTask("t", "b1");
+    expect(claude.stopped).toEqual(["b1"]);
+
+    // The task ends, and Claude Code goes on by itself.
+    claude.send(backgroundTasks([]));
+    claude.send({ type: "system", subtype: "init" });
+    claude.send({
+      type: "assistant",
+      parent_tool_use_id: null,
+      message: { id: "msg_2", content: [{ type: "text", text: "The server is up." }] },
+    });
+    claude.send(result);
+    await tick();
+    expect(reported.at(-1)).toEqual([]);
+    expect(woken).toEqual(["t"]);
+    expect(first.events.some((event) => event.type === "text_delta")).toBe(false);
+
+    const second = claudeRun({ wake: true, prompt: "" });
+    await expect(provider.run(second.context)).resolves.toMatchObject({ status: "completed" });
+    expect(second.events).toContainEqual({ type: "text_delta", delta: "The server is up." });
+    // The same process served both turns, and no message was sent for the second.
+    expect(claude.starts()).toBe(1);
+    expect(claude.sent).toHaveLength(1);
+  });
+
+  it("ends with the process when the run is stopped", async () => {
+    const { claude, provider, reported } = claudeProvider();
+    const { context, controller } = claudeRun();
+    const run = provider.run(context);
+    await tick();
+    claude.send(backgroundTasks(["b1"]));
+    await tick();
+    controller.abort();
+    await expect(run).resolves.toMatchObject({ status: "cancelled" });
+    expect(reported.at(-1)).toEqual([]);
+  });
+
+  it("follows each task's start and end when Claude Code sends no list", () => {
+    const list = new BackgroundTaskList(() => 5);
+    const system = (message: Record<string, unknown>) =>
+      list.apply({ type: "system", ...message } as unknown as SDKMessage);
+
+    // A foreground call is not a background task until it is moved there.
+    system({
+      subtype: "task_started",
+      task_id: "a",
+      task_type: "local_agent",
+      description: "Explore",
+    });
+    expect(list.list()).toEqual([]);
+    system({ subtype: "task_updated", task_id: "a", patch: { is_backgrounded: true } });
+    system({
+      subtype: "task_started",
+      task_id: "b",
+      task_type: "local_bash",
+      description: "pnpm dev",
+      is_backgrounded: true,
+    });
+    system({
+      subtype: "task_progress",
+      task_id: "a",
+      description: "Explore",
+      last_tool_name: "Grep",
+    });
+    expect(list.list()).toEqual([
+      { id: "a", kind: "agent", title: "Explore", detail: "Grep", startedAt: 5 },
+      { id: "b", kind: "shell", title: "pnpm dev", startedAt: 5 },
+    ]);
+
+    expect(system({ subtype: "task_notification", task_id: "a", status: "completed" })).toBe(true);
+    expect(system({ subtype: "task_updated", task_id: "b", patch: { status: "killed" } })).toBe(
+      true,
+    );
+    expect(list.list()).toEqual([]);
   });
 });

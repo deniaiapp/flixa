@@ -1,21 +1,34 @@
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import type {
   ModelInfo,
   PermissionMode,
+  Query,
   SDKMessage,
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import { completeStringArguments } from "@deniai/flixa-core";
-import type { ApprovalLevel, ModelOption, ProviderStatus } from "../../shared/types";
+import type {
+  ApprovalLevel,
+  BackgroundTask,
+  ModelOption,
+  ProviderStatus,
+} from "../../shared/types";
+import type { RunImage } from "../attachments";
 import { cleanTitle, TITLE_INSTRUCTIONS, titleRequest } from "../titles";
 import {
   errorMessage,
   type Provider,
+  type ProviderHost,
   type RunContext,
   type RunOutcome,
+  type SteerMessage,
   type TitleRequest,
 } from "./types";
+
+/** Starts a Claude Code session (the SDK's `query`). */
+export type StartQuery = typeof import("@anthropic-ai/claude-agent-sdk").query;
 
 /** Claude Code's alias for its light model, which writes thread titles. */
 const LIGHT_MODEL = "haiku";
@@ -182,11 +195,17 @@ export class ClaudeCodeProvider implements Provider {
   /** Claude Code's model list, once read, and the read in progress. */
   private models: { options: ModelOption[]; readAt: number; telemetry: boolean } | null = null;
   private modelsRead: Promise<ModelOption[]> | null = null;
+  private host: ProviderHost | null = null;
+  /** Thread id -> its Claude Code process: for one turn, or for as long as it has background tasks. */
+  private readonly sessions = new Map<string, LiveSession>();
 
   constructor(
     private readonly configuredPath: () => Promise<string>,
     /** The user's opt-in to Claude Code's own telemetry. */
     private readonly allowTelemetry: () => Promise<boolean> = async () => false,
+    /** How a run's session is started; tests give one that plays a script. */
+    private readonly loadQuery: () => Promise<StartQuery> = async () =>
+      (await import("@anthropic-ai/claude-agent-sdk")).query,
   ) {}
 
   private async executable(): Promise<string | undefined> {
@@ -345,133 +364,501 @@ export class ClaudeCodeProvider implements Provider {
     }
   }
 
+  connect(host: ProviderHost): void {
+    this.host = host;
+  }
+
+  /**
+   * One turn. Claude Code gets its messages as a stream, so that more can follow while the
+   * turn runs (`steer`), and its process outlives the turn while it has background tasks:
+   * when one ends, Claude Code begins a turn itself and the app shows it (`wake`).
+   */
   async run(context: RunContext): Promise<RunOutcome> {
-    const { query } = await import("@anthropic-ai/claude-agent-sdk");
-    const { thread, project, signal } = context;
-    const abortController = new AbortController();
-    const abort = () => abortController.abort();
-    signal.addEventListener("abort", abort, { once: true });
+    const { thread, signal } = context;
+    const key = await this.sessionKey(context);
+    let session = this.sessions.get(thread.id);
+    if (session && (session.key !== key || session.turn || session.finishing)) {
+      // Another model, effort, approval level or folder: a new process resumes the session.
+      this.close(session);
+      session = undefined;
+    }
+    if (context.wake && !session) {
+      // The process that began the turn is gone, and the turn with it.
+      return { state: context.state, status: "completed" };
+    }
 
-    const permissionMode = PERMISSION_MODES[thread.approval];
-    let sessionId = context.state.claudeSessionId;
-    const streamed = new Set<string>();
+    let end: (error?: unknown) => void = () => undefined;
+    const done = new Promise<void>((resolve, reject) => {
+      end = (error) => (error === undefined ? resolve() : reject(error));
+    });
+    // A stopped run no longer waits for it.
+    done.catch(() => undefined);
     const deniedCalls = new Set<string>();
-    const writing: WritingCalls = new Map();
-    let currentMessageId: string | null = null;
-    let failure: string | null = null;
-    const stderr: string[] = [];
+    const turn: Turn = {
+      context,
+      deniedCalls,
+      seen: { streamed: new Set(), deniedCalls, writing: new Map(), subagentSteps: new Map() },
+      currentMessageId: null,
+      failure: null,
+      end,
+    };
 
+    const live = session ?? (await this.open(context, key));
+    live.turn = turn;
+    live.releaseWaiters();
+    if (!context.wake) {
+      live.input.push(userMessage(context.prompt, context.images));
+    }
+
+    const stopped = new Promise<void>((resolve) => {
+      signal.addEventListener("abort", () => resolve(), { once: true });
+    });
     try {
-      const pathToClaudeCodeExecutable = await this.executable();
-      const session = query({
-        prompt: context.images.length === 0 ? context.prompt : imagePrompt(context),
-        options: {
-          cwd: project.path,
-          additionalDirectories: project.extraPaths,
-          resume: sessionId,
-          model: thread.model === "default" ? undefined : thread.model,
-          ...(isEffort(thread.effort) ? { effort: thread.effort } : {}),
-          permissionMode,
-          allowDangerouslySkipPermissions: permissionMode === "bypassPermissions",
-          includePartialMessages: true,
-          abortController,
-          ...(pathToClaudeCodeExecutable ? { pathToClaudeCodeExecutable } : {}),
-          settingSources: ["user", "project", "local"],
-          systemPrompt: { type: "preset", preset: "claude_code" },
-          // Questions need their own UI; until then Claude asks in plain text.
-          disallowedTools: ["AskUserQuestion"],
-          env: claudeCodeEnv(await this.allowTelemetry()),
-          stderr: (data) => {
-            stderr.push(data);
-            if (stderr.length > 50) {
-              stderr.shift();
-            }
-          },
-          canUseTool: async (toolName, input, options) => {
-            context.emit({
-              type: "tool_started",
-              callId: options.toolUseID,
-              name: toolName,
-              title: describeClaudeTool(toolName, input),
-            });
-            const note =
-              options.title ?? options.decisionReason ?? `${toolName} needs your approval.`;
-            const approved = await context.requestApproval(options.toolUseID, note);
-            if (!approved) {
-              deniedCalls.add(options.toolUseID);
-            }
-            return approved
-              ? { behavior: "allow", updatedInput: input }
-              : { behavior: "deny", message: "The user denied this tool call." };
-          },
-        },
-      });
-
-      const read = async () => {
-        for await (const message of session) {
-          // Claude Code takes seconds to wind down; nothing it still sends is shown.
-          if (signal.aborted) {
-            return;
-          }
-          if ("session_id" in message && typeof message.session_id === "string") {
-            sessionId = message.session_id;
-          }
-          // With no effort of ours, the session reports the one Claude Code chose itself.
-          if (
-            message.type === "system" &&
-            message.subtype === "init" &&
-            !isEffort(thread.effort) &&
-            isEffort(message.effort ?? undefined)
-          ) {
-            this.observedEffort.set(thread.model, message.effort as Effort);
-          }
-          const handled = handleMessage(
-            message,
-            context,
-            { streamed, deniedCalls, writing },
-            currentMessageId,
-          );
-          currentMessageId = handled.currentMessageId;
-          if (handled.failure) {
-            failure = handled.failure;
-          }
-        }
-      };
-      // A stop ends the run at once. Claude Code is told to stop too, and the rest of its
-      // session is read to the end in the background.
-      const reading = read();
-      const stopped = new Promise<void>((resolve) => {
-        signal.addEventListener("abort", () => resolve(), { once: true });
-      });
-      await Promise.race([reading, stopped]);
-      if (signal.aborted) {
-        void reading.catch(() => undefined);
-        try {
-          session.close();
-        } catch {
-          // Already gone.
-        }
-      }
+      await Promise.race([done, stopped]);
     } catch (error) {
       if (!signal.aborted) {
-        const detail = stderr.join("").trim().split(/\r?\n/).slice(-5).join("\n");
+        const detail = live.stderr.join("").trim().split(/\r?\n/).slice(-5).join("\n");
         throw new Error(detail ? `${errorMessage(error)}\n${detail}` : errorMessage(error), {
           cause: error,
         });
       }
     } finally {
-      signal.removeEventListener("abort", abort);
+      if (live.turn === turn) {
+        live.turn = null;
+      }
     }
 
-    const state = { ...context.state, claudeSessionId: sessionId };
+    const state = { ...context.state, claudeSessionId: live.sessionId };
     if (signal.aborted) {
+      // A stop ends the run at once and Claude Code with it (it takes seconds to wind
+      // down); what it had running in the background ends too.
+      this.close(live);
       return { state, status: "cancelled" };
     }
-    if (failure) {
-      throw new Error(failure);
+    if (turn.failure) {
+      throw new Error(turn.failure);
     }
     return { state, status: "completed" };
   }
+
+  /** What a Claude Code process is started with; a thread that changes any of it needs a new one. */
+  private async sessionKey(context: RunContext): Promise<string> {
+    const { thread, project } = context;
+    return JSON.stringify([
+      project.path,
+      project.extraPaths ?? [],
+      thread.model,
+      thread.effort ?? null,
+      thread.approval,
+      (await this.executable()) ?? null,
+      await this.allowTelemetry(),
+    ]);
+  }
+
+  private async open(context: RunContext, key: string): Promise<LiveSession> {
+    const query = await this.loadQuery();
+    const { thread, project } = context;
+    const permissionMode = PERMISSION_MODES[thread.approval];
+    const pathToClaudeCodeExecutable = await this.executable();
+    const session = new LiveSession(thread.id, key, context.state.claudeSessionId);
+    session.query = query({
+      prompt: session.input,
+      options: {
+        cwd: project.path,
+        additionalDirectories: project.extraPaths,
+        resume: session.sessionId,
+        model: thread.model === "default" ? undefined : thread.model,
+        ...(isEffort(thread.effort) ? { effort: thread.effort } : {}),
+        permissionMode,
+        allowDangerouslySkipPermissions: permissionMode === "bypassPermissions",
+        includePartialMessages: true,
+        abortController: session.abortController,
+        ...(pathToClaudeCodeExecutable ? { pathToClaudeCodeExecutable } : {}),
+        settingSources: ["user", "project", "local"],
+        systemPrompt: { type: "preset", preset: "claude_code" },
+        // Questions need their own UI; until then Claude asks in plain text.
+        disallowedTools: ["AskUserQuestion"],
+        // Claude Code repeats each message when it takes it: how a steer is known to have arrived.
+        extraArgs: { "replay-user-messages": null },
+        env: claudeCodeEnv(await this.allowTelemetry()),
+        stderr: (data) => {
+          session.stderr.push(data);
+          if (session.stderr.length > 50) {
+            session.stderr.shift();
+          }
+        },
+        canUseTool: async (toolName, input, options) => {
+          // A turn Claude Code began itself may ask before its run is shown.
+          const turn = session.turn ?? (await this.waitForTurn(session));
+          if (!turn) {
+            return { behavior: "deny", message: "The session was closed." };
+          }
+          turn.context.emit({
+            type: "tool_started",
+            callId: options.toolUseID,
+            name: toolName,
+            title: describeClaudeTool(toolName, input),
+          });
+          const note =
+            options.title ?? options.decisionReason ?? `${toolName} needs your approval.`;
+          const approved = await turn.context.requestApproval(options.toolUseID, note);
+          if (!approved) {
+            turn.deniedCalls.add(options.toolUseID);
+          }
+          return approved
+            ? { behavior: "allow", updatedInput: input }
+            : { behavior: "deny", message: "The user denied this tool call." };
+        },
+      },
+    });
+    this.sessions.set(thread.id, session);
+    void this.read(session);
+    return session;
+  }
+
+  /** Read everything a Claude Code process sends, for as long as it lives. */
+  private async read(session: LiveSession): Promise<void> {
+    let failure: unknown;
+    try {
+      for await (const message of session.query) {
+        if (session.closed) {
+          break;
+        }
+        if ("session_id" in message && typeof message.session_id === "string") {
+          session.sessionId = message.session_id;
+        }
+        if (session.tasks.apply(message)) {
+          this.host?.backgroundTasksChanged(session.threadId, session.tasks.list());
+          this.closeWhenIdle(session);
+        }
+        // Claude Code has taken a message: a steer shows in the transcript from here.
+        if (message.type === "user" && "isReplay" in message && message.isReplay) {
+          const steerId = session.steers.get(message.uuid);
+          if (steerId) {
+            session.steers.delete(message.uuid);
+            session.turn?.context.steered(steerId);
+          }
+          continue;
+        }
+        // A background task ended and Claude Code goes on by itself: ask for a run to show it.
+        if (!session.turn && beginsTurn(message)) {
+          await this.waitForTurn(session);
+          if (session.closed) {
+            break;
+          }
+        }
+        const turn = session.turn;
+        if (!turn) {
+          continue;
+        }
+        // With no effort of ours, the session reports the one Claude Code chose itself.
+        const { thread } = turn.context;
+        if (
+          message.type === "system" &&
+          message.subtype === "init" &&
+          !isEffort(thread.effort) &&
+          isEffort(message.effort ?? undefined)
+        ) {
+          this.observedEffort.set(thread.model, message.effort as Effort);
+        }
+        const handled = handleMessage(message, turn.context, turn.seen, turn.currentMessageId);
+        turn.currentMessageId = handled.currentMessageId;
+        if (handled.failure) {
+          turn.failure = handled.failure;
+        }
+        if (message.type !== "result") {
+          continue;
+        }
+        // A steer that came too late for this turn runs as a turn of its own, right after.
+        if (session.steers.size > 0) {
+          continue;
+        }
+        if (session.tasks.list().length === 0) {
+          // Nothing keeps the process: it ends, and the run with it.
+          session.finishing = true;
+          session.input.close();
+          continue;
+        }
+        session.turn = null;
+        turn.end();
+      }
+    } catch (error) {
+      failure = error;
+    }
+    this.close(session, failure);
+  }
+
+  /** The run that shows what Claude Code does now; null when the session closes first. */
+  private waitForTurn(session: LiveSession): Promise<Turn | null> {
+    if (session.turn || session.closed) {
+      return Promise.resolve(session.turn);
+    }
+    const waiting = new Promise<Turn | null>((resolve) => {
+      session.waiters.push(() => resolve(session.turn));
+    });
+    this.host?.wake(session.threadId);
+    return waiting;
+  }
+
+  /**
+   * A process kept for its background tasks has none left. When one ended by itself, Claude
+   * Code begins a turn about it at once; when nothing follows (the user stopped the task),
+   * the process is not needed.
+   */
+  private closeWhenIdle(session: LiveSession): void {
+    clearTimeout(session.idleTimer);
+    if (session.tasks.list().length > 0) {
+      return;
+    }
+    session.idleTimer = setTimeout(() => {
+      if (!session.turn && session.waiters.length === 0 && session.tasks.list().length === 0) {
+        this.close(session);
+      }
+    }, IDLE_SESSION_MS);
+    session.idleTimer.unref();
+  }
+
+  /** End a Claude Code process and what it has running. `failure`: why it ended by itself. */
+  private close(session: LiveSession, failure?: unknown): void {
+    if (session.closed) {
+      return;
+    }
+    session.closed = true;
+    clearTimeout(session.idleTimer);
+    if (this.sessions.get(session.threadId) === session) {
+      this.sessions.delete(session.threadId);
+    }
+    session.input.close();
+    session.abortController.abort();
+    try {
+      session.query.close();
+    } catch {
+      // Already gone.
+    }
+    if (session.tasks.clear()) {
+      this.host?.backgroundTasksChanged(session.threadId, []);
+    }
+    const turn = session.turn;
+    session.turn = null;
+    session.releaseWaiters();
+    turn?.end(failure);
+  }
+
+  /**
+   * Claude Code reads the message after the tool call it is in. One that comes as the
+   * turn ends is answered in a turn of its own, which the same run shows.
+   */
+  async steer(threadId: string, message: SteerMessage): Promise<void> {
+    const session = this.sessions.get(threadId);
+    if (!session?.turn || session.closed || session.finishing) {
+      throw new Error("Claude Code has no turn in progress.");
+    }
+    const uuid = randomUUID();
+    session.steers.set(uuid, message.id);
+    session.input.push(userMessage(message.text, message.images, { uuid, priority: "next" }));
+  }
+
+  async stopBackgroundTask(threadId: string, taskId: string): Promise<void> {
+    await this.sessions.get(threadId)?.query.stopTask(taskId);
+  }
+
+  forgetThread(threadId: string): void {
+    const session = this.sessions.get(threadId);
+    if (session) {
+      this.close(session);
+    }
+  }
+
+  dispose(): void {
+    for (const session of this.sessions.values()) {
+      this.close(session);
+    }
+  }
+}
+
+/** How long a process with no turn and no background task left is kept. */
+const IDLE_SESSION_MS = 60_000;
+
+/** The run a session's messages go to. */
+interface Turn {
+  context: RunContext;
+  seen: SeenMessages;
+  deniedCalls: Set<string>;
+  currentMessageId: string | null;
+  failure: string | null;
+  /** Settle the run: with an error when Claude Code ended by itself with one. */
+  end(error?: unknown): void;
+}
+
+/** A Claude Code process and what this app keeps about it. */
+class LiveSession {
+  query!: Query;
+  readonly input = new MessageStream();
+  readonly abortController = new AbortController();
+  turn: Turn | null = null;
+  /** Asked to end after its turn's result; its run ends when the process has. */
+  finishing = false;
+  idleTimer: NodeJS.Timeout | undefined;
+  closed = false;
+  /** Called when a run takes the session, or it closes. */
+  readonly waiters: Array<() => void> = [];
+  /** Steers sent, by message uuid -> queued message id, until Claude Code has taken them. */
+  readonly steers = new Map<string, string>();
+  readonly tasks = new BackgroundTaskList();
+  readonly stderr: string[] = [];
+
+  constructor(
+    readonly threadId: string,
+    readonly key: string,
+    public sessionId: string | undefined,
+  ) {}
+
+  releaseWaiters(): void {
+    for (const waiter of this.waiters.splice(0)) {
+      waiter();
+    }
+  }
+}
+
+/** The messages for a Claude Code process: it waits for the next one until `close`. */
+class MessageStream implements AsyncIterable<SDKUserMessage> {
+  private readonly waiting: SDKUserMessage[] = [];
+  private notify: (() => void) | null = null;
+  private closed = false;
+
+  push(message: SDKUserMessage): void {
+    this.waiting.push(message);
+    this.notify?.();
+  }
+
+  close(): void {
+    this.closed = true;
+    this.notify?.();
+  }
+
+  async *[Symbol.asyncIterator](): AsyncGenerator<SDKUserMessage> {
+    for (;;) {
+      const next = this.waiting.shift();
+      if (next) {
+        yield next;
+        continue;
+      }
+      if (this.closed) {
+        return;
+      }
+      await new Promise<void>((resolve) => {
+        this.notify = resolve;
+      });
+      this.notify = null;
+    }
+  }
+}
+
+/** Whether Claude Code's own conversation goes on with this message (not a subagent's). */
+function beginsTurn(message: SDKMessage): boolean {
+  if (message.type === "system") {
+    return message.subtype === "init";
+  }
+  return (
+    (message.type === "stream_event" || message.type === "assistant") && !message.parent_tool_use_id
+  );
+}
+
+/**
+ * What Claude Code has running in the background, from its `task_*` messages. Its
+ * `background_tasks_changed` message lists them all and is what counts once one has come;
+ * a Claude Code that does not send it is followed by each task's start and end instead.
+ */
+export class BackgroundTaskList {
+  private live = new Map<string, BackgroundTask>();
+  /** Every task seen starting, in the foreground too: one may move to the background. */
+  private readonly started = new Map<string, { kind: BackgroundTask["kind"]; title: string }>();
+  private listed = false;
+
+  constructor(private readonly now: () => number = Date.now) {}
+
+  list(): BackgroundTask[] {
+    return [...this.live.values()];
+  }
+
+  /** Forget every task. True when there were any. */
+  clear(): boolean {
+    const had = this.live.size > 0;
+    this.live = new Map();
+    return had;
+  }
+
+  /** Follow one message from Claude Code. True when the list changed. */
+  apply(message: SDKMessage): boolean {
+    if (message.type !== "system") {
+      return false;
+    }
+    switch (message.subtype) {
+      case "background_tasks_changed": {
+        this.listed = true;
+        const next = new Map<string, BackgroundTask>();
+        for (const task of message.tasks) {
+          // Housekeeping of Claude Code's own is not the agent's work.
+          if (task.ambient) {
+            continue;
+          }
+          next.set(
+            task.task_id,
+            this.live.get(task.task_id) ??
+              this.task(task.task_id, taskKind(task.task_type), task.description),
+          );
+        }
+        this.live = next;
+        return true;
+      }
+      case "task_started": {
+        const known = { kind: taskKind(message.task_type), title: message.description };
+        this.started.set(message.task_id, known);
+        if (this.listed || !message.is_backgrounded || message.ambient) {
+          return false;
+        }
+        this.live.set(message.task_id, this.task(message.task_id, known.kind, known.title));
+        return true;
+      }
+      case "task_updated": {
+        const { status, is_backgrounded: backgrounded } = message.patch;
+        if (status === "completed" || status === "failed" || status === "killed") {
+          return this.live.delete(message.task_id);
+        }
+        const known = this.started.get(message.task_id);
+        if (!this.listed && backgrounded && known && !this.live.has(message.task_id)) {
+          this.live.set(message.task_id, this.task(message.task_id, known.kind, known.title));
+          return true;
+        }
+        return false;
+      }
+      case "task_progress": {
+        const task = this.live.get(message.task_id);
+        const detail = message.summary ?? message.last_tool_name;
+        if (!task || !detail || task.detail === detail) {
+          return false;
+        }
+        this.live.set(message.task_id, { ...task, detail });
+        return true;
+      }
+      case "task_notification":
+        this.started.delete(message.task_id);
+        return this.live.delete(message.task_id);
+      default:
+        return false;
+    }
+  }
+
+  private task(id: string, kind: BackgroundTask["kind"], title: string): BackgroundTask {
+    return { id, kind, title: title || this.started.get(id)?.title || id, startedAt: this.now() };
+  }
+}
+
+function taskKind(type: string | undefined): BackgroundTask["kind"] {
+  if (type === "local_bash") {
+    return "shell";
+  }
+  return type === "local_agent" ? "agent" : "other";
 }
 
 interface HandledMessage {
@@ -485,13 +872,26 @@ type WritingCalls = Map<number, { id: string; name: string; json: string; title:
 /** How much of a call's input is read for its title while it is being written. */
 const WRITING_TITLE_LIMIT = 2_000;
 
+/** The tool calls a subagent has made so far, one title each, by its Agent call's ID. */
+type SubagentSteps = Map<string, string[]>;
+
+/** How many of a subagent's latest steps its Agent call shows. */
+const SUBAGENT_STEP_LIMIT = 200;
+
+export interface SeenMessages {
+  streamed: Set<string>;
+  deniedCalls: ReadonlySet<string>;
+  writing: WritingCalls;
+  subagentSteps: SubagentSteps;
+}
+
 export function handleMessage(
   message: SDKMessage,
   context: RunContext,
-  seen: { streamed: Set<string>; deniedCalls: ReadonlySet<string>; writing: WritingCalls },
+  seen: SeenMessages,
   currentMessageId: string | null,
 ): HandledMessage {
-  const { streamed, deniedCalls, writing } = seen;
+  const { streamed, deniedCalls, writing, subagentSteps } = seen;
   switch (message.type) {
     case "stream_event": {
       // Subagent output stays inside its Task tool call.
@@ -545,7 +945,13 @@ export function handleMessage(
       return { currentMessageId };
     }
     case "assistant": {
+      // A subagent's own tool calls show inside its Agent call, so a long one is not a
+      // silent "Running". Its text stays out: the Agent call's result carries its report.
       if (message.parent_tool_use_id) {
+        recordSubagentSteps(message.parent_tool_use_id, message.message.content, {
+          context,
+          subagentSteps,
+        });
         return { currentMessageId };
       }
       const alreadyStreamed = streamed.has(message.message.id);
@@ -583,7 +989,11 @@ export function handleMessage(
       }
       for (const block of content) {
         if (block.type === "tool_result") {
-          const output = toolResultText(block.content);
+          const result = toolResultText(block.content);
+          const steps = subagentSteps.get(block.tool_use_id);
+          subagentSteps.delete(block.tool_use_id);
+          // A finished subagent keeps its steps above its report.
+          const output = steps?.length ? `${steps.join("\n")}\n\n${result}` : result;
           const denied = deniedCalls.has(block.tool_use_id);
           context.emit({
             type: "tool_finished",
@@ -618,6 +1028,29 @@ export function handleMessage(
   }
 }
 
+/** Add a subagent's new tool calls to its Agent call's steps and show them there. */
+function recordSubagentSteps(
+  parentCallId: string,
+  content: unknown,
+  { context, subagentSteps }: { context: RunContext; subagentSteps: SubagentSteps },
+): void {
+  if (!Array.isArray(content)) {
+    return;
+  }
+  const titles = content
+    .filter(
+      (block): block is { type: "tool_use"; name: string; input: unknown } =>
+        isRecord(block) && block["type"] === "tool_use" && typeof block["name"] === "string",
+    )
+    .map((block) => describeClaudeTool(block.name, isRecord(block.input) ? block.input : {}));
+  if (titles.length === 0) {
+    return;
+  }
+  const steps = [...(subagentSteps.get(parentCallId) ?? []), ...titles].slice(-SUBAGENT_STEP_LIMIT);
+  subagentSteps.set(parentCallId, steps);
+  context.emit({ type: "tool_output", callId: parentCallId, output: steps.join("\n") });
+}
+
 function toolResultText(content: unknown): string {
   if (typeof content === "string") {
     return content;
@@ -644,26 +1077,38 @@ function noPrompt(): AsyncIterable<SDKUserMessage> {
   };
 }
 
-/** The message as one streamed user turn with image blocks; a plain string cannot carry them. */
-async function* imagePrompt(context: RunContext): AsyncGenerator<SDKUserMessage> {
-  yield {
+/** A message as Claude Code takes it from the stream; images go as blocks beside the text. */
+function userMessage(
+  text: string,
+  images: readonly RunImage[],
+  extra: Pick<SDKUserMessage, "uuid" | "priority"> = {},
+): SDKUserMessage {
+  return {
     type: "user",
     parent_tool_use_id: null,
     message: {
       role: "user",
-      content: [
-        ...(context.prompt ? [{ type: "text" as const, text: context.prompt }] : []),
-        ...context.images.map((image) => ({
-          type: "image" as const,
-          source: {
-            type: "base64" as const,
-            media_type: image.mediaType as "image/png" | "image/jpeg" | "image/gif" | "image/webp",
-            data: image.base64,
-          },
-        })),
-      ],
+      content:
+        images.length === 0
+          ? text
+          : [
+              ...(text ? [{ type: "text" as const, text }] : []),
+              ...images.map((image) => ({
+                type: "image" as const,
+                source: {
+                  type: "base64" as const,
+                  media_type: image.mediaType as
+                    | "image/png"
+                    | "image/jpeg"
+                    | "image/gif"
+                    | "image/webp",
+                  data: image.base64,
+                },
+              })),
+            ],
     },
-  } as SDKUserMessage;
+    ...extra,
+  };
 }
 
 /** A one-line title for a Claude Code tool call, e.g. `Edit src/a.ts` or `Bash: pnpm test`. */

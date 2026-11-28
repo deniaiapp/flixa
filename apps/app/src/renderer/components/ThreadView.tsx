@@ -16,7 +16,15 @@ import { Composer } from "./Composer";
 import { useContextMenu } from "./ContextMenu";
 import { ApprovalSelect, ProviderModelPicker, useModels } from "./Controls";
 import { EffortSelect } from "./EffortSelect";
-import { ChatIcon, ArrowUpIcon, ClockIcon, FolderIcon, XIcon } from "./Icons";
+import {
+  ChatIcon,
+  ArrowUpIcon,
+  ClockIcon,
+  FolderIcon,
+  SpinnerIcon,
+  StopIcon,
+  XIcon,
+} from "./Icons";
 import { MessageList } from "./Messages";
 import { GitContext, GitControls } from "./GitControls";
 import { RewindDialog } from "./RewindDialog";
@@ -84,6 +92,9 @@ export function ThreadView({
     [thread.messages],
   );
   const queued = thread.queued ?? [];
+  const backgroundTasks = thread.backgroundTasks ?? [];
+  /** A queued message can go into the turn in progress, not only after it. */
+  const steers = providers.find((provider) => provider.id === thread.provider)?.steers ?? false;
 
   const git = useContext(GitContext);
   /** The user message a rewind was asked for, until the dialog is answered. */
@@ -301,6 +312,48 @@ export function ThreadView({
                 </button>
               </div>
             ) : null}
+            {backgroundTasks.length > 0 ? (
+              <ul
+                aria-label="Background tasks"
+                className="mb-2 divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised text-[13px]"
+              >
+                {backgroundTasks.map((task) => (
+                  <li key={task.id} className="flex h-9 items-center gap-2.5 pr-1.5 pl-3">
+                    <SpinnerIcon className="h-3.5 w-3.5 text-faint" />
+                    <span
+                      className={`min-w-0 flex-1 truncate ${task.kind === "shell" ? "font-mono text-[12px]" : ""}`}
+                      title={task.title}
+                    >
+                      {task.title}
+                    </span>
+                    {task.detail ? (
+                      <span
+                        className="max-w-[40%] min-w-0 truncate text-[11px] text-faint"
+                        title={task.detail}
+                      >
+                        {task.detail}
+                      </span>
+                    ) : null}
+                    <span className="shrink-0 text-[11px] text-faint">
+                      {task.kind === "shell"
+                        ? "Background command"
+                        : task.kind === "agent"
+                          ? "Background agent"
+                          : "Background task"}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Stop background task"
+                      title="Stop"
+                      onClick={() => void api.stopBackgroundTask(thread.id, task.id).catch(onError)}
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-dim hover:bg-hover hover:text-fg"
+                    >
+                      <StopIcon className="h-3.5 w-3.5" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
             {queued.length > 0 ? (
               <ul
                 aria-label="Queued messages"
@@ -319,13 +372,17 @@ export function ThreadView({
                       </span>
                     ) : null}
                     <span className="shrink-0 text-[11px] text-faint">
-                      {running ? "Queued" : "Waiting"}
+                      {message.steering ? "Sending…" : running ? "Queued" : "Waiting"}
                     </span>
-                    {running ? null : (
+                    {message.steering || (running && !steers) ? null : (
                       <button
                         type="button"
-                        aria-label="Send now"
-                        title="Send now"
+                        aria-label={running ? "Send now, into this turn" : "Send now"}
+                        title={
+                          running
+                            ? "Send now: the agent reads it after its current step"
+                            : "Send now"
+                        }
                         onClick={() =>
                           void api.sendQueuedMessage(thread.id, message.id).catch(onError)
                         }
@@ -334,17 +391,19 @@ export function ThreadView({
                         <ArrowUpIcon className="h-3.5 w-3.5" />
                       </button>
                     )}
-                    <button
-                      type="button"
-                      aria-label="Remove from queue"
-                      title="Remove from queue"
-                      onClick={() =>
-                        void api.removeQueuedMessage(thread.id, message.id).catch(onError)
-                      }
-                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-dim hover:bg-hover hover:text-fg"
-                    >
-                      <XIcon className="h-3.5 w-3.5" />
-                    </button>
+                    {message.steering ? null : (
+                      <button
+                        type="button"
+                        aria-label="Remove from queue"
+                        title="Remove from queue"
+                        onClick={() =>
+                          void api.removeQueuedMessage(thread.id, message.id).catch(onError)
+                        }
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-dim hover:bg-hover hover:text-fg"
+                      >
+                        <XIcon className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                   </li>
                 ))}
               </ul>

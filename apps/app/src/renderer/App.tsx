@@ -76,6 +76,8 @@ export function App() {
   >(null);
   const [diffOpen, setDiffOpen] = useState(() => localStorage.getItem(DIFF_KEY) === "1");
   const [diffSource, setDiffSource] = useState<DiffSource>(UNCOMMITTED);
+  /** The panel lists the repository's pull requests instead of showing a diff. */
+  const [pullRequestsListed, setPullRequestsListed] = useState(false);
   const [gitStatus, setGitStatus] = useState<{ projectId: string; status: GitStatus } | null>(null);
   const [gitVersion, setGitVersion] = useState(0);
 
@@ -221,7 +223,10 @@ export function App() {
   }, [currentProjectId, gitVersion]);
 
   // A turn's changes belong to its thread; another thread starts on the project's changes.
-  useEffect(() => setDiffSource(UNCOMMITTED), [selectedThreadId, currentProjectId]);
+  useEffect(() => {
+    setDiffSource(UNCOMMITTED);
+    setPullRequestsListed(false);
+  }, [selectedThreadId, currentProjectId]);
 
   const toggleDiff = useCallback(() => {
     setDiffOpen((open) => {
@@ -242,9 +247,15 @@ export function App() {
       showTurn: (messageId) => {
         if (selectedThreadId) {
           setDiffSource({ kind: "turn", threadId: selectedThreadId, messageId });
+          setPullRequestsListed(false);
           setDiffOpen(true);
           localStorage.setItem(DIFF_KEY, "1");
         }
+      },
+      showPullRequests: () => {
+        setPullRequestsListed(true);
+        setDiffOpen(true);
+        localStorage.setItem(DIFF_KEY, "1");
       },
       onError: showError,
     }),
@@ -615,6 +626,8 @@ export function App() {
                   thread={view?.kind === "thread" ? thread : null}
                   source={diffSource}
                   onSourceChange={setDiffSource}
+                  pullRequestsListed={pullRequestsListed}
+                  onPullRequestsListedChange={setPullRequestsListed}
                   version={gitVersion}
                   onClose={toggleDiff}
                 />

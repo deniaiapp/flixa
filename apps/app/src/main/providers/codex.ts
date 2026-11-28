@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import type { ApprovalLevel, ModelOption, ProviderStatus } from "../../shared/types";
+import type { RunImage } from "../attachments";
 import { describeLaunch, resolveCli, type Launch } from "../executables";
 import { RpcError, StdioRpc } from "../jsonrpc";
 import { cleanTitle, pickLightModel, TITLE_INSTRUCTIONS, titleRequest } from "../titles";
@@ -10,6 +11,7 @@ import {
   type Provider,
   type RunContext,
   type RunOutcome,
+  type SteerMessage,
   type TitleRequest,
 } from "./types";
 
@@ -162,7 +164,7 @@ class TurnHandler implements TurnSink {
     this.settle = resolve;
   });
 
-  constructor(private readonly context: RunContext) {}
+  constructor(readonly context: RunContext) {}
 
   get error(): string | null {
     return this.failure;
@@ -317,6 +319,14 @@ class TurnHandler implements TurnSink {
   }
 }
 
+/** A message as Codex takes it; attached images are read from their saved files. */
+function userInput(text: string, images: readonly RunImage[]): unknown[] {
+  return [
+    ...(text ? [{ type: "text", text, text_elements: [] }] : []),
+    ...images.map((image) => ({ type: "localImage", path: image.path })),
+  ];
+}
+
 function toolStatus(status: string | undefined): "done" | "failed" | "denied" {
   if (status === "declined") return "denied";
   if (status === "failed") return "failed";
@@ -383,6 +393,8 @@ export class CodexProvider implements Provider {
   private starting: Promise<StdioRpc> | null = null;
   private readonly loadedThreads = new Set<string>();
   private readonly turns = new Map<string, TurnSink>();
+  /** This app's thread id -> its turn in progress, for `steer`. */
+  private readonly running = new Map<string, { codexThreadId: string; handler: TurnHandler }>();
   private readonly loginWaiters = new Map<string, (ok: boolean, error: string | null) => void>();
   private stderr: string[] = [];
 
@@ -723,6 +735,7 @@ export class CodexProvider implements Provider {
     const handler = new TurnHandler(context);
     this.turns.set(codexThreadId, handler);
     const threadId = codexThreadId;
+    this.running.set(thread.id, { codexThreadId, handler });
     const interrupt = () => {
       if (handler.turnId) {
         void rpc
@@ -735,11 +748,7 @@ export class CodexProvider implements Provider {
     try {
       const turn = await rpc.request<{ turn: { id: string } }>("turn/start", {
         threadId,
-        input: [
-          ...(context.prompt ? [{ type: "text", text: context.prompt, text_elements: [] }] : []),
-          // Codex reads attached images from their saved files.
-          ...context.images.map((image) => ({ type: "localImage", path: image.path })),
-        ],
+        input: userInput(context.prompt, context.images),
         cwd: project.path,
         approvalPolicy,
         sandboxPolicy,
@@ -759,7 +768,24 @@ export class CodexProvider implements Provider {
     } finally {
       signal.removeEventListener("abort", interrupt);
       this.turns.delete(threadId);
+      if (this.running.get(thread.id)?.handler === handler) {
+        this.running.delete(thread.id);
+      }
     }
+  }
+
+  /** `turn/steer`: Codex adds the message to the turn; it refuses once the turn has ended. */
+  async steer(threadId: string, message: SteerMessage): Promise<void> {
+    const turn = this.running.get(threadId);
+    if (!turn?.handler.turnId || !this.rpc) {
+      throw new Error("Codex has not started this turn yet. Try again in a moment.");
+    }
+    await this.rpc.request("turn/steer", {
+      threadId: turn.codexThreadId,
+      expectedTurnId: turn.handler.turnId,
+      input: userInput(message.text, message.images),
+    });
+    turn.handler.context.steered(message.id);
   }
 
   private stderrTail(): string {

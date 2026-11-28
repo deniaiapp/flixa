@@ -13,6 +13,18 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
 - `src/main/runs.ts` — one run per thread, approvals, throttled saves, the in-memory queue
   of follow-ups (`queue_changed` events; `Thread.queued` is filled in by `ipc.ts` and never
   saved), and the notices `index.ts` turns into system notifications.
+- Steering: `sendQueued` on a running thread calls `Provider.steer`; the message stays
+  queued with `steering` until the provider calls `RunContext.steered`, which puts a
+  `steer` part into the reply (`steered` event). A message the agent did not take is sent
+  as the next turn. Flixa and the API-key providers take steers between steps
+  (`SteerInbox`; `pendingInput` of core's `runAgentLoop`), Codex through `turn/steer`,
+  Claude Code through its message stream. A provider without `steer` (ACP) only queues.
+- Background tasks: providers report them through `ProviderHost` (`connect`), outside of
+  runs too; `Thread.backgroundTasks` is in memory only, like the queue. `ThreadShells`
+  keeps the `Bash run_in_background` commands of Flixa and the API-key providers per
+  thread. Claude Code's process stays alive after a turn while it has tasks; when one ends
+  and Claude Code begins a turn itself, the provider calls `ProviderHost.wake` and gets a
+  `run` with `RunContext.wake` (an assistant message with no user message before it).
 - Threads without a project belong to the built-in project `NO_PROJECT_ID`
   (`src/shared/types.ts`). It is not in `projects.json`; `Store.getProject` resolves it to
   the `scratch` folder in the app data folder, so look projects up through it, not through
@@ -41,6 +53,10 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
   (`checkpoint` events → `AssistantMessage.checkpoint`). The renderer parses diffs in
   `src/renderer/lib/diff.ts` and shows them in `components/DiffPanel.tsx`; git state reaches
   components through `GitContext` (`components/GitControls.tsx`).
+- `src/main/github.ts` — pull requests, read through the user's GitHub CLI (`gh pr list |
+  view | diff`, no shell, no token of the app's own; `gh`'s update check is turned off).
+  It runs only when the user opens the pull requests: `DiffPanel` shows the list or one
+  pull request (`components/PullRequests.tsx`, `DiffSource` kind `pr`). Keep it read-only.
 - `src/main/rewind.ts` — rewinding a thread to a user message: cuts the transcript and the
   provider state (`TurnCheckpoint.stateMark` for Flixa items and API messages; agents drop
   their session and get `ProviderState.carryOver`, which `runs.ts` sends ahead of the next
@@ -66,7 +82,9 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
     `thread/start|resume`, `turn/start|interrupt`, and the `*/requestApproval` requests.
     Regenerate protocol types with `codex app-server generate-ts --out <dir>` when
     updating.
-  - `claude-code.ts` — Claude Agent SDK `query()` with `canUseTool`.
+  - `claude-code.ts` — Claude Agent SDK `query()` with `canUseTool`, fed a message stream;
+    one process per thread (`LiveSession`) for a turn, or longer while it has background
+    tasks (`BackgroundTaskList` follows its `task_*` messages).
   - `acp.ts` — Agent Client Protocol client (`@agentclientprotocol/sdk`), one agent process
     per thread, file access limited to the project with core's `resolveGuardedPath`.
 - `src/main/executables.ts` — finds CLIs on PATH; npm `.cmd` shims on Windows run their

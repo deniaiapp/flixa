@@ -238,6 +238,10 @@ async function main(): Promise<void> {
     attachments,
     async () => (await settings()).generateTitles,
   );
+  providers.connect({
+    backgroundTasksChanged: (threadId, tasks) => runs.setBackgroundTasks(threadId, tasks),
+    wake: (threadId) => runs.wake(threadId),
+  });
 
   registerIpc({
     store,
