@@ -146,6 +146,11 @@ input:focus-visible,
   padding-right: 0.75rem;
 }
 
+/* With a thread open to the side, they sit over that pane's header, not the main pane's. */
+.split-open .pane-primary .titlebar-inset {
+  padding-right: 0.75rem;
+}
+
 .shadow-pop {
   box-shadow: var(--shadow-pop);
 }

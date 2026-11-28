@@ -10,7 +10,10 @@ import type {
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import { completeStringArguments } from "@deniai/flixa-core";
+import { claudeContextParts } from "./context-parts";
+import { claudeUsage, currentUsage, mergeUsage } from "./usage";
 import type {
+  AgentUsage,
   ApprovalLevel,
   BackgroundTask,
   ModelOption,
@@ -226,7 +229,7 @@ export function findClaudeOnPath(env: NodeJS.ProcessEnv = process.env): string |
  */
 export class ClaudeCodeProvider implements Provider {
   readonly id: ProviderId;
-  readonly label: string;
+  label: string;
   readonly kind = "agent" as const;
   /** Model id -> the effort a session reported when this app set none. Kept for the app's run. */
   private readonly observedEffort = new Map<string, Effort>();
@@ -234,6 +237,8 @@ export class ClaudeCodeProvider implements Provider {
   /** Claude Code's model list, once read, and the read in progress. */
   private models: { options: ModelOption[]; readAt: number; startedWith: string } | null = null;
   private modelsRead: Promise<ModelOption[]> | null = null;
+  /** The plan limits Claude Code last reported with a reply. */
+  private rateLimits: AgentUsage | null = null;
   private host: ProviderHost | null = null;
   /** Thread id -> its Claude Code process: for one turn, or for as long as it has background tasks. */
   private readonly sessions = new Map<string, LiveSession>();
@@ -284,6 +289,23 @@ export class ClaudeCodeProvider implements Provider {
 
   restart(): void {
     this.models = null;
+    // Another configuration may be another account.
+    this.rateLimits = null;
+  }
+
+  /**
+   * The claude.ai plan's limits as Claude Code last reported them: it sends them with its
+   * replies, so there are none before the first turn since the app started, and none at all
+   * with an API key. Nothing is requested for this.
+   */
+  async planUsage(): Promise<AgentUsage | null> {
+    return currentUsage(this.rateLimits);
+  }
+
+  private noteRateLimits(message: SDKMessage): void {
+    if (message.type === "rate_limit_event") {
+      this.rateLimits = mergeUsage(this.rateLimits, claudeUsage(message.rate_limit_info));
+    }
   }
 
   async status(): Promise<ProviderStatus> {
@@ -436,6 +458,7 @@ export class ClaudeCodeProvider implements Provider {
       });
       let title: string | null = null;
       for await (const message of session) {
+        this.noteRateLimits(message);
         if (message.type === "result" && message.subtype === "success") {
           title = cleanTitle(message.result);
         }
@@ -612,6 +635,7 @@ export class ClaudeCodeProvider implements Provider {
         if ("session_id" in message && typeof message.session_id === "string") {
           session.sessionId = message.session_id;
         }
+        this.noteRateLimits(message);
         if (session.tasks.apply(message)) {
           this.host?.backgroundTasksChanged(session.threadId, session.tasks.list());
           this.closeWhenIdle(session);
@@ -654,6 +678,7 @@ export class ClaudeCodeProvider implements Provider {
         if (message.type !== "result") {
           continue;
         }
+        await this.reportContext(session, turn);
         // A steer that came too late for this turn runs as a turn of its own, right after.
         if (session.steers.size > 0) {
           continue;
@@ -671,6 +696,35 @@ export class ClaudeCodeProvider implements Provider {
       failure = error;
     }
     this.close(session, failure);
+  }
+
+  /**
+   * Ask Claude Code what its context holds, as a turn ends and its process still answers:
+   * the exact size, and what it is made of. It is counted locally, with no request.
+   */
+  private async reportContext(session: LiveSession, turn: Turn): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const usage = await Promise.race([
+        session.query.getContextUsage({ detail: "summary" }),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), CONTEXT_USAGE_TIMEOUT_MS);
+        }),
+      ]);
+      const parts = claudeContextParts(usage);
+      if (usage && parts.length > 0) {
+        turn.context.emit({
+          type: "usage",
+          contextTokens: usage.totalTokens,
+          ...(usage.rawMaxTokens > 0 ? { contextWindow: usage.rawMaxTokens } : {}),
+          contextParts: parts,
+        });
+      }
+    } catch {
+      // The size from the turn's requests stands; only the breakdown is missing.
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** The run that shows what Claude Code does now; null when the session closes first. */
@@ -760,6 +814,9 @@ export class ClaudeCodeProvider implements Provider {
     }
   }
 }
+
+/** How long a turn's end waits for Claude Code's count of its context. */
+const CONTEXT_USAGE_TIMEOUT_MS = 2_000;
 
 /** How long a process with no turn and no background task left is kept. */
 const IDLE_SESSION_MS = 60_000;
@@ -968,6 +1025,48 @@ export interface SeenMessages {
   deniedCalls: ReadonlySet<string>;
   writing: WritingCalls;
   subagentSteps: SubagentSteps;
+  /** The model request in progress: its model and what its prompt takes, cache included. */
+  request?: { model: string; promptTokens: number };
+  /** Compactions of the turn so far, and whether the last one is still under way. */
+  compaction?: { count: number; running: boolean };
+}
+
+/** The tokens of a request's prompt: what was read from and written to the cache counts too. */
+function promptTokens(
+  usage:
+    | {
+        input_tokens?: number | null;
+        cache_creation_input_tokens?: number | null;
+        cache_read_input_tokens?: number | null;
+      }
+    | null
+    | undefined,
+): number | undefined {
+  if (typeof usage?.input_tokens !== "number") {
+    return undefined;
+  }
+  return (
+    usage.input_tokens +
+    (usage.cache_creation_input_tokens ?? 0) +
+    (usage.cache_read_input_tokens ?? 0)
+  );
+}
+
+/**
+ * The context window of the model that answered, from a result's per-model usage. Subagents
+ * may run on other models, so a list of several is only read by the model's name.
+ */
+function contextWindowOf(
+  modelUsage: Record<string, { contextWindow?: number }> | undefined,
+  model: string | undefined,
+): number | undefined {
+  const entries = Object.entries(modelUsage ?? {});
+  const entry =
+    entries.find(([name]) => name === model) ??
+    entries.find(([name]) => model !== undefined && name.startsWith(model)) ??
+    (entries.length === 1 ? entries[0] : undefined);
+  const size = entry?.[1].contextWindow;
+  return typeof size === "number" && size > 0 ? size : undefined;
 }
 
 export function handleMessage(
@@ -986,7 +1085,23 @@ export function handleMessage(
       const event = message.event;
       if (event.type === "message_start") {
         writing.clear();
+        const prompt = promptTokens(event.message.usage);
+        if (prompt !== undefined) {
+          seen.request = { model: event.message.model, promptTokens: prompt };
+          context.emit({ type: "usage", contextTokens: prompt });
+        }
         return { currentMessageId: event.message.id };
+      }
+      // The reply is done: it is part of the context from here on.
+      if (event.type === "message_delta") {
+        const prompt = promptTokens(event.usage) ?? seen.request?.promptTokens;
+        if (prompt !== undefined) {
+          context.emit({
+            type: "usage",
+            contextTokens: prompt + (event.usage?.output_tokens ?? 0),
+          });
+        }
+        return { currentMessageId };
       }
       // The model has begun to write a tool call; its input follows piece by piece.
       if (event.type === "content_block_start" && event.content_block.type === "tool_use") {
@@ -1097,6 +1212,7 @@ export function handleMessage(
         inputTokens: usage.input_tokens,
         outputTokens: usage.output_tokens,
         costUsd: message.total_cost_usd,
+        contextWindow: contextWindowOf(message.modelUsage, seen.request?.model),
       });
       if (message.subtype !== "success") {
         const errors = "errors" in message && Array.isArray(message.errors) ? message.errors : [];
@@ -1105,6 +1221,48 @@ export function handleMessage(
           failure:
             errors.length > 0 ? errors.join("\n") : `Claude Code stopped: ${message.subtype}`,
         };
+      }
+      return { currentMessageId };
+    }
+    case "system": {
+      const compaction = (seen.compaction ??= { count: 0, running: false });
+      const id = () => `compaction-${compaction.count}`;
+      if (message.subtype === "status") {
+        if (message.status === "compacting") {
+          if (!compaction.running) {
+            compaction.count += 1;
+            compaction.running = true;
+            context.emit({ type: "compaction", id: id(), status: "running" });
+          }
+        } else if (compaction.running && message.compact_result) {
+          // How it ended, when no boundary said so.
+          compaction.running = false;
+          context.emit({
+            type: "compaction",
+            id: id(),
+            status: message.compact_result === "success" ? "done" : "failed",
+            note: message.compact_error,
+          });
+        }
+        return { currentMessageId };
+      }
+      // Claude Code summarized the conversation: the context is smaller from here.
+      if (message.subtype === "compact_boundary") {
+        if (!compaction.running) {
+          compaction.count += 1;
+        }
+        compaction.running = false;
+        const { pre_tokens: before, post_tokens: after } = message.compact_metadata ?? {};
+        context.emit({
+          type: "compaction",
+          id: id(),
+          status: "done",
+          tokensBefore: typeof before === "number" ? before : undefined,
+          tokensAfter: typeof after === "number" ? after : undefined,
+        });
+        if (typeof after === "number") {
+          context.emit({ type: "usage", contextTokens: after });
+        }
       }
       return { currentMessageId };
     }

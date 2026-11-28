@@ -323,7 +323,7 @@ export function ModelPicker(props: ModelPickerProps) {
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
-        title={providerSide?.title ?? "Model"}
+        data-tooltip={providerSide?.title ?? "Model"}
         // With providers down the side, the menu is also how to leave a provider without models.
         disabled={!providerSide && (props.loading || models.length === 0)}
         onClick={() => (open ? close(false) : openMenu())}
@@ -338,7 +338,7 @@ export function ModelPicker(props: ModelPickerProps) {
           {showChip ? (
             <span
               className="shrink-0 rounded border border-line-strong px-1 text-[10.5px] leading-[14px] font-medium tabular-nums"
-              title={
+              data-tooltip={
                 multiplier === undefined
                   ? undefined
                   : `${chip}: each token counts ${multiplier}x toward your usage`
@@ -406,7 +406,7 @@ export function ModelPicker(props: ModelPickerProps) {
                         type="button"
                         aria-pressed={current}
                         disabled={disabled}
-                        title={disabled ? item.disabledReason : undefined}
+                        data-tooltip={disabled ? item.disabledReason : undefined}
                         // The search box keeps the focus, so typing and the arrow keys go on working.
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={() => selectSide(item.id)}
@@ -479,7 +479,9 @@ export function ModelPicker(props: ModelPickerProps) {
                         data-active={index === active}
                         onPointerMove={() => setActive(index)}
                         onClick={() => choose(model)}
-                        title={[model.description, facts].filter(Boolean).join("\n") || undefined}
+                        data-tooltip={
+                          [model.description, facts].filter(Boolean).join("\n") || undefined
+                        }
                         className={`flex flex-col gap-1 rounded-lg px-3 py-2.5 ${
                           isSelected ? "bg-hover" : index === active ? "bg-hover/60" : ""
                         } ${locked && !isSelected ? "opacity-50" : ""}`}
@@ -494,7 +496,7 @@ export function ModelPicker(props: ModelPickerProps) {
                           {locked && model.plan && model.plan !== "free" ? (
                             <span
                               className="shrink-0 rounded-md bg-accent/12 px-1.5 py-px text-[10.5px] font-medium text-accent"
-                              title={`Needs the ${PLAN_LABELS[model.plan]} plan`}
+                              data-tooltip={`Needs the ${PLAN_LABELS[model.plan]} plan`}
                             >
                               {PLAN_LABELS[model.plan]}
                             </span>

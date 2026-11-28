@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { LicenseEntry, LicenseList } from "../../shared/types";
 import { api } from "../lib/api";
 import { countLicenses, filterLicenses, licenseLabel } from "../lib/licenses";
@@ -52,7 +52,7 @@ function PackageRow({
             <button
               type="button"
               className={`${linkButtonClass} self-start`}
-              title={entry.repository}
+              data-tooltip={entry.repository}
               onClick={() => void api.openExternal(entry.repository ?? "").catch(onError)}
             >
               <OpenIcon className="h-3 w-3" />
@@ -99,6 +99,7 @@ export function LicensesPanel({ onError }: { onError: (error: unknown) => void }
   const [query, setQuery] = useState("");
   const [license, setLicense] = useState<string | null>(null);
   const [appOpen, setAppOpen] = useState(false);
+  const listRef = useRef<HTMLUListElement>(null);
 
   useEffect(() => {
     if (loadedList) {
@@ -121,6 +122,11 @@ export function LicensesPanel({ onError }: { onError: (error: unknown) => void }
     () => filterLicenses(packages ?? [], query, license),
     [packages, query, license],
   );
+
+  // Another search or filter is another list: it starts at its top.
+  useEffect(() => {
+    listRef.current?.scrollTo({ top: 0 });
+  }, [query, license]);
 
   if (!list) {
     // Nothing for a moment rather than a line that would only flash by.
@@ -158,7 +164,7 @@ export function LicensesPanel({ onError }: { onError: (error: unknown) => void }
                 <button
                   type="button"
                   className={linkButtonClass}
-                  title={list.app.repository}
+                  data-tooltip={list.app.repository}
                   onClick={() => void api.openExternal(list.app?.repository ?? "").catch(onError)}
                 >
                   <OpenIcon className="h-3 w-3" />
@@ -185,7 +191,7 @@ export function LicensesPanel({ onError }: { onError: (error: unknown) => void }
                   <button
                     type="button"
                     aria-pressed={license === label}
-                    title={license === label ? "Show every package" : `Show only ${label}`}
+                    data-tooltip={license === label ? "Show every package" : `Show only ${label}`}
                     onClick={() => setLicense(license === label ? null : label)}
                     className={`flex h-6 items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] hover:bg-hover ${
                       license === label ? "border-accent text-fg" : "border-line text-dim"
@@ -215,7 +221,14 @@ export function LicensesPanel({ onError }: { onError: (error: unknown) => void }
             {shown.length === 0 ? (
               <p className="mt-3 text-[13px] text-faint">No packages match.</p>
             ) : (
-              <ul className="mt-3 divide-y divide-line overflow-hidden rounded-lg border border-line bg-canvas">
+              // The list scrolls by itself, so the filters above it and the rest of the page
+              // stay where they are.
+              <ul
+                ref={listRef}
+                tabIndex={0}
+                aria-label="Packages"
+                className="mt-3 max-h-[min(32rem,55vh)] divide-y divide-line overflow-y-auto overscroll-contain rounded-lg border border-line bg-canvas"
+              >
                 {shown.map((entry) => (
                   <PackageRow
                     key={`${entry.name}@${entry.version}`}

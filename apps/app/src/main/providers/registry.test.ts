@@ -17,7 +17,7 @@ class FakeProvider implements Provider {
 
   constructor(
     readonly id: ProviderId,
-    readonly label: string,
+    public label: string,
   ) {}
 
   status = async () => ({ state: "ready" as const });
@@ -91,6 +91,16 @@ describe("providers added again", () => {
     expect(created[0]?.disposed).toBe(true);
   });
 
+  it("are renamed as they are: a new name alone ends nothing", async () => {
+    const { registry, settings, created } = setup([extra("codex:2", "Codex 2")]);
+    const first = await registry.get("codex:2");
+
+    settings.extraProviders = [extra("codex:2", "Work")];
+    expect(await registry.get("codex:2")).toBe(first);
+    expect(first.label).toBe("Work");
+    expect(created[0]?.disposed).toBe(false);
+  });
+
   it("are told where to report, like the built-in ones", async () => {
     const { registry, created } = setup([extra("claude-code:2", "Work")]);
     const host: ProviderHost = { backgroundTasksChanged: () => undefined, wake: () => undefined };
@@ -105,5 +115,19 @@ describe("providers added again", () => {
     settings.extraProviders = [];
     await expect(registry.get("codex:2")).rejects.toThrow("removed in Settings");
     expect(created[0]?.disposed).toBe(true);
+  });
+});
+
+describe("built-in providers", () => {
+  it("go by the name the user gave them, and by their own again without one", async () => {
+    const { registry, settings } = setup([]);
+    settings.providerNames = { codex: "Codex (work)" };
+    expect((await registry.get("codex")).label).toBe("Codex (work)");
+    expect((await registry.list()).find((provider) => provider.id === "flixa")?.label).toBe(
+      "Deni AI Flixa",
+    );
+
+    settings.providerNames = {};
+    expect((await registry.get("codex")).label).toBe("Codex");
   });
 });

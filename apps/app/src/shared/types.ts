@@ -52,6 +52,11 @@ export const BUILTIN_PROVIDER_LABELS: Readonly<Record<BuiltinProviderId, string>
   "openai-compatible": "OpenAI-compatible",
 };
 
+/** The user's own names for built-in providers; one without an entry keeps its label. */
+export type ProviderNames = Partial<Record<BuiltinProviderId, string>>;
+
+export const MAX_PROVIDER_NAME_LENGTH = 60;
+
 export function isBuiltinProviderId(value: unknown): value is BuiltinProviderId {
   return BUILTIN_PROVIDER_IDS.includes(value as BuiltinProviderId);
 }
@@ -92,6 +97,23 @@ export function baseProviderId(id: ProviderId): BuiltinProviderId | null {
     return id;
   }
   return isExtraProviderId(id) ? (id.slice(0, id.indexOf(":")) as RepeatableProviderId) : null;
+}
+
+/**
+ * What a provider is called now: the user's name for a built-in one or its label, the name
+ * of one added again or of an ACP agent. Undefined for a provider no longer in Settings.
+ */
+export function providerLabelOf(
+  settings: Pick<Settings, "providerNames" | "extraProviders" | "acpAgents">,
+  id: ProviderId,
+): string | undefined {
+  if (isBuiltinProviderId(id)) {
+    return settings.providerNames[id]?.trim() || BUILTIN_PROVIDER_LABELS[id];
+  }
+  if (isExtraProviderId(id)) {
+    return settings.extraProviders.find((extra) => extra.id === id)?.name;
+  }
+  return settings.acpAgents.find((agent) => `acp:${agent.id}` === id)?.name;
 }
 
 /** Whether the provider calls a model API with the user's key (a built-in one or one added again). */
@@ -219,6 +241,37 @@ export interface FlixaUsage {
   /** ISO time the pool resets, when known. */
   periodEnd: string | null;
   maxModeEnabled: boolean;
+  /**
+   * `usedUsd` by product, when the server reports it: Deni AI chat, Flixa (this app, the
+   * CLI, the editor extensions), and Deni Run. The three add up to `usedUsd`.
+   */
+  products?: Record<UsageProduct, number>;
+}
+
+export type UsageProduct = "chat" | "flixa" | "run";
+export const USAGE_PRODUCTS: readonly UsageProduct[] = ["flixa", "chat", "run"];
+
+/** One limit of an agent's plan: a share of an allowance that refills when the window ends. */
+export interface UsageWindow {
+  /** How long the window is, in minutes (300 for five hours); null when the agent does not say. */
+  minutes: number | null;
+  /** 0-100. */
+  usedPercent: number;
+  /** ISO time the window ends and the allowance is whole again, when known. */
+  resetsAt: string | null;
+}
+
+/**
+ * How much of its plan's limits an agent's account has used (Codex with a ChatGPT plan,
+ * Claude Code with a claude.ai plan), as the agent itself reports it.
+ */
+export interface AgentUsage {
+  /** The plan's name as the agent gives it, when it does. */
+  plan?: string;
+  /** Shortest window first. */
+  windows: UsageWindow[];
+  /** When the agent reported it (ms since 1970). */
+  readAt: number;
 }
 
 export interface Project {
@@ -287,11 +340,30 @@ export interface SteerPart {
   images?: ImageAttachment[];
 }
 
+/**
+ * The conversation so far was summarized to make room in the model's context: by Flixa at
+ * its compaction size, or by the agent itself (Codex, Claude Code, ACP agents).
+ */
+export interface CompactionPart {
+  type: "compaction";
+  /** Tells a turn's compactions apart. */
+  id: string;
+  status: "running" | "done" | "failed";
+  /** The context's size before and after, when the provider reports them. */
+  tokensBefore?: number;
+  tokensAfter?: number;
+  /** What the conversation was replaced with, when the provider shows it. */
+  summary?: string;
+  /** Why it failed. */
+  note?: string;
+}
+
 export type AssistantPart =
   | { type: "text"; text: string }
   | { type: "reasoning"; text: string }
   | ToolPart
-  | SteerPart;
+  | SteerPart
+  | CompactionPart;
 
 export type RunStatus = "running" | "completed" | "cancelled" | "failed";
 
@@ -323,6 +395,28 @@ export interface MessageUsage {
   inputTokens?: number;
   outputTokens?: number;
   costUsd?: number;
+  /** Tokens the conversation takes in the model's context after the latest model call. */
+  contextTokens?: number;
+  /**
+   * How many tokens fit, when the provider reports it: the model's context window, or the
+   * size at which the provider summarizes the conversation (Flixa).
+   */
+  contextWindow?: number;
+  /** What the context is made of, at the end of the turn, when the provider can tell. */
+  contextParts?: ContextPart[];
+  /**
+   * The parts' sizes are estimated from their text (Flixa, API keys): they show shares of
+   * `contextTokens`, not counts of their own. Unset where the agent counted them itself.
+   */
+  contextPartsEstimated?: boolean;
+}
+
+/** One kind of content in a model's context: the system prompt, tool results, … */
+export interface ContextPart {
+  label: string;
+  tokens: number;
+  /** Room the agent keeps free (for its own compaction) rather than content. */
+  reserved?: boolean;
 }
 
 export interface AssistantMessage {
@@ -541,6 +635,11 @@ export type RunEvent =
     }
   | ({ type: "usage" } & MessageUsage)
   | { type: "queue_changed"; queued: QueuedMessage[] }
+  /**
+   * A compaction began, ended, or has more to show. Events with the same `id` are about
+   * one compaction; a field left out keeps what an earlier event gave.
+   */
+  | ({ type: "compaction" } & Omit<CompactionPart, "type">)
   /** The agent took a queued message into the turn in progress. */
   | ({ type: "steered" } & Omit<SteerPart, "type">)
   /** Not part of a message; may arrive between runs. */
@@ -582,11 +681,16 @@ export interface Settings {
   claudeCodeTelemetry: boolean;
   /** Path to the `codex` executable. Empty means auto-detect on PATH. */
   codexPath: string;
-  /** Base URL for the OpenAI-compatible provider (Ollama, LM Studio, vLLM, …). */
+  /**
+   * Base URL for the OpenAI-compatible provider (Ollama, LM Studio, vLLM, …). Empty until
+   * the user adds the provider: it is then not set up, and asks no server for models.
+   */
   openaiCompatibleBaseUrl: string;
   acpAgents: AcpAgentConfig[];
   /** Built-in providers added again (never Flixa), at most `MAX_EXTRA_PROVIDERS` of each. */
   extraProviders: ExtraProvider[];
+  /** Names the user gave the built-in providers, shown in place of their labels. */
+  providerNames: ProviderNames;
   theme: "system" | "light" | "dark";
   /** Show a system notification when a run ends or asks while the window is in the background. */
   notifications: boolean;
@@ -617,6 +721,32 @@ export interface Settings {
   turnSnapshots: boolean;
   /** Leave whitespace-only changes out of the diff panel. */
   diffIgnoreWhitespace: boolean;
+  /**
+   * Flixa summarizes a thread's earlier conversation when it reaches this many tokens (or
+   * most of the model's context window, when that is smaller).
+   */
+  flixaCompactAt: CompactSize;
+  /** The version of the app's settings these were last saved by (`SETTINGS_VERSION`). */
+  settingsVersion: number;
+}
+
+/** Raised when saved settings need a change to be read right (`migrateSettings`). */
+export const SETTINGS_VERSION = 2;
+
+/** The URL an OpenAI-compatible provider starts with when it is added: Ollama's. */
+export const DEFAULT_OPENAI_COMPATIBLE_URL = "http://localhost:11434/v1";
+
+export type CompactSize = 100_000 | 200_000 | 400_000 | 800_000;
+export const COMPACT_SIZES: readonly CompactSize[] = [100_000, 200_000, 400_000, 800_000];
+
+/** The share of a model's context window a conversation may fill before Flixa summarizes it. */
+const COMPACT_WINDOW_SHARE = 0.8;
+
+/** Where Flixa summarizes: the chosen size, unless the model's window does not hold it. */
+export function flixaCompactThreshold(size: number, contextWindow: number | undefined): number {
+  return contextWindow && contextWindow > 0
+    ? Math.min(size, Math.floor(contextWindow * COMPACT_WINDOW_SHARE))
+    : size;
 }
 
 export type SendShortcut = "enter" | "mod-enter";
@@ -649,9 +779,10 @@ export const DEFAULT_SETTINGS: Settings = {
   claudeCodePath: "",
   claudeCodeTelemetry: false,
   codexPath: "",
-  openaiCompatibleBaseUrl: "http://localhost:11434/v1",
+  openaiCompatibleBaseUrl: "",
   acpAgents: [],
   extraProviders: [],
+  providerNames: {},
   theme: "system",
   notifications: true,
   preferredEditor: "",
@@ -666,7 +797,28 @@ export const DEFAULT_SETTINGS: Settings = {
   showUsage: true,
   turnSnapshots: true,
   diffIgnoreWhitespace: false,
+  flixaCompactAt: 200_000,
+  settingsVersion: SETTINGS_VERSION,
 };
+
+/**
+ * Saved settings as this version reads them. Settings saved before version 2 hold the
+ * OpenAI-compatible server URL every installation used to start with, which made the
+ * provider ready without anyone setting it up. It is cleared unless the provider is in use
+ * (the default one, or one a model was picked for).
+ */
+export function migrateSettings(saved: Partial<Settings>): Settings {
+  const settings: Settings = { ...DEFAULT_SETTINGS, ...saved, settingsVersion: SETTINGS_VERSION };
+  if ((saved.settingsVersion ?? 1) < 2) {
+    const inUse =
+      settings.defaultProvider === "openai-compatible" ||
+      Boolean(settings.defaultModels["openai-compatible"]);
+    if (!inUse && settings.openaiCompatibleBaseUrl.trim() === DEFAULT_OPENAI_COMPATIBLE_URL) {
+      settings.openaiCompatibleBaseUrl = "";
+    }
+  }
+  return settings;
+}
 
 /** The license of the app or of one package shipped with it. */
 export interface LicenseEntry {

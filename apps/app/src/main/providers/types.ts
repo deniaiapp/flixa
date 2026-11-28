@@ -1,4 +1,5 @@
 import type {
+  AgentUsage,
   BackgroundTask,
   ModelOption,
   Project,
@@ -74,7 +75,8 @@ export interface TitleRequest {
 
 export interface Provider {
   readonly id: ProviderId;
-  readonly label: string;
+  /** What the provider is called. The registry sets it when the user renames the provider. */
+  label: string;
   readonly kind: ProviderKind;
   status(): Promise<ProviderStatus>;
   /** projectPath: the project the list is shown for, for providers with per-project settings. */
@@ -89,6 +91,11 @@ export interface Provider {
    * the message then waits for the run to end.
    */
   steer?(threadId: string, message: SteerMessage): Promise<void>;
+  /**
+   * How much of the account's plan limits is used, for agents that report it. Null when
+   * it is not known (no plan limits, signed out, nothing reported yet).
+   */
+  planUsage?(): Promise<AgentUsage | null>;
   /** Stop one of the background tasks reported through `ProviderHost`. */
   stopBackgroundTask?(threadId: string, taskId: string): Promise<void>;
   /**

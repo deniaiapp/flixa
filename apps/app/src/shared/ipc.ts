@@ -11,6 +11,7 @@ import type {
   PullRequestSummary,
   LicenseList,
   FlixaLoginEvent,
+  AgentUsage,
   FlixaUsage,
   ModelOption,
   NewImage,
@@ -158,6 +159,11 @@ export interface AppApi {
   /** Plan and usage pool of the signed-in Deni AI account; null when signed out. */
   flixaUsage(): Promise<FlixaUsage | null>;
   /**
+   * How much of its plan's limits an agent's account has used (Codex, Claude Code, and
+   * the ones added again); null when the provider does not report any.
+   */
+  agentUsage(provider: ProviderId): Promise<AgentUsage | null>;
+  /**
    * Opens Codex's own ChatGPT sign-in in the browser; resolves when it finishes.
    * `provider`: Codex, or a Codex added again, which signs in on its own.
    */
@@ -236,6 +242,7 @@ export const INVOKE_METHODS = [
   "cancelFlixaLogin",
   "signOutFlixa",
   "flixaUsage",
+  "agentUsage",
   "startCodexLogin",
   "signOutCodex",
   "setApiKey",

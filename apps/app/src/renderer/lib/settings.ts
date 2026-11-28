@@ -1,8 +1,23 @@
-import { createContext } from "react";
-import { DEFAULT_SETTINGS, type ChatWidth, type Settings } from "../../shared/types";
+import { createContext, useContext } from "react";
+import {
+  DEFAULT_SETTINGS,
+  providerLabelOf,
+  type ChatWidth,
+  type ProviderId,
+  type Settings,
+} from "../../shared/types";
 
 /** The app's settings, for components that only read them. */
 export const SettingsContext = createContext<Settings>(DEFAULT_SETTINGS);
+
+/**
+ * What a provider is called now. Threads and replies save the name their provider had, which
+ * is `saved`: it is shown only for a provider that is no longer in Settings.
+ */
+export function useProviderLabel(): (id: ProviderId, saved?: string) => string {
+  const settings = useContext(SettingsContext);
+  return (id, saved) => providerLabelOf(settings, id) ?? saved ?? id;
+}
 
 /** `--chat-width`: the message column and message box are at most this wide. */
 export const CHAT_WIDTH_VALUES: Readonly<Record<ChatWidth, string>> = {

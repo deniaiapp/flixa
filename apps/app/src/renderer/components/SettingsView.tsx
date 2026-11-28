@@ -4,22 +4,28 @@ import {
   API_PROVIDER_IDS,
   BUILTIN_PROVIDER_LABELS,
   CHAT_WIDTHS,
+  COMPACT_SIZES,
+  DEFAULT_OPENAI_COMPATIBLE_URL,
   MAX_EXTRA_PROVIDERS,
+  MAX_PROVIDER_NAME_LENGTH,
   SEND_SHORTCUTS,
   UI_SCALES,
   baseProviderId,
   effortKey,
   isApiProviderId,
+  isBuiltinProviderId,
   isRepeatableProviderId,
   nextExtraProviderId,
   type AccountPlan,
   type AcpAgentConfig,
   type ApiProviderId,
+  type BuiltinProviderId,
   type ChatWidth,
   type EditorInfo,
   type ExtraProvider,
   type ExtraProviderId,
   type ProviderId,
+  type ProviderNames,
   type RepeatableProviderId,
   type ProviderStatus,
   type SendShortcut,
@@ -28,6 +34,7 @@ import {
 import { api, describeError } from "../lib/api";
 import { splitArgs } from "../lib/args";
 import { formatEnv, parseEnv } from "../lib/env";
+import { formatTokens } from "../lib/format";
 import { shortcutSuffix, useShortcut } from "../lib/keybindings";
 import { MOD_KEY } from "../lib/platform";
 import {
@@ -55,7 +62,7 @@ import { Picker } from "./Picker";
 import { ProviderLogo } from "./ProviderLogo";
 import { TopBar } from "./TopBar";
 import { UpdateCheckRow } from "./UpdateCheckRow";
-import { describeUsage, useFlixaUsage } from "./UsageMeter";
+import { describeUsage, UsageBar, UsageLegend, useFlixaUsage } from "./UsageMeter";
 
 const TAB_KEY = "flixa.settings.tab";
 
@@ -463,8 +470,10 @@ function ApiKeySection(props: {
     >
       {compatible ? (
         <PathForm
+          // The URL arrives a moment after the page when the provider was just added.
+          key={props.baseUrl}
           value={props.baseUrl}
-          placeholder="http://localhost:11434/v1"
+          placeholder={DEFAULT_OPENAI_COMPATIBLE_URL}
           onSave={props.onBaseUrl}
         />
       ) : null}
@@ -511,6 +520,8 @@ function AcpAgents(props: {
   const [args, setArgs] = useState("");
   /** The agent whose environment variables are open. */
   const [envOf, setEnvOf] = useState<string | null>(null);
+  /** The agent whose name is being changed, and the name as typed so far. */
+  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
 
   const add = () => {
     const base =
@@ -548,13 +559,61 @@ function AcpAgents(props: {
               <div className="flex items-center gap-3">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
-                    <span className="font-medium">{agent.name}</span>
-                    <StatusBadge status={props.statuses[`acp:${agent.id}`]} />
+                    {renaming?.id === agent.id ? (
+                      <form
+                        className="flex min-w-0 flex-1 gap-2"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          const next = renaming.name.trim();
+                          if (next) {
+                            props.onChange(
+                              props.agents.map((item) =>
+                                item.id === agent.id ? { ...item, name: next } : item,
+                              ),
+                            );
+                          }
+                          setRenaming(null);
+                        }}
+                      >
+                        <input
+                          autoFocus
+                          aria-label="Name"
+                          maxLength={MAX_PROVIDER_NAME_LENGTH}
+                          value={renaming.name}
+                          onChange={(event) =>
+                            setRenaming({ id: agent.id, name: event.target.value })
+                          }
+                          onKeyDown={(event) => {
+                            if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+                              setRenaming(null);
+                            }
+                          }}
+                          className={inputClass}
+                        />
+                        <button type="submit" className={buttonClass}>
+                          Save
+                        </button>
+                      </form>
+                    ) : (
+                      <>
+                        <span className="font-medium">{agent.name}</span>
+                        <StatusBadge status={props.statuses[`acp:${agent.id}`]} />
+                      </>
+                    )}
                   </div>
                   <code className="block truncate font-mono text-[12px] text-dim">
                     {[agent.command, ...agent.args].join(" ")}
                   </code>
                 </div>
+                {renaming?.id === agent.id ? null : (
+                  <button
+                    type="button"
+                    className={buttonClass}
+                    onClick={() => setRenaming({ id: agent.id, name: agent.name })}
+                  >
+                    Rename
+                  </button>
+                )}
                 <button
                   type="button"
                   className={buttonClass}
@@ -647,10 +706,13 @@ const PROVIDER_TABS: readonly ProviderTab[] = [
   })),
 ];
 
-/** The pages of the Providers tab: each provider added again comes after the one it repeats. */
-function providerTabs(extras: readonly ExtraProvider[]): ProviderTab[] {
+/**
+ * The pages of the Providers tab, under the names the user gave the providers: each provider
+ * added again comes after the one it repeats.
+ */
+function providerTabs(extras: readonly ExtraProvider[], names: ProviderNames): ProviderTab[] {
   return PROVIDER_TABS.flatMap((tab) => [
-    tab,
+    isBuiltinProviderId(tab.id) ? { ...tab, label: names[tab.id] || tab.label } : tab,
     ...extras.flatMap((extra): ProviderTab[] => {
       const base = baseProviderId(extra.id);
       return base === tab.id && isRepeatableProviderId(base)
@@ -785,7 +847,7 @@ function ProviderTabs(props: {
                 ) : null}
                 {status ? (
                   <span
-                    title={status.state === "ready" ? "Ready" : "Not set up"}
+                    data-tooltip={status.state === "ready" ? "Ready" : "Not set up"}
                     className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                       status.state === "ready" ? "bg-emerald-500" : "bg-line-strong"
                     }`}
@@ -1055,7 +1117,7 @@ function ExtraProviderPage(props: {
       />
       <Section
         title="This provider"
-        description={`Added beside ${base ? BUILTIN_PROVIDER_LABELS[base] : "the first one"}, and set up on its own: nothing here changes the first one.`}
+        description={`Added beside ${base ? settings.providerNames[base] || BUILTIN_PROVIDER_LABELS[base] : "the first one"}, and set up on its own: nothing here changes the first one.`}
       >
         <form
           className="flex gap-2"
@@ -1095,6 +1157,57 @@ function ExtraProviderPage(props: {
         <p className="px-1 text-[12px] leading-relaxed text-dim">{API_NOTE}</p>
       ) : null}
     </>
+  );
+}
+
+/** The name of a built-in provider: the user's own, or back to the one it came with. */
+function ProviderNameSection(props: {
+  /** The name the provider came with. */
+  label: string;
+  /** The user's name for it; empty when it has none. */
+  name: string;
+  onChange: (name: string) => void;
+}) {
+  const [name, setName] = useState(props.name);
+  const next = name.trim();
+  return (
+    <Section
+      title="Name"
+      description="What this provider is called in the model menu, in threads, and under replies. Nothing else changes."
+    >
+      <form
+        className="flex gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          props.onChange(next === props.label ? "" : next);
+        }}
+      >
+        <input
+          aria-label="Name"
+          placeholder={props.label}
+          maxLength={MAX_PROVIDER_NAME_LENGTH}
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          className={inputClass}
+        />
+        <button type="submit" className={buttonClass} disabled={next === props.name}>
+          Rename
+        </button>
+        {props.name ? (
+          <button
+            type="button"
+            className={buttonClass}
+            data-tooltip={`Call it ${props.label} again`}
+            onClick={() => {
+              setName("");
+              props.onChange("");
+            }}
+          >
+            Reset
+          </button>
+        ) : null}
+      </form>
+    </Section>
   );
 }
 
@@ -1167,7 +1280,20 @@ export function SettingsView(props: {
     api.updateSettings(patch).then(onSettingsChange, onError);
   };
 
-  const tabs = providerTabs(settings.extraProviders);
+  const tabs = providerTabs(settings.extraProviders, settings.providerNames);
+  /** A built-in provider under the name the user gave it. */
+  const nameOf = (id: BuiltinProviderId) =>
+    settings.providerNames[id] || BUILTIN_PROVIDER_LABELS[id];
+  const nameSection = (id: BuiltinProviderId) => (
+    <ProviderNameSection
+      key={id}
+      label={BUILTIN_PROVIDER_LABELS[id]}
+      name={settings.providerNames[id] ?? ""}
+      onChange={(name) =>
+        updateSettings({ providerNames: { ...settings.providerNames, [id]: name } })
+      }
+    />
+  );
   const [savedProviderTab, setProviderTab] = useState<ProviderTabId>(loadProviderTab);
   const providerTab = tabs.some((item) => item.id === savedProviderTab)
     ? savedProviderTab
@@ -1345,21 +1471,25 @@ export function SettingsView(props: {
           onChange={selectProviderTab}
           onAdd={(next) => {
             selectProviderTab(next);
-            // Adding a provider that was turned off turns it back on.
-            if (settings.hiddenProviders.some((id) => id === next)) {
-              updateSettings({
-                hiddenProviders: settings.hiddenProviders.filter((id) => id !== next),
-              });
-            }
+            updateSettings({
+              // Adding a provider that was turned off turns it back on.
+              ...(settings.hiddenProviders.some((id) => id === next)
+                ? { hiddenProviders: settings.hiddenProviders.filter((id) => id !== next) }
+                : {}),
+              // An OpenAI-compatible server starts at Ollama's address, to keep or change.
+              ...(next === "openai-compatible" && !settings.openaiCompatibleBaseUrl.trim()
+                ? { openaiCompatibleBaseUrl: DEFAULT_OPENAI_COMPATIBLE_URL }
+                : {}),
+            });
           }}
           onAddAgain={(base) => {
             const id = nextExtraProviderId(base, settings.extraProviders);
             const added: ExtraProvider = {
               id,
               // "Claude Code 2", after the number in its id.
-              name: `${BUILTIN_PROVIDER_LABELS[base]} ${id.slice(id.indexOf(":") + 1)}`,
+              name: `${nameOf(base)} ${id.slice(id.indexOf(":") + 1)}`,
               path: "",
-              baseUrl: base === "openai-compatible" ? "http://localhost:11434/v1" : "",
+              baseUrl: base === "openai-compatible" ? DEFAULT_OPENAI_COMPATIBLE_URL : "",
             };
             selectProviderTab(id);
             updateSettings({ extraProviders: [...settings.extraProviders, added] });
@@ -1370,7 +1500,7 @@ export function SettingsView(props: {
           {providerTab === "flixa" ? (
             <>
               <Section
-                title="Deni AI Flixa"
+                title={nameOf("flixa")}
                 status={statuses.flixa}
                 description="Sign in with your Deni AI account. Requests go to the Flixa API and count toward your Deni AI usage."
               >
@@ -1378,13 +1508,9 @@ export function SettingsView(props: {
                   <div className="flex flex-col gap-2 rounded-lg border border-line bg-canvas px-3 py-2.5">
                     <span>{describeUsage(flixaUsage)}</span>
                     {flixaUsage.usedPercent === null ? null : (
-                      <span className="h-1.5 overflow-hidden rounded-full bg-hover">
-                        <span
-                          className="block h-full rounded-full bg-accent"
-                          style={{ width: `${flixaUsage.usedPercent}%` }}
-                        />
-                      </span>
+                      <UsageBar usage={flixaUsage} className="h-1.5" />
                     )}
+                    <UsageLegend usage={flixaUsage} />
                     <span className="text-[12px] text-dim">
                       One pool shared with Deni AI chat and Deni Run. A model's tier sets how fast
                       it spends it: the model list shows each model's tier and multiplier.
@@ -1450,19 +1576,33 @@ export function SettingsView(props: {
 
               <ProviderDefaults
                 provider="flixa"
-                label="Deni AI Flixa"
+                label={nameOf("flixa")}
                 settings={settings}
                 version={providersVersion}
                 plan={flixaUsage?.plan}
                 onSettings={updateSettings}
               />
+
+              <Section
+                title="Context"
+                description="A long thread is summarized so it keeps fitting in the model's context: the earlier conversation is replaced with a summary, and the transcript shows where."
+              >
+                <Choice
+                  label="Summarize at"
+                  hint="Tokens in the conversation. A larger size keeps more detail for longer, and each request then costs more of your usage. A model with a smaller context window is summarized at 80% of it."
+                  value={settings.flixaCompactAt}
+                  options={COMPACT_SIZES.map((value) => ({ value, label: formatTokens(value) }))}
+                  onChange={(flixaCompactAt) => updateSettings({ flixaCompactAt })}
+                />
+              </Section>
+              {nameSection("flixa")}
             </>
           ) : null}
           {providerTab === "codex" ? (
             <>
               <CodexSection
                 provider="codex"
-                title="Codex"
+                title={nameOf("codex")}
                 status={statuses.codex}
                 path={settings.codexPath}
                 onPath={(codexPath) => updateSettings({ codexPath })}
@@ -1470,18 +1610,19 @@ export function SettingsView(props: {
               />
               <ProviderDefaults
                 provider="codex"
-                label="Codex"
+                label={nameOf("codex")}
                 settings={settings}
                 version={providersVersion}
                 onSettings={updateSettings}
               />
+              {nameSection("codex")}
             </>
           ) : null}
           {providerTab === "claude-code" ? (
             <>
               <ClaudeCodeSection
                 provider="claude-code"
-                title="Claude Code"
+                title={nameOf("claude-code")}
                 status={statuses["claude-code"]}
                 path={settings.claudeCodePath}
                 onPath={(claudeCodePath) => updateSettings({ claudeCodePath })}
@@ -1491,11 +1632,12 @@ export function SettingsView(props: {
               />
               <ProviderDefaults
                 provider="claude-code"
-                label="Claude Code"
+                label={nameOf("claude-code")}
                 settings={settings}
                 version={providersVersion}
                 onSettings={updateSettings}
               />
+              {nameSection("claude-code")}
             </>
           ) : null}
           {providerTab === "acp" ? (
@@ -1511,7 +1653,7 @@ export function SettingsView(props: {
               <ApiKeySection
                 provider={providerTab}
                 base={providerTab}
-                title={BUILTIN_PROVIDER_LABELS[providerTab]}
+                title={nameOf(providerTab)}
                 status={statuses[providerTab]}
                 baseUrl={settings.openaiCompatibleBaseUrl}
                 onBaseUrl={(openaiCompatibleBaseUrl) => updateSettings({ openaiCompatibleBaseUrl })}
@@ -1519,12 +1661,13 @@ export function SettingsView(props: {
               />
               <ProviderDefaults
                 provider={providerTab}
-                label={BUILTIN_PROVIDER_LABELS[providerTab]}
+                label={nameOf(providerTab)}
                 settings={settings}
                 version={providersVersion}
                 reasoningToggle
                 onSettings={updateSettings}
               />
+              {nameSection(providerTab)}
               <p className="px-1 text-[12px] leading-relaxed text-dim">{API_NOTE}</p>
             </>
           ) : null}

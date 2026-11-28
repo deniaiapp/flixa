@@ -49,7 +49,7 @@ function FileDiff({ file }: { file: DiffFile }) {
         type="button"
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
-        title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
+        data-tooltip={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
         className="flex h-8 w-full items-center gap-2 bg-raised px-2.5 text-left hover:bg-hover"
       >
         <ChevronRightIcon
@@ -297,7 +297,7 @@ export function DiffPanel(props: DiffPanelProps) {
           type="button"
           aria-label={listed ? "Back to the changes" : "Show pull requests"}
           aria-pressed={listed}
-          title={listed ? "Back to the changes" : "Pull requests"}
+          data-tooltip={listed ? "Back to the changes" : "Pull requests"}
           onClick={() => props.onPullRequestsListedChange(!listed)}
           className={`${iconButtonClass} ${listed ? "bg-hover text-fg" : ""}`}
         >
@@ -306,7 +306,7 @@ export function DiffPanel(props: DiffPanelProps) {
         <button
           type="button"
           aria-label="Refresh changes"
-          title="Refresh"
+          data-tooltip="Refresh"
           onClick={git.refresh}
           className={iconButtonClass}
         >
@@ -315,7 +315,7 @@ export function DiffPanel(props: DiffPanelProps) {
         <button
           type="button"
           aria-label="Close changes"
-          title="Close"
+          data-tooltip="Close"
           onClick={props.onClose}
           className={iconButtonClass}
         >
@@ -412,7 +412,7 @@ export function DiffPanel(props: DiffPanelProps) {
               type="button"
               aria-label="New branch"
               aria-pressed={newBranch !== null}
-              title="Create a branch from here"
+              data-tooltip="Create a branch from here"
               onClick={() => setNewBranch((value) => (value === null ? "" : null))}
               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-line text-dim hover:bg-hover hover:text-fg"
             >
@@ -430,7 +430,7 @@ export function DiffPanel(props: DiffPanelProps) {
             <button
               type="submit"
               disabled={busy || files.length === 0 || !message.trim()}
-              title="Stage every change and commit"
+              data-tooltip="Stage every change and commit"
               className="h-8 shrink-0 rounded-lg bg-accent px-3 text-[12px] font-medium text-white hover:bg-accent-strong disabled:bg-hover disabled:text-faint"
             >
               Commit all

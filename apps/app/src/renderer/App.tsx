@@ -9,6 +9,7 @@ import {
 import {
   DEFAULT_SETTINGS,
   NO_PROJECT,
+  providerLabelOf,
   type DiffSource,
   type GitStatus,
   type Project,
@@ -27,6 +28,7 @@ import { AlertIcon, FolderIcon, XIcon } from "./components/Icons";
 import { openProjectInPreferred } from "./components/OpenInMenu";
 import { SettingsView } from "./components/SettingsView";
 import { Sidebar, type Selection } from "./components/Sidebar";
+import { clampSplitShare, DEFAULT_SPLIT_SHARE, SplitHandle } from "./components/SplitHandle";
 import { ThreadView } from "./components/ThreadView";
 import { LayoutContext, TopBar } from "./components/TopBar";
 import { api, describeError } from "./lib/api";
@@ -38,6 +40,7 @@ import { applyThreadEvent } from "./lib/thread-state";
 
 const SIDEBAR_KEY = "flixa.sidebar.open";
 const DIFF_KEY = "flixa.diff.open";
+const SPLIT_SHARE_KEY = "flixa.split.share";
 const UNCOMMITTED: DiffSource = { kind: "uncommitted" };
 
 function useTheme(theme: Settings["theme"] | undefined): void {
@@ -64,6 +67,17 @@ export function App() {
   const [providersVersion, setProvidersVersion] = useState(0);
   const [selection, setSelection] = useState<Selection>(null);
   const [thread, setThread] = useState<Thread | null>(null);
+  /** The thread shown beside the main pane, and its messages once loaded. */
+  const [splitId, setSplitId] = useState<string | null>(null);
+  const [splitThread, setSplitThread] = useState<Thread | null>(null);
+  /** The side pane's share of the two panes' width, in percent. */
+  const [splitShare, setSplitShare] = useState(() =>
+    clampSplitShare(Number(localStorage.getItem(SPLIT_SHARE_KEY) ?? DEFAULT_SPLIT_SHARE)),
+  );
+  const changeSplitShare = useCallback((share: number) => {
+    setSplitShare(share);
+    localStorage.setItem(SPLIT_SHARE_KEY, String(share));
+  }, []);
   const [error, setError] = useState<string | null>(null);
   const errorNotice = usePresence(error !== null);
   const shownError = useLastValue(error);
@@ -123,9 +137,10 @@ export function App() {
       api.getSettings().then(setSettings, showError);
     });
     const offEvents = api.onThreadEvent(({ threadId, event }) => {
-      setThread((current) =>
-        current && current.id === threadId ? applyThreadEvent(current, event) : current,
-      );
+      const apply = (current: Thread | null) =>
+        current && current.id === threadId ? applyThreadEvent(current, event) : current;
+      setThread(apply);
+      setSplitThread(apply);
     });
     return () => {
       window.removeEventListener("focus", refreshGit);
@@ -138,7 +153,13 @@ export function App() {
 
   useEffect(() => {
     api.listProviders().then(setProviders, showError);
-  }, [providersVersion, settings?.acpAgents, showError]);
+  }, [
+    providersVersion,
+    settings?.acpAgents,
+    settings?.extraProviders,
+    settings?.providerNames,
+    showError,
+  ]);
 
   const selectedThreadId = selection?.kind === "thread" ? selection.threadId : null;
   useEffect(() => {
@@ -163,6 +184,32 @@ export function App() {
       cancelled = true;
     };
   }, [selectedThreadId, showError]);
+
+  useEffect(() => {
+    if (!splitId) {
+      setSplitThread(null);
+      return;
+    }
+    let cancelled = false;
+    api.getThread(splitId).then(
+      (loaded) => {
+        if (!cancelled) setSplitThread(loaded);
+      },
+      (caught) => {
+        showError(caught);
+        setSplitId((current) => (current === splitId ? null : current));
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [splitId, showError]);
+
+  // A thread is in one pane at a time: opened in the main one, it leaves the other. One
+  // that was deleted (or whose project was removed) leaves it too.
+  if (splitId && (splitId === selectedThreadId || !threads.some(({ id }) => id === splitId))) {
+    setSplitId(null);
+  }
 
   // What the main pane shows. A thread takes a moment to load, and until it has, the pane
   // keeps the view it had, so nothing flashes in between.
@@ -347,7 +394,9 @@ export function App() {
     patch: { title?: string; pinned?: boolean; archived?: boolean },
   ) => {
     api.updateThread(summary.id, patch).then((updated) => {
-      setThread((current) => (current?.id === updated.id ? updated : current));
+      const apply = (current: Thread | null) => (current?.id === updated.id ? updated : current);
+      setThread(apply);
+      setSplitThread(apply);
     }, showError);
   };
 
@@ -468,10 +517,20 @@ export function App() {
           group: summary.archived ? "Archived threads" : "Threads",
           label: summary.title,
           hint: projectNames.get(summary.projectId),
-          keywords: `${summary.providerLabel} ${summary.model}`,
+          keywords: `${(settings && providerLabelOf(settings, summary.provider)) ?? summary.providerLabel} ${summary.model}`,
           run: select({ kind: "thread", threadId: summary.id }),
         }))
         .toSorted((a, b) => Number(a.group !== "Threads") - Number(b.group !== "Threads")),
+      ...(splitId
+        ? [
+            {
+              id: "close-split",
+              group: "Actions",
+              label: "Close the pane to the side",
+              run: () => setSplitId(null),
+            },
+          ]
+        : []),
     ];
     // Built when the palette opens; the handlers it calls read current state when run.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -561,13 +620,17 @@ export function App() {
     );
   }
 
+  // Beside a thread or a new one; Settings takes the whole window.
+  const split =
+    splitThread && splitThread.id === splitId && view?.kind !== "settings" ? splitThread : null;
+
   return (
     <ContextMenuProvider>
       <LayoutContext value={layout}>
         <GitContext value={gitUi}>
           <SettingsContext value={settings ?? DEFAULT_SETTINGS}>
             <div
-              className={`relative flex h-full ${showDiff ? "diff-open" : ""}`}
+              className={`relative flex h-full ${showDiff ? "diff-open" : ""} ${split ? "split-open" : ""}`}
               style={
                 {
                   "--chat-width": CHAT_WIDTH_VALUES[settings?.chatWidth ?? "normal"],
@@ -592,13 +655,49 @@ export function App() {
                   onOpenProject={(project) =>
                     void openProjectInPreferred(project.id).catch(showError)
                   }
+                  splitThreadId={splitId}
+                  onOpenSplit={(summary) => setSplitId(summary.id)}
                   onDeleteThread={requestDeleteThread}
                   onUpdateThread={updateThread}
                   onOpenPalette={() => setPaletteOpen(true)}
                 />
               ) : null}
               <main className="relative flex min-w-0 flex-1">
-                {content}
+                <div
+                  className="pane-primary flex min-w-0 basis-0"
+                  style={{ flexGrow: split ? 100 - splitShare : 1 }}
+                >
+                  {content}
+                </div>
+                {split ? <SplitHandle share={splitShare} onChange={changeSplitShare} /> : null}
+                {split ? (
+                  <section
+                    aria-label={`${split.title}, to the side`}
+                    className="flex min-w-0 basis-0"
+                    style={{ flexGrow: splitShare }}
+                  >
+                    {/* The changes panel and the git controls follow the main pane. */}
+                    <GitContext
+                      value={{
+                        ...gitUi,
+                        projectId: split.projectId,
+                        status: null,
+                        turnChanges: false,
+                      }}
+                    >
+                      <ThreadView
+                        key={split.id}
+                        thread={split}
+                        project={allProjects.find((project) => project.id === split.projectId)}
+                        providers={providers}
+                        providersVersion={providersVersion}
+                        onThreadChange={setSplitThread}
+                        onError={showError}
+                        onCloseSplit={() => setSplitId(null)}
+                      />
+                    </GitContext>
+                  </section>
+                ) : null}
                 {errorNotice.mounted ? (
                   <div
                     role="alert"

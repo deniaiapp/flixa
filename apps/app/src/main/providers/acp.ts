@@ -43,7 +43,17 @@ interface LiveSession {
   context: RunContext | null;
   /** The agent said it takes image content blocks. */
   acceptsImages: boolean;
+  /** The summary of each compaction so far, by its id: it arrives in pieces. */
+  summaries: Map<string, string>;
   stderr: string[];
+}
+
+/** How a compaction's state in the protocol shows in the transcript. */
+function compactionStatus(status: acp.CompactionStatus): "running" | "done" | "failed" {
+  if (status === "in_progress") {
+    return "running";
+  }
+  return status === "completed" ? "done" : "failed";
 }
 
 function textOf(content: acp.ContentBlock | undefined): string {
@@ -72,7 +82,7 @@ function toolContentText(content: acp.ToolCallContent[] | null | undefined): str
 export class AcpProvider implements Provider {
   readonly kind = "agent" as const;
   readonly id: AcpProviderId;
-  readonly label: string;
+  label: string;
   /** Live agent processes, one per app thread. */
   private readonly sessions = new Map<string, LiveSession>();
 
@@ -161,6 +171,7 @@ export class AcpProvider implements Provider {
       cwd,
       roots: [cwd],
       context: null,
+      summaries: new Map(),
       acceptsImages: false,
       stderr: [],
     };
@@ -208,7 +219,12 @@ export class AcpProvider implements Provider {
     try {
       const init = await live.connection.agent.request("initialize", {
         protocolVersion: acp.PROTOCOL_VERSION,
-        clientCapabilities: { fs: { readTextFile: true, writeTextFile: true }, terminal: false },
+        clientCapabilities: {
+          fs: { readTextFile: true, writeTextFile: true },
+          terminal: false,
+          // The agent tells when it summarizes the conversation.
+          session: { compaction: {} },
+        },
         clientInfo: { name: "flixa-app", title: "Deni AI Flixa App", version: "0" },
       });
       live.acceptsImages = init.agentCapabilities?.promptCapabilities?.image === true;
@@ -262,6 +278,32 @@ export class AcpProvider implements Provider {
         if (update.title) {
           context.suggestTitle(update.title);
         }
+        return;
+      case "compaction_update": {
+        if (update.summary !== undefined) {
+          live.summaries.set(update.compactionId, (update.summary ?? []).map(textOf).join(""));
+        }
+        context.emit({
+          type: "compaction",
+          id: update.compactionId,
+          status: compactionStatus(update.status),
+          summary: live.summaries.get(update.compactionId) || undefined,
+          note: update.error ?? (update.status === "cancelled" ? "It was cancelled." : undefined),
+        });
+        return;
+      }
+      case "compaction_summary_chunk": {
+        const known = live.summaries.get(update.compactionId);
+        const summary = (known ?? "") + textOf(update.content);
+        live.summaries.set(update.compactionId, summary);
+        // A chunk for a compaction not seen yet begins one; a later update sets its state.
+        if (known === undefined) {
+          context.emit({ type: "compaction", id: update.compactionId, status: "running" });
+        }
+        return;
+      }
+      case "usage_update":
+        context.emit({ type: "usage", contextTokens: update.used, contextWindow: update.size });
         return;
       case "tool_call":
         context.emit({

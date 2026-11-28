@@ -19,7 +19,7 @@ import { AlertIcon, FolderIcon, PlusIcon, XIcon } from "./Icons";
 import { GitControls } from "./GitControls";
 import { OpenInMenu } from "./OpenInMenu";
 import { TopBar } from "./TopBar";
-import { UsageMeter, useFlixaUsage } from "./UsageMeter";
+import { AgentUsageMeter, UsageMeter, useAgentUsage, useFlixaUsage } from "./UsageMeter";
 
 interface DraftViewProps {
   project: Project;
@@ -77,6 +77,7 @@ export function DraftView({
   );
   const { models, loading } = useModels(provider, providersVersion, project.id);
   const usage = useFlixaUsage(provider === "flixa", providersVersion);
+  const agentUsage = useAgentUsage(provider, providersVersion);
 
   const savedModel = pickedModel[provider];
   const model =
@@ -143,6 +144,7 @@ export function DraftView({
         actions={
           <>
             <UsageMeter usage={usage} />
+            <AgentUsageMeter usage={agentUsage} label={providerLabel} />
             <GitControls />
             <OpenInMenu projectId={project.id} onError={onError} />
           </>
@@ -168,7 +170,7 @@ export function DraftView({
             >
               <li
                 className="flex h-6 max-w-full items-center gap-1.5 rounded-md bg-hover px-2 text-[12px] text-dim"
-                title={`${project.path}\nThe main folder: agents start here, and git and @ mentions use it.`}
+                data-tooltip={`${project.path}\nThe main folder: agents start here, and git and @ mentions use it.`}
               >
                 <FolderIcon className="h-3.5 w-3.5" />
                 <span className="truncate font-mono text-[11.5px]">{project.path}</span>
@@ -198,14 +200,14 @@ export function DraftView({
                     ])
                   }
                   className="flex h-6 max-w-full items-center gap-1 rounded-md bg-hover pr-0.5 pl-2 text-[12px] text-dim"
-                  title={`${path}\nAgents may read and change this folder too. Right-click to make it the main folder or move it.`}
+                  data-tooltip={`${path}\nAgents may read and change this folder too. Right-click to make it the main folder or move it.`}
                 >
                   <FolderIcon className="h-3.5 w-3.5" />
                   <span className="truncate font-mono text-[11.5px]">{path}</span>
                   <button
                     type="button"
                     aria-label={`Remove ${path} from this project`}
-                    title="Remove from this project (the folder itself is not touched)"
+                    data-tooltip="Remove from this project (the folder itself is not touched)"
                     onClick={() => setFolders(extraPaths.filter((candidate) => candidate !== path))}
                     className="flex h-5 w-5 shrink-0 items-center justify-center rounded hover:bg-line-strong hover:text-fg"
                   >
@@ -216,7 +218,7 @@ export function DraftView({
               <li>
                 <button
                   type="button"
-                  title="Let this project's agents work in more folders"
+                  data-tooltip="Let this project's agents work in more folders"
                   onClick={() =>
                     void api.addProjectFolders(project.id).then((updated) => {
                       if (updated) onProjectChange(updated);

@@ -7,6 +7,8 @@ import {
   type ThreadSummary,
 } from "../../shared/types";
 import { useShortcut } from "../lib/keybindings";
+import { MOD_KEY } from "../lib/platform";
+import { useProviderLabel } from "../lib/settings";
 import { projectThreads, sidebarProjects } from "../lib/thread-order";
 import { useContextMenu, type ContextMenuItem } from "./ContextMenu";
 import { formatRelativeTime } from "../lib/time";
@@ -44,6 +46,10 @@ interface SidebarProps {
   onAddProjectFolders: (project: Project) => void;
   /** Open a project's main folder in the editor used last. */
   onOpenProject: (project: Project) => void;
+  /** The thread shown beside the main pane, if any. */
+  splitThreadId: string | null;
+  /** Show a thread beside the one in view. */
+  onOpenSplit: (thread: ThreadSummary) => void;
   onDeleteThread: (thread: ThreadSummary) => void;
   onUpdateThread: (
     thread: ThreadSummary,
@@ -70,6 +76,9 @@ interface ThreadRowProps {
   thread: ThreadSummary;
   active: boolean;
   onSelect: () => void;
+  /** It is the thread shown beside the main pane. */
+  inSplit: boolean;
+  onOpenSplit: () => void;
   onDelete: () => void;
   onUpdate: SidebarProps["onUpdateThread"];
 }
@@ -78,11 +87,22 @@ interface ThreadRowProps {
  * One thread: click to open, double-click to rename, hover for pin, archive, and delete.
  * A right-click offers the same, by name.
  */
-function ThreadRow({ thread, active, onSelect, onDelete, onUpdate }: ThreadRowProps) {
+function ThreadRow({
+  thread,
+  active,
+  inSplit,
+  onSelect,
+  onOpenSplit,
+  onDelete,
+  onUpdate,
+}: ThreadRowProps) {
+  const label = useProviderLabel()(thread.provider, thread.providerLabel);
   const [title, setTitle] = useState<string | null>(null);
   const openMenu = useContextMenu();
   const menu = (): ContextMenuItem[] => [
     { label: "Rename", onSelect: () => setTitle(thread.title) },
+    // The thread in view is already open; one cannot be in both panes.
+    { label: "Open to the side", disabled: active || inSplit, onSelect: onOpenSplit },
     ...(thread.archived
       ? []
       : [
@@ -144,16 +164,36 @@ function ThreadRow({ thread, active, onSelect, onDelete, onUpdate }: ThreadRowPr
     <li className="group/thread relative" onContextMenu={(event) => openMenu(event, menu())}>
       <button
         type="button"
-        onClick={onSelect}
+        onClick={(event) => {
+          // With Ctrl or Cmd held, the thread opens beside the one in view.
+          if ((event.ctrlKey || event.metaKey) && !active) {
+            onOpenSplit();
+          } else {
+            onSelect();
+          }
+        }}
         onDoubleClick={() => setTitle(thread.title)}
         aria-current={active ? "page" : undefined}
         className={`flex h-8 w-full items-center gap-2 rounded-md pr-2 pl-8 text-left text-[13px] ${
-          active ? "bg-hover text-fg" : "text-dim hover:bg-hover hover:text-fg"
+          active
+            ? "bg-hover text-fg"
+            : inSplit
+              ? "bg-hover/50 text-fg hover:bg-hover"
+              : "text-dim hover:bg-hover hover:text-fg"
         }`}
-        title={`${thread.title} · ${thread.providerLabel} · ${thread.model}\nDouble-click to rename; right-click for more`}
+        data-tooltip={`${thread.title} · ${thread.model}\nDouble-click to rename; ${MOD_KEY}+click to open to the side; right-click for more`}
       >
-        {thread.pinned ? <PinIcon className="-ml-5 h-3 w-3 text-faint" /> : null}
+        <span
+          role="img"
+          aria-label={label}
+          data-tooltip={label}
+          // Ends where the title's column begins; a logo on a tile reaches further left.
+          className="-ml-8 flex h-3.5 w-6 shrink-0 items-center justify-end text-faint"
+        >
+          <ProviderLogo id={thread.provider} className="h-3 w-3" />
+        </span>
         <span className="min-w-0 flex-1 truncate">{thread.title}</span>
+        {thread.pinned ? <PinIcon className="h-3 w-3 shrink-0 text-faint" /> : null}
         {thread.running ? (
           <SpinnerIcon className="h-3.5 w-3.5 text-accent group-focus-within/thread:invisible group-hover/thread:invisible" />
         ) : (
@@ -173,7 +213,7 @@ function ThreadRow({ thread, active, onSelect, onDelete, onUpdate }: ThreadRowPr
             type="button"
             aria-label={`${thread.pinned ? "Unpin" : "Pin"} ${thread.title}`}
             aria-pressed={thread.pinned}
-            title={thread.pinned ? "Unpin" : "Pin to top"}
+            data-tooltip={thread.pinned ? "Unpin" : "Pin to top"}
             onClick={() => onUpdate(thread, { pinned: !thread.pinned })}
             className={`${rowActionClass} ${thread.pinned ? "text-accent" : ""}`}
           >
@@ -183,7 +223,7 @@ function ThreadRow({ thread, active, onSelect, onDelete, onUpdate }: ThreadRowPr
         <button
           type="button"
           aria-label={`${thread.archived ? "Restore" : "Archive"} ${thread.title}`}
-          title={thread.archived ? "Restore from archive" : "Archive"}
+          data-tooltip={thread.archived ? "Restore from archive" : "Archive"}
           onClick={() => onUpdate(thread, { archived: !thread.archived })}
           className={rowActionClass}
         >
@@ -193,7 +233,7 @@ function ThreadRow({ thread, active, onSelect, onDelete, onUpdate }: ThreadRowPr
           <button
             type="button"
             aria-label={`Delete ${thread.title}`}
-            title="Delete thread"
+            data-tooltip="Delete thread"
             onClick={onDelete}
             className={rowActionClass}
           >
@@ -265,7 +305,7 @@ export function Sidebar(props: SidebarProps) {
           type="button"
           onClick={props.onAddProject}
           aria-label="Add project"
-          title="Add project"
+          data-tooltip="Add project"
           className={rowActionClass}
         >
           <PlusIcon className="h-3.5 w-3.5" />
@@ -315,7 +355,7 @@ export function Sidebar(props: SidebarProps) {
                   type="button"
                   onClick={() => toggleProject(project.id)}
                   aria-expanded={open}
-                  title={
+                  data-tooltip={
                     builtIn
                       ? "Threads that are not tied to a project folder"
                       : projectFolders(project).join("\n")
@@ -336,7 +376,7 @@ export function Sidebar(props: SidebarProps) {
                   {builtIn ? null : (
                     <button
                       type="button"
-                      title="Remove project"
+                      data-tooltip="Remove project"
                       aria-label={`Remove ${project.name}`}
                       onClick={() => props.onRemoveProject(project)}
                       className={rowActionClass}
@@ -346,7 +386,7 @@ export function Sidebar(props: SidebarProps) {
                   )}
                   <button
                     type="button"
-                    title="New thread"
+                    data-tooltip="New thread"
                     aria-label={
                       builtIn ? "New thread without a project" : `New thread in ${project.name}`
                     }
@@ -374,7 +414,9 @@ export function Sidebar(props: SidebarProps) {
                       key={thread.id}
                       thread={thread}
                       active={selection?.kind === "thread" && selection.threadId === thread.id}
+                      inSplit={props.splitThreadId === thread.id}
                       onSelect={() => props.onSelect({ kind: "thread", threadId: thread.id })}
+                      onOpenSplit={() => props.onOpenSplit(thread)}
                       onDelete={() => props.onDeleteThread(thread)}
                       onUpdate={props.onUpdateThread}
                     />
@@ -406,7 +448,9 @@ export function Sidebar(props: SidebarProps) {
                     key={thread.id}
                     thread={thread}
                     active={selection?.kind === "thread" && selection.threadId === thread.id}
+                    inSplit={props.splitThreadId === thread.id}
                     onSelect={() => props.onSelect({ kind: "thread", threadId: thread.id })}
+                    onOpenSplit={() => props.onOpenSplit(thread)}
                     onDelete={() => props.onDeleteThread(thread)}
                     onUpdate={props.onUpdateThread}
                   />

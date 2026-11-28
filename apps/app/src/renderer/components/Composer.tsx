@@ -270,13 +270,13 @@ export function Composer(props: ComposerProps) {
                 <img
                   src={`data:${image.mediaType};base64,${image.dataBase64}`}
                   alt={image.name}
-                  title={image.name}
+                  data-tooltip={image.name}
                   className="h-14 w-14 rounded-lg border border-line object-cover"
                 />
                 <button
                   type="button"
                   aria-label={`Remove ${image.name}`}
-                  title="Remove"
+                  data-tooltip="Remove"
                   onClick={() =>
                     setImages((current) => current.filter(({ id }) => id !== image.id))
                   }
@@ -368,7 +368,7 @@ export function Composer(props: ComposerProps) {
             <button
               type="button"
               aria-label="Attach images"
-              title="Attach images (or paste, or drop them here)"
+              data-tooltip="Attach images (or paste, or drop them here)"
               disabled={images.length >= MAX_IMAGES}
               onClick={() => fileRef.current?.click()}
               className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-dim hover:bg-hover hover:text-fg disabled:opacity-40"
@@ -382,7 +382,7 @@ export function Composer(props: ComposerProps) {
               type="button"
               onClick={props.onStop}
               aria-label="Stop"
-              title="Stop"
+              data-tooltip="Stop"
               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-fg text-canvas hover:opacity-85"
             >
               <StopIcon className="h-3.5 w-3.5" />
@@ -394,7 +394,9 @@ export function Composer(props: ComposerProps) {
               onClick={() => void send()}
               disabled={!canSend}
               aria-label={queueing ? "Queue message" : "Send"}
-              title={queueing ? `Queue for after this run (${sendKeys})` : `Send (${sendKeys})`}
+              data-tooltip={
+                queueing ? `Queue for after this run (${sendKeys})` : `Send (${sendKeys})`
+              }
               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-white hover:bg-accent-strong disabled:bg-hover disabled:text-faint"
             >
               <ArrowUpIcon />

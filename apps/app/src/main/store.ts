@@ -6,6 +6,7 @@ import {
   NO_PROJECT,
   NO_PROJECT_ID,
   DEFAULT_SETTINGS,
+  migrateSettings,
   type Project,
   type ProviderState,
   type Settings,
@@ -44,7 +45,7 @@ export class Store {
 
   async getSettings(): Promise<Settings> {
     const saved = await this.readJson<Partial<Settings>>(join(this.root, "settings.json"));
-    return { ...DEFAULT_SETTINGS, ...saved };
+    return saved ? migrateSettings(saved) : { ...DEFAULT_SETTINGS };
   }
 
   /** Called after every saved change to the settings. */

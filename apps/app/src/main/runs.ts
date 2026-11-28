@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyRunEvent, deriveThreadTitle } from "../shared/reducer";
-import { Attachments, type ImageRefs } from "./attachments";
+import { Attachments, MAX_IMAGES_PER_MESSAGE, type ImageRefs } from "./attachments";
 import type {
   AssistantMessage,
   BackgroundTask,
@@ -113,7 +113,7 @@ export class RunManager {
   }
 
   /**
-   * Send one queued message now; the rest stay queued behind it. An idle thread starts a
+   * Send one queued message now, by the user's choice; the rest stay queued behind it. An idle thread starts a
    * run with it. A running one gets it added to the turn in progress (a steer): it stays
    * in the queue, marked, until the agent takes it.
    */
@@ -132,6 +132,39 @@ export class RunManager {
     }
     await this.start(threadId, message.text, message.images ?? []);
     this.dropQueued(threadId, messageId);
+  }
+
+  /**
+   * Send the queued messages together, as one message: what the user added while the agent
+   * worked is one request to it, not a turn each. Images count toward one message's limit,
+   * so a message whose images no longer fit waits with those behind it for the next turn.
+   */
+  private async sendQueue(threadId: string): Promise<void> {
+    const batch: QueuedMessage[] = [];
+    let images = 0;
+    for (const message of this.queued(threadId)) {
+      images += message.images?.length ?? 0;
+      if (batch.length > 0 && images > MAX_IMAGES_PER_MESSAGE) {
+        break;
+      }
+      batch.push(message);
+    }
+    if (batch.length === 0) {
+      return;
+    }
+    await this.start(
+      threadId,
+      batch
+        .map((message) => message.text)
+        .filter(Boolean)
+        .join("\n\n"),
+      batch.flatMap((message) => message.images ?? []),
+    );
+    const sent = new Set(batch.map((message) => message.id));
+    this.setQueue(
+      threadId,
+      this.queued(threadId).filter((message) => !sent.has(message.id)),
+    );
   }
 
   private async steer(threadId: string, run: ActiveRun, messageId: string): Promise<void> {
@@ -411,10 +444,9 @@ export class RunManager {
         this.markSteering(threadId, null, false);
         stored.thread.updatedAt = Date.now();
         void this.store.saveThread(stored).finally(() => this.threadsChanged());
-        // A completed run sends the oldest queued follow-up; a stopped or failed one waits.
-        const next = finalStatus === "completed" ? this.queued(threadId)[0] : undefined;
-        if (next) {
-          void this.sendQueued(threadId, next.id).catch(() => undefined);
+        // A completed run sends the queued follow-ups; after a stopped or failed one they wait.
+        if (finalStatus === "completed" && this.queued(threadId).length > 0) {
+          void this.sendQueue(threadId).catch(() => undefined);
         } else if (finalStatus !== "cancelled") {
           this.notify({
             kind: "finished",

@@ -86,9 +86,11 @@ Details:
   Settings → Keyboard changes any of them.
 - **Rename, pin, archive**: double-click a thread's title to rename it; hover a thread in
   the sidebar to pin it to the top of its project or move it to **Archived**.
-- **Follow-ups while a run is in progress** are queued and sent when the run completes.
-  After a stopped or failed run they wait until you send or remove them. The queue is kept
-  in memory only.
+- **Follow-ups while a run is in progress** are queued and sent when the run completes:
+  all of them together, as one message with a blank line between them, so the agent
+  answers them in one turn. (A message whose images would take the combined one past 8
+  waits for the turn after.) After a stopped or failed run they wait until you send or
+  remove them; **Send now** then sends that one alone. The queue is kept in memory only.
 - **Steering**: **Send now** on a queued message adds it to the turn in progress instead.
   The agent reads it after the step it is in (Flixa, the API-key providers, Codex, Claude
   Code) and the message shows in the reply at that point. A message that arrives as the
@@ -102,6 +104,43 @@ Details:
   yours. Background tasks end when the app quits, when their thread is deleted or rewound,
   and, for Claude Code, when you stop a run or send a message after changing the thread's
   model, effort, or approval level.
+- **Context**: the ring under the message box shows how full the model's context is, once
+  the provider has reported it; hover it for the token counts, and click it for what the
+  context is made of. Claude Code counts that itself at the end of each turn (tool
+  definitions, skills, memory files, messages, and the room it keeps free for
+  summarizing). For Flixa and the API-key providers the app estimates the shares from the
+  conversation's text (system prompt, tool definitions, your messages, replies, reasoning,
+  tool calls and results, images). Codex only says how much of its last request was read
+  from its cache, was new, and was written; ACP agents give no breakdown. Flixa summarizes the earlier
+  conversation by itself at 200K tokens, so its ring fills toward that size; Settings →
+  Providers → Deni AI Flixa → **Summarize at** changes it (100K to 800K; a model with a
+  smaller context window is summarized at 80% of it). Codex, Claude Code, and ACP agents
+  manage their own context (an ACP agent shows a ring only if it reports its usage). The
+  API-key providers summarize nothing: a thread that fills its model's window fails, so
+  start a new one before that. Where a provider's model list gives no window (OpenAI,
+  OpenAI-compatible servers), the token count is shown alone.
+- **Side by side**: right-click a thread in the sidebar and choose **Open to the side**, or
+  click it with `Ctrl/Cmd` held, to show it beside the thread (or new thread) in view. Both
+  run and take messages on their own. The changes panel and the git controls follow the
+  left pane; selecting the right pane's thread in the sidebar moves it there. Drag
+  the border between the panes to change their widths (or focus it and use the arrow
+  keys; a double-click makes them equal again); the widths are remembered. The pane
+  closes with its **×**, and is not kept across restarts.
+- **Deni AI usage**: with a Flixa thread open, the top bar's meter shows the plan's pool
+  with one color per product (Flixa, Deni AI chat, Deni Run); hover it for each one's
+  amount. Settings → Providers → Deni AI Flixa lists them under the bar. A server that
+  does not report the split shows the total alone.
+- **Plan usage**: with a Codex or Claude Code thread open, the top bar shows how much of
+  the plan's limits the account has used (the 5-hour and the weekly one); hover it for
+  when each resets. Codex reads it from OpenAI with its own ChatGPT sign-in when the
+  thread is shown and when a run starts or ends. Claude Code sends it with its replies, so
+  it appears after the first turn since the app started; nothing is requested for it. An
+  account on an API key has no plan limits, and shows none.
+- **Compaction**: when Flixa, Codex, Claude Code, or an ACP agent summarizes the earlier
+  conversation, a line across the reply shows where, with the context's size before and
+  after when the provider reports them. Flixa's line (and an ACP agent's, if it sends one)
+  opens to show the summary. The messages above the line stay in the transcript; the model
+  works from the summary from there on.
 - **Drafts and history**: unsent text is kept per thread and per project. In an empty box,
   Up and Down step through the thread's earlier prompts.
 - **Files**: type `@` in the message box to search the project's files (git's list when the
@@ -133,7 +172,11 @@ Settings (`Ctrl/Cmd+,`) has eight tabs:
   text-editing combinations (copy, paste, undo, select all) cannot be taken.
 - **Git**: per-turn snapshots (turn them off and new turns have no **Changes** and cannot
   restore files on rewind), and ignoring whitespace in the changes panel.
-- **Providers**: Deni AI Flixa, Codex, Claude Code, and ACP agents.
+- **Providers**: Deni AI Flixa, Codex, Claude Code, and ACP agents. Each provider can be
+  given a name of your own (**Name** on its page, **Rename** on an ACP agent): the model
+  menu, threads, and replies then show it, earlier threads included. Renaming changes
+  nothing else and ends nothing the provider has running; **Reset** brings a built-in
+  provider's own name back.
 - **API keys**: Anthropic, OpenAI, Google Gemini, OpenRouter, and OpenAI-compatible servers.
 - **Licenses**: the app's MIT license, and every open-source package shipped with it with
   its license text. The list is written when the app is built (`dist/licenses.json`), from
@@ -246,6 +289,13 @@ pnpm --filter @deniai/flixa-app build      # dist/ (renderer, main, preload)
 pnpm --filter @deniai/flixa-app start      # run the built app
 pnpm --filter @deniai/flixa-app package    # installers in release/ (not signed)
 ```
+
+A run from the source tree (`dev`, `start`) keeps its settings, threads, and sign-ins in a
+data folder of its own, the installed app's with ` Dev` after its name (on Windows
+`%APPDATA%\Deni AI Flixa App Dev`), so it runs beside an installed build without either
+changing the other's data. Sign-ins and keys are not shared: set the development copy up
+once. `FLIXA_APP_DATA_DIR=<folder>` names the data folder outright, for one more copy
+beside those (it works in an installed build too).
 
 Environment overrides, as in the CLI: `FLIXA_BASE_URL`, `FLIXA_API_KEY`, `ANTHROPIC_API_KEY`,
 `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`.

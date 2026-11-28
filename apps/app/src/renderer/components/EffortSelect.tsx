@@ -122,7 +122,7 @@ export function EffortSelect(props: {
         aria-label={`Reasoning effort: ${label}`}
         aria-haspopup="dialog"
         aria-expanded={open}
-        title="Reasoning effort"
+        data-tooltip="Reasoning effort"
         onClick={toggle}
         className={`flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-[12px] hover:bg-hover hover:text-fg ${
           open ? "bg-hover text-fg" : "text-dim"
@@ -156,7 +156,7 @@ export function EffortSelect(props: {
               Effort <span className="font-semibold text-fg">{label}</span>
             </p>
             <span
-              title="Higher effort lets the model think longer: slower, and better on hard tasks."
+              data-tooltip="Higher effort lets the model think longer: slower, and better on hard tasks."
               className="flex h-4 w-4 items-center justify-center rounded-full border border-line-strong text-[10px] leading-none text-faint"
             >
               ?

@@ -35,6 +35,7 @@ import type { RunImage } from "../attachments";
 import { buildAgentInstructions } from "../prompts";
 import type { Secrets } from "../secrets";
 import { FLIXA_APPROVAL_MODES } from "./approval";
+import { modelMessagesContextParts } from "./context-parts";
 import { detectReasoning } from "./reasoning";
 import { ThreadShells } from "./shells";
 import { SteerInbox } from "./steer";
@@ -94,7 +95,10 @@ async function getJson(url: string, headers: Record<string, string>): Promise<un
   return response.json();
 }
 
-/** `{ data: [{ id, name? | display_name? }] }`, the shape OpenAI-style APIs return. */
+/**
+ * `{ data: [{ id, name? | display_name? }] }`, the shape OpenAI-style APIs return. The
+ * context window is read where the list has it (`context_length`, `max_input_tokens`).
+ */
 function parseModelList(
   provider: ApiProviderId,
   payload: unknown,
@@ -108,14 +112,21 @@ function parseModelList(
     const label = labelKeys
       .map((key) => entry[key])
       .find((value): value is string => typeof value === "string" && value.length > 0);
+    const contextWindow = positiveNumber(entry["context_length"] ?? entry["max_input_tokens"]);
     return [
       {
         id: entry["id"],
         label: label ?? entry["id"],
         reasoning: detectReasoning(provider, entry["id"], entry),
+        ...(contextWindow === undefined ? {} : { contextWindow }),
       },
     ];
   });
+}
+
+/** A token limit from a model list; undefined when the list gives none. */
+function positiveNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
 const SPECS: Readonly<Record<ApiProviderId, ApiProviderSpec>> = {
@@ -182,7 +193,15 @@ const SPECS: Readonly<Record<ApiProviderId, ApiProviderSpec>> = {
         }
         const id = entry["name"].slice("models/".length);
         const label = typeof entry["displayName"] === "string" ? entry["displayName"] : id;
-        return [{ id, label, reasoning: detectReasoning("google", id, entry) }];
+        const contextWindow = positiveNumber(entry["inputTokenLimit"]);
+        return [
+          {
+            id,
+            label,
+            reasoning: detectReasoning("google", id, entry),
+            ...(contextWindow === undefined ? {} : { contextWindow }),
+          },
+        ];
       });
     },
     fallbackModels: [{ id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" }],
@@ -267,7 +286,7 @@ function userMessage(text: string, images: readonly RunImage[]): ModelMessage {
 export class ApiProvider implements Provider {
   readonly kind = "api" as const;
   readonly id: ApiProviderId | ExtraProviderId;
-  readonly label: string;
+  label: string;
   private readonly spec: ApiProviderSpec;
   private readonly shells = new ThreadShells();
   private readonly inbox = new SteerInbox();
@@ -428,10 +447,26 @@ export class ApiProvider implements Provider {
       "base64",
     );
     let messages: ModelMessage[] = [...history, userMessage(context.prompt, context.images)];
-    const outcome = (status: RunOutcome["status"]): RunOutcome => ({
-      state: { ...context.state, apiMessages: context.imageRefs.dehydrate(messages) },
-      status,
-    });
+    const outcome = (status: RunOutcome["status"]): RunOutcome => {
+      // What the conversation holds now, by kind of content: for the context meter.
+      context.emit({
+        type: "usage",
+        contextParts: modelMessagesContextParts({
+          messages,
+          system,
+          tools: agentTools.map(({ name, description, parameters }) => ({
+            name,
+            description,
+            parameters,
+          })),
+        }),
+        contextPartsEstimated: true,
+      });
+      return {
+        state: { ...context.state, apiMessages: context.imageRefs.dehydrate(messages) },
+        status,
+      };
+    };
     /** Add the messages sent to this turn meanwhile. False when there were none. */
     const takeSteers = (): boolean => {
       const steers = this.inbox.take(thread.id);
@@ -491,6 +526,11 @@ export class ApiProvider implements Provider {
                 type: "usage",
                 inputTokens: part.usage.inputTokens,
                 outputTokens: part.usage.outputTokens,
+                // The reply is part of the next request.
+                contextTokens:
+                  part.usage.inputTokens === undefined
+                    ? undefined
+                    : part.usage.inputTokens + (part.usage.outputTokens ?? 0),
               });
               break;
             case "error":

@@ -17,6 +17,10 @@ import {
   APPROVAL_LEVELS,
   effortKey,
   CHAT_WIDTHS,
+  COMPACT_SIZES,
+  MAX_PROVIDER_NAME_LENGTH,
+  isBuiltinProviderId,
+  type ProviderNames,
   SEND_SHORTCUTS,
   UI_SCALES,
   isAgentProvider,
@@ -163,7 +167,30 @@ const SETTINGS_KEYS: ReadonlySet<keyof Settings> = new Set([
   "showUsage",
   "turnSnapshots",
   "diffIgnoreWhitespace",
+  "flixaCompactAt",
+  "providerNames",
 ]);
+
+/** Names for built-in providers from the renderer; an empty one means the provider's label. */
+function cleanProviderNames(value: unknown): ProviderNames {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new TypeError("providerNames must map providers to names.");
+  }
+  const names: ProviderNames = {};
+  for (const [id, name] of Object.entries(value)) {
+    if (!isBuiltinProviderId(id) || typeof name !== "string") {
+      throw new TypeError("providerNames must map the built-in providers to names.");
+    }
+    const trimmed = name.trim();
+    if (trimmed.length > MAX_PROVIDER_NAME_LENGTH) {
+      throw new TypeError("A provider name is too long.");
+    }
+    if (trimmed) {
+      names[id] = trimmed;
+    }
+  }
+  return names;
+}
 
 /** A map of remembered choices from the renderer: short strings only. */
 function assertChoiceMap(value: unknown, name: string): asserts value is Record<string, string> {
@@ -414,6 +441,12 @@ export function registerIpc(deps: IpcDependencies): void {
       }
       if (clean.uiScale !== undefined) assertOneOf(clean.uiScale, UI_SCALES, "interface scale");
       if (clean.chatWidth !== undefined) assertOneOf(clean.chatWidth, CHAT_WIDTHS, "chat width");
+      if (clean.providerNames !== undefined) {
+        clean.providerNames = cleanProviderNames(clean.providerNames);
+      }
+      if (clean.flixaCompactAt !== undefined) {
+        assertOneOf(clean.flixaCompactAt, COMPACT_SIZES, "compaction size");
+      }
       if (clean.preferredEditor !== undefined) {
         assertString(clean.preferredEditor, "preferredEditor");
       }
@@ -790,7 +823,14 @@ export function registerIpc(deps: IpcDependencies): void {
       return (await providers.get(provider)).listModels({ projectPath: project?.path });
     },
     startFlixaLogin: async () => {
-      void deps.flixa.startLogin(deps.pushFlixaLogin);
+      void deps.flixa.startLogin((event) => {
+        // The key is saved by now: the status, the models, and the usage are read again,
+        // or the window would go on showing the provider as signed out.
+        if (event.type === "done" && event.ok) {
+          deps.providersChanged();
+        }
+        deps.pushFlixaLogin(event);
+      });
     },
     cancelFlixaLogin: async () => {
       deps.flixa.cancelLogin();
@@ -800,6 +840,10 @@ export function registerIpc(deps: IpcDependencies): void {
       deps.providersChanged();
     },
     flixaUsage: () => deps.flixa.usage(),
+    agentUsage: async (provider) => {
+      assertProvider(provider);
+      return (await (await deps.providers.get(provider)).planUsage?.()) ?? null;
+    },
     startCodexLogin: async (provider) => {
       const login = await (await codexProvider(provider)).startLogin();
       await shell.openExternal(login.authUrl);

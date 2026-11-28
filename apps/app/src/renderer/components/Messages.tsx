@@ -4,6 +4,7 @@ import type {
   AssistantMessage,
   AssistantPart,
   ChatMessage,
+  CompactionPart,
   ImageAttachment,
   ToolPart,
 } from "../../shared/types";
@@ -11,7 +12,7 @@ import { api } from "../lib/api";
 import { formatTokens } from "../lib/format";
 import { MARKDOWN_PLUGINS } from "../lib/markdown";
 import { usePresence } from "../lib/use-presence";
-import { SettingsContext } from "../lib/settings";
+import { SettingsContext, useProviderLabel } from "../lib/settings";
 import { CopyButton } from "./CopyButton";
 import { GitContext } from "./GitControls";
 import {
@@ -172,6 +173,69 @@ function Reasoning({ text, live }: { text: string; live: boolean }) {
   );
 }
 
+/**
+ * Where the earlier conversation was summarized: a line across the reply, since what the
+ * model knows of everything above it is the summary from here on.
+ */
+function Compaction({ part }: { part: CompactionPart }) {
+  const [open, setOpen] = useState(false);
+  const { tokensBefore: before, tokensAfter: after } = part;
+  const sizes =
+    before !== undefined && after !== undefined
+      ? `${formatTokens(before)} → ${formatTokens(after)} tokens`
+      : before !== undefined
+        ? `from ${formatTokens(before)} tokens`
+        : after !== undefined
+          ? `to ${formatTokens(after)} tokens`
+          : null;
+  const label =
+    part.status === "running"
+      ? "Summarizing the conversation…"
+      : part.status === "failed"
+        ? "The conversation could not be summarized"
+        : "Conversation summarized";
+  const summary = part.status === "done" ? part.summary?.trim() : undefined;
+  const text = (
+    <>
+      <span className={part.status === "running" ? "shimmer" : ""}>{label}</span>
+      {sizes && part.status !== "failed" ? <span className="text-faint"> · {sizes}</span> : null}
+    </>
+  );
+  return (
+    <div className="text-[12px] text-dim">
+      <div className="flex items-center gap-3">
+        <span className="h-px flex-1 bg-line" />
+        {summary ? (
+          <button
+            type="button"
+            onClick={() => setOpen((value) => !value)}
+            aria-expanded={open}
+            className="flex h-6 items-center gap-1 rounded-md px-1 hover:text-fg"
+          >
+            <span>{text}</span>
+            <ChevronRightIcon
+              className={`h-3 w-3 text-faint transition-transform ${open ? "rotate-90" : ""}`}
+            />
+          </button>
+        ) : (
+          <span className="flex h-6 items-center" role="status">
+            {text}
+          </span>
+        )}
+        <span className="h-px flex-1 bg-line" />
+      </div>
+      {part.status === "failed" && part.note ? (
+        <p className="mt-1 text-center text-faint">{part.note}</p>
+      ) : null}
+      {open && summary ? (
+        <p className="mt-1.5 border-l-2 border-line pl-3 text-[13px] leading-relaxed whitespace-pre-wrap">
+          {summary}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 /** A run of tool calls. With `fold`, a finished run is one line that opens the list. */
 function ToolGroup({ parts, fold }: { parts: ToolPart[]; fold: boolean }) {
   const [open, setOpen] = useState(false);
@@ -266,7 +330,7 @@ function AttachedImage({ threadId, image }: { threadId: string; image: ImageAtta
     return (
       <span
         className="flex h-24 w-24 items-center justify-center rounded-xl border border-line bg-raised px-2 text-center text-[11px] text-faint"
-        title={image.name}
+        data-tooltip={image.name}
       >
         {url === null ? "Image not found" : ""}
       </span>
@@ -277,7 +341,7 @@ function AttachedImage({ threadId, image }: { threadId: string; image: ImageAtta
       <button
         type="button"
         aria-label={`View ${image.name}`}
-        title={image.name}
+        data-tooltip={image.name}
         onClick={() => setZoomed(true)}
         className="overflow-hidden rounded-xl border border-line"
       >
@@ -323,8 +387,9 @@ function AssistantBlock({ threadId, message }: { threadId: string; message: Assi
   const lastIndex = message.parts.length - 1;
   const git = useContext(GitContext);
   const settings = useContext(SettingsContext);
+  const providerLabel = useProviderLabel();
   const { before, after } = message.checkpoint ?? {};
-  const changedFiles = Boolean(before && after && before !== after);
+  const changedFiles = git.turnChanges !== false && Boolean(before && after && before !== after);
   return (
     <div className="flex flex-col gap-3">
       {groupParts(message.parts).map((block) => {
@@ -360,6 +425,9 @@ function AssistantBlock({ threadId, message }: { threadId: string; message: Assi
               ) : null}
             </div>
           );
+        }
+        if (block.part.type === "compaction") {
+          return <Compaction key={block.index} part={block.part} />;
         }
         if (block.part.type === "reasoning" && !settings.showReasoning) {
           // While the model is only thinking, there would otherwise be nothing to see.
@@ -399,14 +467,14 @@ function AssistantBlock({ threadId, message }: { threadId: string; message: Assi
           ) : null}
           <span
             className="text-[11px] text-faint"
-            title={
+            data-tooltip={
               message.usage?.inputTokens === undefined || !settings.showUsage
                 ? undefined
                 : "Token counts are for the turn's last model call."
             }
           >
             {message.status === "cancelled" ? "Stopped · " : ""}
-            {message.providerLabel ?? message.provider} · {message.model}
+            {providerLabel(message.provider, message.providerLabel)} · {message.model}
             {settings.showUsage && message.usage?.inputTokens !== undefined
               ? ` · ${formatTokens(message.usage.inputTokens)} in`
               : ""}
@@ -421,7 +489,7 @@ function AssistantBlock({ threadId, message }: { threadId: string; message: Assi
             <button
               type="button"
               onClick={() => git.showTurn(message.id)}
-              title="Show what this turn changed"
+              data-tooltip="Show what this turn changed"
               className="flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-dim hover:bg-hover hover:text-fg"
             >
               <DiffIcon className="h-3 w-3" />
@@ -483,7 +551,7 @@ export function MessageList({
                       <button
                         type="button"
                         aria-label="Rewind to this message"
-                        title="Rewind to this message…"
+                        data-tooltip="Rewind to this message…"
                         onClick={() => onRewind(message.id)}
                         className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-faint opacity-0 group-focus-within/user:opacity-100 group-hover/user:opacity-100 hover:bg-hover hover:text-fg"
                       >
@@ -516,7 +584,7 @@ export function MessageList({
         <button
           type="button"
           aria-label="Scroll to the latest message"
-          title="Scroll to bottom"
+          data-tooltip="Scroll to bottom"
           onClick={() => {
             stickRef.current = true;
             endRef.current?.scrollIntoView({ block: "end", behavior: "smooth" });

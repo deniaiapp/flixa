@@ -16,6 +16,11 @@ export interface GitUi {
   togglePanel: () => void;
   /** Open the diff panel on what one turn changed. */
   showTurn: (messageId: string) => void;
+  /**
+   * False in the pane beside the main one: the changes panel shows the main pane's project
+   * and thread, so a turn there has no "Changes".
+   */
+  turnChanges?: boolean;
   /** Open the panel on the repository's pull requests (read from GitHub then, not before). */
   showPullRequests: () => void;
   onError: (error: unknown) => void;
@@ -90,7 +95,7 @@ export function GitControls() {
       <button
         type="button"
         aria-label="Show pull requests"
-        title="Pull requests"
+        data-tooltip="Pull requests"
         onClick={git.showPullRequests}
         className="flex h-7 shrink-0 items-center rounded-md px-2 text-dim hover:bg-hover hover:text-fg"
       >
@@ -100,7 +105,7 @@ export function GitControls() {
         type="button"
         aria-label={git.panelOpen ? "Hide changes" : "Show changes"}
         aria-pressed={git.panelOpen}
-        title={`${git.panelOpen ? "Hide" : "Show"} changes${shortcutSuffix(diffKeys)}`}
+        data-tooltip={`${git.panelOpen ? "Hide" : "Show"} changes${shortcutSuffix(diffKeys)}`}
         onClick={git.togglePanel}
         className={`flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[12px] hover:bg-hover hover:text-fg ${
           git.panelOpen ? "bg-hover text-fg" : "text-dim"

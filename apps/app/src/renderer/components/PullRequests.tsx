@@ -214,14 +214,14 @@ function Checks({ checks }: { checks: PullRequestCheck[] }) {
           {checks.map((check, index) => (
             <li key={`${check.name}:${index}`} className="flex h-8 items-center gap-2 px-2.5">
               <CheckMark state={check.state} />
-              <span className="min-w-0 flex-1 truncate" title={check.name}>
+              <span className="min-w-0 flex-1 truncate" data-tooltip={check.name}>
                 {check.name}
               </span>
               {check.url ? (
                 <button
                   type="button"
                   aria-label={`Open ${check.name} in the browser`}
-                  title="Open in the browser"
+                  data-tooltip="Open in the browser"
                   onClick={() => void api.openExternal(check.url ?? "")}
                   className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-dim hover:bg-hover hover:text-fg"
                 >

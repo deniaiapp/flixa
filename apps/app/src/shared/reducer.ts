@@ -47,6 +47,30 @@ export function applyRunEvent(message: AssistantMessage, event: RunEvent): Assis
           },
         ],
       };
+    case "compaction": {
+      const { type: _type, ...compaction } = event;
+      const known = message.parts.some(
+        (part) => part.type === "compaction" && part.id === event.id,
+      );
+      if (!known) {
+        return { ...message, parts: [...message.parts, { type: "compaction", ...compaction }] };
+      }
+      return {
+        ...message,
+        parts: message.parts.map((part) =>
+          part.type === "compaction" && part.id === event.id
+            ? {
+                ...part,
+                status: event.status,
+                tokensBefore: event.tokensBefore ?? part.tokensBefore,
+                tokensAfter: event.tokensAfter ?? part.tokensAfter,
+                summary: event.summary ?? part.summary,
+                note: event.note ?? part.note,
+              }
+            : part,
+        ),
+      };
+    }
     case "text_delta":
     case "reasoning_delta":
       // Thinking a provider keeps to itself arrives as empty deltas; they are not a part.
@@ -148,6 +172,13 @@ export function applyRunEvent(message: AssistantMessage, event: RunEvent): Assis
           inputTokens: event.inputTokens ?? message.usage?.inputTokens,
           outputTokens: event.outputTokens ?? message.usage?.outputTokens,
           costUsd: event.costUsd ?? message.usage?.costUsd,
+          contextTokens: event.contextTokens ?? message.usage?.contextTokens,
+          contextWindow: event.contextWindow ?? message.usage?.contextWindow,
+          contextParts: event.contextParts ?? message.usage?.contextParts,
+          contextPartsEstimated:
+            event.contextParts === undefined
+              ? message.usage?.contextPartsEstimated
+              : event.contextPartsEstimated,
         },
       };
     case "run_finished":
@@ -156,16 +187,24 @@ export function applyRunEvent(message: AssistantMessage, event: RunEvent): Assis
         status: event.status,
         error: event.error,
         // A run that stops while a tool waits or runs leaves that tool unfinished.
-        parts: message.parts.map((part) =>
-          part.type === "tool" && (part.status === "running" || part.status === "pending_approval")
-            ? {
-                ...part,
-                status: event.status === "completed" ? "done" : "failed",
-                approvalId: undefined,
-                writing: undefined,
-              }
-            : part,
-        ),
+        parts: message.parts.map((part) => {
+          if (
+            part.type === "tool" &&
+            (part.status === "running" || part.status === "pending_approval")
+          ) {
+            return {
+              ...part,
+              status: event.status === "completed" ? "done" : "failed",
+              approvalId: undefined,
+              writing: undefined,
+            };
+          }
+          // The same goes for a compaction that was under way.
+          if (part.type === "compaction" && part.status === "running") {
+            return { ...part, status: event.status === "completed" ? "done" : "failed" };
+          }
+          return part;
+        }),
       };
   }
 }

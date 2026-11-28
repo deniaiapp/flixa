@@ -2,12 +2,17 @@ import { describe, expect, it } from "vitest";
 import type { Project, Thread, ThreadEvent } from "../shared/types";
 import type { ProviderRegistry } from "./providers/registry";
 import type { Provider, RunContext, RunOutcome, SteerMessage } from "./providers/types";
+import type { Attachments } from "./attachments";
 import { RunManager, type RunNotice } from "./runs";
 import type { Store, StoredThread } from "./store";
 
 const project: Project = { id: "p", name: "p", path: "/p", createdAt: 0 };
 
-function setup(snapshot?: () => Promise<string | null>, generateTitle?: Provider["generateTitle"]) {
+function setup(
+  snapshot?: () => Promise<string | null>,
+  generateTitle?: Provider["generateTitle"],
+  attachments?: Attachments,
+) {
   const thread: Thread = {
     id: "t",
     projectId: "p",
@@ -53,7 +58,7 @@ function setup(snapshot?: () => Promise<string | null>, generateTitle?: Provider
     () => undefined,
     (notice) => notices.push(notice),
     snapshot,
-    undefined,
+    attachments,
     async () => true,
   );
   const prompts = () =>
@@ -84,6 +89,45 @@ describe("RunManager queue", () => {
     expect(notices).toEqual([
       { kind: "finished", threadId: "t", title: "first", status: "completed" },
     ]);
+  });
+
+  it("sends everything queued during a run together, as one message", async () => {
+    const { runs, pending, prompts, thread } = setup();
+    await runs.submit("t", "first");
+    await runs.submit("t", "second");
+    await runs.submit("t", "third");
+
+    pending[0]!.finish({ state: {}, status: "completed" });
+    await settle();
+    expect(runs.queued("t")).toEqual([]);
+    expect(prompts()).toEqual(["first", "second\n\nthird"]);
+    expect(pending).toHaveLength(2);
+    expect(pending[1]!.context.prompt).toBe("second\n\nthird");
+    expect(thread.messages.filter((message) => message.role === "user")).toHaveLength(2);
+  });
+
+  it("keeps a queued message for the next turn when its images no longer fit", async () => {
+    // Images that need no files: nothing is read from disk.
+    const attachments = {
+      refs: () => ({ add: () => undefined }),
+      load: async () => [],
+    } as unknown as Attachments;
+    const { runs, pending, prompts } = setup(undefined, undefined, attachments);
+    const images = (count: number, name: string) =>
+      Array.from({ length: count }, (_, index) => ({
+        id: `${name}${index}`,
+        name: `${name}${index}.png`,
+        mediaType: "image/png",
+        size: 1,
+      }));
+    await runs.submit("t", "first");
+    await runs.submit("t", "second", images(5, "a"));
+    await runs.submit("t", "third", images(5, "b"));
+
+    pending[0]!.finish({ state: {}, status: "completed" });
+    await settle();
+    expect(prompts()).toEqual(["first", "second"]);
+    expect(runs.queued("t").map((message) => message.text)).toEqual(["third"]);
   });
 
   it("keeps the queue when the run fails, and sends a message on request", async () => {

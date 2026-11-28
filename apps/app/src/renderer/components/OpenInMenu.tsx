@@ -68,7 +68,7 @@ export function OpenInMenu({
         aria-label="Open project in…"
         aria-haspopup="menu"
         aria-expanded={open}
-        title={
+        data-tooltip={
           openKeys ? `Open project in… (${openKeys} opens the last one used)` : "Open project in…"
         }
         onClick={() => setOpen((value) => !value)}

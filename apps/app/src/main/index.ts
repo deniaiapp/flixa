@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { app, BrowserWindow, nativeTheme, Notification, session, shell } from "electron";
 import { PUSH_CHANNELS } from "../shared/ipc";
@@ -32,6 +32,17 @@ const PRELOAD_FILE = join(import.meta.dirname, "../preload/index.cjs");
 // No telemetry: Electron reports nothing unless its crash reporter is started (it never
 // is), there is no auto-updater, and spellcheck is off (see webPreferences) because
 // Chromium downloads its dictionaries from Google's CDN.
+
+// A run from the source tree (`pnpm dev`, `pnpm start`) keeps its data beside the installed
+// app's, in a folder of its own: the two then run at the same time (the single-instance lock
+// is per data folder) and neither changes the other's settings, threads, or sign-ins.
+// `FLIXA_APP_DATA_DIR` names the folder outright, for either kind of run.
+const DATA_DIR_OVERRIDE = process.env["FLIXA_APP_DATA_DIR"]?.trim();
+if (DATA_DIR_OVERRIDE) {
+  app.setPath("userData", resolve(DATA_DIR_OVERRIDE));
+} else if (!app.isPackaged) {
+  app.setPath("userData", `${app.getPath("userData")} Dev`);
+}
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -187,7 +198,11 @@ async function main(): Promise<void> {
     (id: ProviderId): EnvSource =>
     () =>
       readProviderEnv(secrets, id);
-  const flixa = new FlixaProvider(secrets, app.getVersion());
+  const flixa = new FlixaProvider(
+    secrets,
+    app.getVersion(),
+    async () => (await settings()).flixaCompactAt,
+  );
   const codex = new CodexProvider(
     async () => (await settings()).codexPath,
     app.getVersion(),

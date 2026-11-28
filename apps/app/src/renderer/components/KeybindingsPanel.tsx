@@ -93,7 +93,7 @@ export function KeybindingsPanel({ overrides, onChange }: KeybindingsPanelProps)
                 <button
                   type="button"
                   onClick={() => assign(action.id, action.default)}
-                  title={`Back to ${formatBinding(action.default, IS_MAC)}`}
+                  data-tooltip={`Back to ${formatBinding(action.default, IS_MAC)}`}
                   className="h-7 shrink-0 rounded-md px-2 text-[12px] text-dim hover:bg-hover hover:text-fg"
                 >
                   Reset
@@ -148,7 +148,7 @@ export function KeybindingsPanel({ overrides, onChange }: KeybindingsPanelProps)
               <button
                 type="button"
                 aria-label={`Remove the shortcut of ${action.label}`}
-                title="Remove shortcut"
+                data-tooltip="Remove shortcut"
                 disabled={binding === null}
                 onClick={() => {
                   setMoved(null);

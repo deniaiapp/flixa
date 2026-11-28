@@ -11,28 +11,37 @@ import {
 import {
   CORE_TOOLS,
   createResponse,
-  DEFAULT_COMPACT_TOKEN_THRESHOLD,
   reviewCommandSafety,
   runAgentLoop,
+  toFunctionToolDefinition,
   type AgentEvent,
   type ResponsesClientConfig,
 } from "@deniai/flixa-core";
 import { createNodeToolHost } from "@deniai/flixa-core/node";
-import type { FlixaLoginEvent, FlixaUsage, ModelOption, ProviderStatus } from "../../shared/types";
+import {
+  DEFAULT_SETTINGS,
+  flixaCompactThreshold,
+  type FlixaLoginEvent,
+  type FlixaUsage,
+  type ModelOption,
+  type ProviderStatus,
+} from "../../shared/types";
 import { buildAgentInstructions } from "../prompts";
 import type { Secrets } from "../secrets";
 import { FLIXA_APPROVAL_MODES } from "./approval";
+import { responsesContextParts } from "./context-parts";
 import { toDataUrl, type RunImage } from "../attachments";
 import { cleanTitle, TITLE_INSTRUCTIONS, titleRequest } from "../titles";
 import { ThreadShells } from "./shells";
 import { SteerInbox } from "./steer";
-import type {
-  Provider,
-  ProviderHost,
-  RunContext,
-  RunOutcome,
-  SteerMessage,
-  TitleRequest,
+import {
+  errorMessage,
+  type Provider,
+  type ProviderHost,
+  type RunContext,
+  type RunOutcome,
+  type SteerMessage,
+  type TitleRequest,
 } from "./types";
 
 /**
@@ -46,15 +55,19 @@ export const FLIXA_LIGHT_MODELS: readonly string[] = [
 
 export class FlixaProvider implements Provider {
   readonly id = "flixa" as const;
-  readonly label = "Deni AI Flixa";
+  label = "Deni AI Flixa";
   readonly kind = "flixa" as const;
   private login: AbortController | null = null;
   private readonly shells = new ThreadShells();
   private readonly inbox = new SteerInbox();
+  /** Each model's context window, from the model list last read. */
+  private windows: Map<string, number> | null = null;
 
   constructor(
     private readonly secrets: Secrets,
     private readonly version: string,
+    /** The size at which a conversation is summarized (`Settings.flixaCompactAt`). */
+    private readonly compactAt: () => Promise<number> = async () => DEFAULT_SETTINGS.flixaCompactAt,
   ) {}
 
   private headers(): Record<string, string> {
@@ -76,6 +89,11 @@ export class FlixaProvider implements Provider {
       apiKey: (await this.apiKey()) ?? undefined,
       headers: this.headers(),
     });
+    this.windows = new Map(
+      models.flatMap((model) =>
+        model.contextWindow ? [[model.id, model.contextWindow] as const] : [],
+      ),
+    );
     // The server lists the default model first-class; keep it at the top.
     return models
       .toSorted((a, b) => Number(b.default) - Number(a.default))
@@ -117,6 +135,15 @@ export class FlixaProvider implements Provider {
         limit === null || limit <= 0 ? null : Math.max(0, Math.min(100, (used / limit) * 100)),
       periodEnd: summary?.periodEnd ?? info.periodEnd,
       maxModeEnabled: info.maxModeEnabled,
+      ...(summary?.products
+        ? {
+            products: {
+              chat: usageUnitsToUsd(summary.products.chat),
+              flixa: usageUnitsToUsd(summary.products.flixa),
+              run: usageUnitsToUsd(summary.products.run),
+            },
+          }
+        : {}),
     };
   }
 
@@ -202,6 +229,18 @@ export class FlixaProvider implements Provider {
     }
   }
 
+  /**
+   * Where the model's conversation is summarized: the size from Settings, or less for a
+   * model whose context window does not hold that much.
+   */
+  private async compactThreshold(model: string): Promise<number> {
+    if (!this.windows) {
+      // The model list was not read yet in this session; the size alone decides if it fails.
+      await this.listModels().catch(() => undefined);
+    }
+    return flixaCompactThreshold(await this.compactAt(), this.windows?.get(model));
+  }
+
   private async turn(context: RunContext): Promise<RunOutcome> {
     const apiKey = await this.apiKey();
     if (!apiKey) {
@@ -218,13 +257,18 @@ export class FlixaProvider implements Provider {
     const history = await context.imageRefs.hydrate(context.state.flixaItems ?? [], "dataUrl");
     /** Messages the loop took from the inbox, until it reports them in the conversation. */
     const taken: string[] = [];
+    const thresholdTokens = await this.compactThreshold(thread.model);
+    const instructions = await buildAgentInstructions(project.path, project.extraPaths);
+    const tools = [...CORE_TOOLS, ...this.shells.tools(thread.id)];
+    /** Compactions of this turn so far; each one's number is its id in the reply. */
+    let compactions = 0;
 
     const result = await runAgentLoop({
       client,
       model: thread.model,
-      instructions: await buildAgentInstructions(project.path, project.extraPaths),
+      instructions,
       input: [...history, userItem(context.prompt, context.images)],
-      tools: [...CORE_TOOLS, ...this.shells.tools(thread.id)],
+      tools,
       host,
       pendingInput: () => {
         const messages = this.inbox.take(thread.id);
@@ -246,18 +290,63 @@ export class FlixaProvider implements Provider {
           reason: request.modelReason,
           signal,
         }),
-      compaction: { thresholdTokens: DEFAULT_COMPACT_TOKEN_THRESHOLD },
+      compaction: { thresholdTokens },
       onEvent: (event) => {
-        if (event.type === "input_added") {
-          for (const id of taken.splice(0)) {
-            context.steered(id);
-          }
-          return;
+        switch (event.type) {
+          case "input_added":
+            for (const id of taken.splice(0)) {
+              context.steered(id);
+            }
+            return;
+          case "compaction_started":
+            compactions += 1;
+            context.emit({
+              type: "compaction",
+              id: `compaction-${compactions}`,
+              status: "running",
+              tokensBefore: event.tokens,
+            });
+            return;
+          case "compacted":
+            context.emit({
+              type: "compaction",
+              id: `compaction-${compactions}`,
+              status: "done",
+              tokensAfter: event.tokensAfter,
+              summary: event.summary,
+            });
+            // An estimate, until the next request's usage says what the summary takes.
+            context.emit({
+              type: "usage",
+              contextTokens: event.tokensAfter,
+              contextWindow: thresholdTokens,
+            });
+            return;
+          case "compaction_failed":
+            // The turn goes on with the whole conversation.
+            context.emit({
+              type: "compaction",
+              id: `compaction-${compactions}`,
+              status: "failed",
+              note: errorMessage(event.error),
+            });
+            return;
+          default:
+            forwardEvent(event, context, thresholdTokens);
         }
-        forwardEvent(event, context);
       },
     });
 
+    // What the conversation holds now, by kind of content: for the context meter.
+    context.emit({
+      type: "usage",
+      contextParts: responsesContextParts({
+        items: result.items,
+        instructions,
+        tools: tools.map(toFunctionToolDefinition),
+      }),
+      contextPartsEstimated: true,
+    });
     return {
       state: { ...context.state, flixaItems: context.imageRefs.dehydrate(result.items) },
       status: result.stopReason === "cancelled" ? "cancelled" : "completed",
@@ -300,7 +389,8 @@ function userItem(text: string, images: readonly RunImage[]): Record<string, unk
   };
 }
 
-function forwardEvent(event: AgentEvent, context: RunContext): void {
+/** `compactAt`: where the conversation is summarized, which is what its context holds. */
+function forwardEvent(event: AgentEvent, context: RunContext, compactAt: number): void {
   switch (event.type) {
     case "text_delta":
       context.emit({ type: "text_delta", delta: event.delta });
@@ -351,6 +441,13 @@ function forwardEvent(event: AgentEvent, context: RunContext): void {
         type: "usage",
         inputTokens: event.usage.input_tokens,
         outputTokens: event.usage.output_tokens,
+        // The reply is part of the next request.
+        contextTokens:
+          event.usage.input_tokens === undefined
+            ? undefined
+            : event.usage.input_tokens + (event.usage.output_tokens ?? 0),
+        // The conversation is summarized at this size, whatever the model's window.
+        contextWindow: compactAt,
       });
       return;
     default:

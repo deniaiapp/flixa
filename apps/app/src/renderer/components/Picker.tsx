@@ -174,7 +174,7 @@ export function Picker<T extends string>(props: PickerProps<T>) {
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
-        title={props.label}
+        data-tooltip={props.label}
         disabled={props.disabled}
         onClick={() => (open ? close(false) : openMenu())}
         className={`flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-[12px] hover:bg-hover hover:text-fg disabled:opacity-50 ${

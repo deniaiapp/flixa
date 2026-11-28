@@ -1,7 +1,15 @@
 import { spawn } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
-import type { ApprovalLevel, ModelOption, ProviderId, ProviderStatus } from "../../shared/types";
+import type {
+  AgentUsage,
+  ApprovalLevel,
+  ModelOption,
+  ProviderId,
+  ProviderStatus,
+} from "../../shared/types";
+import { codexContextParts } from "./context-parts";
+import { codexUsage, currentUsage, mergeUsage } from "./usage";
 import type { RunImage } from "../attachments";
 import { describeLaunch, mergeEnv, resolveCli, type Launch } from "../executables";
 import { RpcError, StdioRpc } from "../jsonrpc";
@@ -161,6 +169,9 @@ class TurnHandler implements TurnSink {
   private readonly outputs = new Map<string, string>();
   private readonly started = new Set<string>();
   private failure: string | null = null;
+  /** Codex reported a compaction as an item, so its older notice of the same is not needed. */
+  private compactionItems = false;
+  private compactions = 0;
   private settle!: (status: "completed" | "cancelled" | "failed") => void;
   readonly done = new Promise<"completed" | "cancelled" | "failed">((resolve) => {
     this.settle = resolve;
@@ -205,14 +216,38 @@ class TurnHandler implements TurnSink {
         this.itemCompleted(params["item"] as CodexItem);
         return;
       case "thread/tokenUsage/updated": {
-        const usage = (
-          params["tokenUsage"] as { last?: { inputTokens?: number; outputTokens?: number } }
-        )?.last;
+        const tokenUsage = params["tokenUsage"] as
+          | {
+              last?: { inputTokens?: number; outputTokens?: number; totalTokens?: number };
+              modelContextWindow?: number | null;
+            }
+          | undefined;
+        const usage = tokenUsage?.last;
         this.context.emit({
           type: "usage",
           inputTokens: usage?.inputTokens,
           outputTokens: usage?.outputTokens,
+          // The last request and its reply: what the thread holds now.
+          contextTokens:
+            usage?.totalTokens ??
+            (usage?.inputTokens === undefined
+              ? undefined
+              : usage.inputTokens + (usage.outputTokens ?? 0)),
+          contextWindow: tokenUsage?.modelContextWindow ?? undefined,
+          contextParts: codexContextParts(usage),
         });
+        return;
+      }
+      // The notice older versions send instead of a `contextCompaction` item.
+      case "thread/compacted": {
+        if (!this.compactionItems) {
+          this.compactions += 1;
+          this.context.emit({
+            type: "compaction",
+            id: `compacted-${this.compactions}`,
+            status: "done",
+          });
+        }
         return;
       }
       case "error": {
@@ -255,6 +290,10 @@ class TurnHandler implements TurnSink {
       case "webSearch":
         this.startTool(item.id, "WebSearch", `Search ${item.query ?? ""}`.trim());
         return;
+      case "contextCompaction":
+        this.compactionItems = true;
+        this.context.emit({ type: "compaction", id: item.id, status: "running" });
+        return;
       default:
         return;
     }
@@ -262,6 +301,10 @@ class TurnHandler implements TurnSink {
 
   private itemCompleted(item: CodexItem): void {
     switch (item.type) {
+      case "contextCompaction":
+        this.compactionItems = true;
+        this.context.emit({ type: "compaction", id: item.id, status: "done" });
+        return;
       case "agentMessage":
         // Without streamed deltas, show the whole message now.
         if (!this.streamedText.has(item.id) && item.text) {
@@ -389,10 +432,12 @@ export function nativeCodexLaunch(launch: Launch, arch: string = process.arch): 
 
 export class CodexProvider implements Provider {
   readonly id: ProviderId;
-  readonly label: string;
+  label: string;
   readonly kind = "agent" as const;
   private readonly userEnv: EnvSource;
   private rpc: StdioRpc | null = null;
+  /** The plan limits Codex last reported. */
+  private rateLimits: AgentUsage | null = null;
   private starting: Promise<StdioRpc> | null = null;
   private readonly loadedThreads = new Set<string>();
   private readonly turns = new Map<string, TurnSink>();
@@ -494,7 +539,14 @@ export class CodexProvider implements Provider {
       return;
     }
     if (method === "account/updated") {
+      // Another account has other limits.
+      this.rateLimits = null;
       this.onAccountChanged();
+      return;
+    }
+    // Codex sends this as its requests are answered; it may leave out what did not change.
+    if (method === "account/rateLimits/updated") {
+      this.rateLimits = mergeUsage(this.rateLimits, codexUsage(params["rateLimits"]));
       return;
     }
     const threadId = params["threadId"];
@@ -544,6 +596,24 @@ export class CodexProvider implements Provider {
     } catch (error) {
       return { state: "unavailable", detail: `Codex did not start: ${errorMessage(error)}` };
     }
+  }
+
+  /**
+   * The ChatGPT plan's limits, read by Codex with its own sign-in. Null with an API key
+   * (no plan limits) and while signed out or not installed.
+   */
+  async planUsage(): Promise<AgentUsage | null> {
+    if (!(await this.launch())) {
+      return null;
+    }
+    try {
+      const rpc = await this.connection();
+      const result = await rpc.request<{ rateLimits?: unknown }>("account/rateLimits/read");
+      this.rateLimits = mergeUsage(this.rateLimits, codexUsage(result.rateLimits));
+    } catch {
+      // What Codex last reported still stands.
+    }
+    return currentUsage(this.rateLimits);
   }
 
   /** Codex's own ChatGPT sign-in: returns the URL to open in the browser. */
@@ -805,6 +875,7 @@ export class CodexProvider implements Provider {
   }
 
   restart(): void {
+    this.rateLimits = null;
     this.dispose();
   }
 

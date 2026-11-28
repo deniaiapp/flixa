@@ -252,6 +252,84 @@ describe("a tool call Claude is still writing", () => {
   });
 });
 
+describe("the context Claude Code reports", () => {
+  it("follows each model request, a compaction, and the model's window", () => {
+    const events: RunEvent[] = [];
+    const context = { emit: (event: RunEvent) => events.push(event) } as unknown as RunContext;
+    const seen = {
+      streamed: new Set<string>(),
+      deniedCalls: new Set<string>(),
+      writing: new Map(),
+      subagentSteps: new Map<string, string[]>(),
+    };
+    const handle = (message: unknown) =>
+      handleMessage(message as SDKMessage, context, seen, "msg_1");
+    const stream = (event: unknown, parent: string | null = null) =>
+      handle({ type: "stream_event", parent_tool_use_id: parent, event });
+
+    stream({
+      type: "message_start",
+      message: {
+        id: "msg_1",
+        model: "claude-opus-5-5",
+        usage: {
+          input_tokens: 10,
+          cache_creation_input_tokens: 200,
+          cache_read_input_tokens: 40_000,
+          output_tokens: 1,
+        },
+      },
+    });
+    // A subagent has a context of its own.
+    stream(
+      {
+        type: "message_start",
+        message: { id: "msg_s", model: "claude-haiku-5-5", usage: { input_tokens: 9_000 } },
+      },
+      "toolu_agent",
+    );
+    stream({ type: "message_delta", delta: {}, usage: { output_tokens: 500 } });
+    handle({ type: "system", subtype: "status", status: "compacting" });
+    handle({
+      type: "system",
+      subtype: "compact_boundary",
+      compact_metadata: { trigger: "auto", pre_tokens: 180_000, post_tokens: 12_000 },
+    });
+    handle({ type: "system", subtype: "status", status: null, compact_result: "success" });
+    handle({
+      type: "result",
+      subtype: "success",
+      usage: { input_tokens: 10, output_tokens: 500 },
+      total_cost_usd: 0.5,
+      modelUsage: {
+        "claude-haiku-5-5": { contextWindow: 200_000 },
+        "claude-opus-5-5[1m]": { contextWindow: 1_000_000 },
+      },
+    });
+
+    expect(events).toEqual([
+      { type: "usage", contextTokens: 40_210 },
+      { type: "usage", contextTokens: 40_710 },
+      { type: "compaction", id: "compaction-1", status: "running" },
+      {
+        type: "compaction",
+        id: "compaction-1",
+        status: "done",
+        tokensBefore: 180_000,
+        tokensAfter: 12_000,
+      },
+      { type: "usage", contextTokens: 12_000 },
+      {
+        type: "usage",
+        inputTokens: 10,
+        outputTokens: 500,
+        costUsd: 0.5,
+        contextWindow: 1_000_000,
+      },
+    ]);
+  });
+});
+
 describe("a subagent at work", () => {
   it("shows its tool calls inside its Agent call, and keeps them above its report", () => {
     const events: RunEvent[] = [];

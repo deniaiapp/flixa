@@ -135,6 +135,44 @@ describe("applyRunEvent", () => {
     ]);
     expect(result.usage).toEqual({ inputTokens: 10, outputTokens: 5, costUsd: 0.01 });
   });
+
+  it("shows a compaction where it began and fills it in as it ends", () => {
+    const result = apply([
+      { type: "text_delta", delta: "Before." },
+      { type: "compaction", id: "c1", status: "running", tokensBefore: 180_000 },
+      { type: "compaction", id: "c1", status: "done", tokensAfter: 12_000, summary: "Summary." },
+      { type: "text_delta", delta: "After." },
+    ]);
+    expect(result.parts).toEqual([
+      { type: "text", text: "Before." },
+      {
+        type: "compaction",
+        id: "c1",
+        status: "done",
+        tokensBefore: 180_000,
+        tokensAfter: 12_000,
+        summary: "Summary.",
+        note: undefined,
+      },
+      { type: "text", text: "After." },
+    ]);
+  });
+
+  it("leaves a compaction unfinished when the run stops during it", () => {
+    const result = apply([
+      { type: "compaction", id: "c1", status: "running" },
+      { type: "run_finished", status: "cancelled" },
+    ]);
+    expect(result.parts[0]).toMatchObject({ type: "compaction", status: "failed" });
+  });
+
+  it("follows the context size as the turn goes on", () => {
+    const result = apply([
+      { type: "usage", contextTokens: 1_000, contextWindow: 200_000 },
+      { type: "usage", inputTokens: 10, contextTokens: 1_500 },
+    ]);
+    expect(result.usage).toMatchObject({ contextTokens: 1_500, contextWindow: 200_000 });
+  });
 });
 
 describe("deriveThreadTitle", () => {

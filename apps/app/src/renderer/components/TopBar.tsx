@@ -15,34 +15,46 @@ export const LayoutContext = createContext<Layout>({
 export const iconButtonClass =
   "flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-dim hover:bg-hover hover:text-fg disabled:opacity-40";
 
-/** The bar above each view. It is also the window's title bar, so it drags the window. */
+/**
+ * The bar above each view. It is also the window's title bar, so it drags the window.
+ *
+ * It is a container (`topbar`) for what it holds: in a narrow pane the usage meters drop
+ * their bars (`@max-[40rem]/topbar`), then they and the project's name go
+ * (`@max-[26rem]/topbar`), so the title and the buttons keep their room.
+ */
 export function TopBar({
   children,
   actions,
+  secondary = false,
 }: {
   children?: ReactNode;
   /** Shown at the right edge, before the window's caption buttons. */
   actions?: ReactNode;
+  /** The bar of the pane beside the main one: the sidebar's button stays with the main pane. */
+  secondary?: boolean;
 }) {
   const { sidebarOpen, toggleSidebar } = useContext(LayoutContext);
   const sidebarKeys = useShortcut("toggleSidebar");
   return (
     <header
-      className={`drag-region titlebar-inset flex h-11 shrink-0 items-center gap-2 border-b border-line pl-3 ${
-        sidebarOpen ? "" : "[.platform-darwin_&]:pl-20"
+      className={`@container/topbar drag-region titlebar-inset flex h-11 shrink-0 items-center gap-2 border-b border-line pl-3 ${
+        sidebarOpen || secondary ? "" : "[.platform-darwin_&]:pl-20"
       }`}
     >
-      <button
-        type="button"
-        onClick={toggleSidebar}
-        aria-label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
-        aria-pressed={sidebarOpen}
-        title={`${sidebarOpen ? "Hide" : "Show"} sidebar${shortcutSuffix(sidebarKeys)}`}
-        className={iconButtonClass}
-      >
-        <PanelLeftIcon />
-      </button>
-      <div className="flex min-w-0 flex-1 items-center gap-2">{children}</div>
+      {secondary ? null : (
+        <button
+          type="button"
+          onClick={toggleSidebar}
+          aria-label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
+          aria-pressed={sidebarOpen}
+          data-tooltip={`${sidebarOpen ? "Hide" : "Show"} sidebar${shortcutSuffix(sidebarKeys)}`}
+          className={iconButtonClass}
+        >
+          <PanelLeftIcon />
+        </button>
+      )}
+      {/* Clipped, so that in a narrow pane a long title never runs under the actions. */}
+      <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">{children}</div>
       {actions}
     </header>
   );

@@ -26,7 +26,7 @@ export function CopyButton({
     <button
       type="button"
       aria-label={copied ? "Copied" : label}
-      title={copied ? "Copied" : label}
+      data-tooltip={copied ? "Copied" : label}
       onClick={() => {
         void api.copyText(getText()).then(
           () => setCopied(true),

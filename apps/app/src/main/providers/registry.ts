@@ -1,8 +1,9 @@
 import {
   BUILTIN_PROVIDER_IDS,
+  BUILTIN_PROVIDER_LABELS,
   isAcpProviderId,
-  isBuiltinProviderId,
   isExtraProviderId,
+  providerLabelOf,
   type AcpAgentConfig,
   type BuiltinProviderId,
   type ExtraProvider,
@@ -13,8 +14,11 @@ import {
 import { AcpProvider } from "./acp";
 import type { EnvSource, Provider, ProviderHost } from "./types";
 
-/** Providers made from Settings, rebuilt when the entry they were made from changes. */
-class ConfiguredProviders<Config extends { id: string }, Made extends Provider> {
+/**
+ * Providers made from Settings, rebuilt when the entry they were made from changes. A new
+ * name alone renames the provider as it is: what it has running goes on.
+ */
+class ConfiguredProviders<Config extends { id: string; name: string }, Made extends Provider> {
   private readonly made = new Map<string, { key: string; provider: Made }>();
 
   constructor(
@@ -28,9 +32,10 @@ class ConfiguredProviders<Config extends { id: string }, Made extends Provider> 
     const seen = new Set<string>();
     const providers = configs.map((config) => {
       seen.add(config.id);
-      const key = JSON.stringify(config);
+      const key = JSON.stringify({ ...config, name: undefined });
       const cached = this.made.get(config.id);
       if (cached && cached.key === key) {
+        cached.provider.label = config.name;
         return cached.provider;
       }
       cached?.provider.dispose?.();
@@ -87,6 +92,9 @@ export class ProviderRegistry {
   /** Each built-in provider followed by the ones added again for it, then the ACP agents. */
   private async all(): Promise<Provider[]> {
     const settings = await this.settings();
+    for (const id of BUILTIN_PROVIDER_IDS) {
+      this.builtins[id].label = providerLabelOf(settings, id) ?? BUILTIN_PROVIDER_LABELS[id];
+    }
     const extras = this.extras.sync(settings.extraProviders);
     const acp = this.acp.sync(settings.acpAgents);
     return [
@@ -108,9 +116,7 @@ export class ProviderRegistry {
   }
 
   async get(id: ProviderId): Promise<Provider> {
-    if (isBuiltinProviderId(id)) {
-      return this.builtins[id];
-    }
+    // Read through `all`, so the provider has the name it has in Settings now.
     const provider = (await this.all()).find((candidate) => candidate.id === id);
     if (provider) {
       return provider;

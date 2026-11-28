@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { PlugIcon } from "./Icons";
 
 /**
@@ -17,6 +18,18 @@ const MARKS: Record<string, string> = {
     "M16.778 1.844v1.919q-.569-.026-1.138-.032-.708-.008-1.415.037c-1.93.126-4.023.728-6.149 2.237-2.911 2.066-2.731 1.95-4.14 2.75-.396.223-1.342.574-2.185.798-.841.225-1.753.333-1.751.333v4.229s.768.108 1.61.333c.842.224 1.789.575 2.185.799 1.41.798 1.228.683 4.14 2.75 2.126 1.509 4.22 2.11 6.148 2.236.88.058 1.716.041 2.555.005v1.918l7.222-4.168-7.222-4.17v2.176c-.86.038-1.611.065-2.278.021-1.364-.09-2.417-.357-3.979-1.465-2.244-1.593-2.866-2.027-3.68-2.508.889-.518 1.449-.906 3.822-2.59 1.56-1.109 2.614-1.377 3.978-1.466.667-.044 1.418-.017 2.278.02v2.176L24 6.014Z",
 };
 
+/**
+ * Each mark in its brand's color, wherever it is shown: OpenAI's, Anthropic's and
+ * OpenRouter's are black on a light background and white on a dark one, Claude's is its
+ * orange. Gemini's gradient is drawn by `GeminiMark`.
+ */
+const MARK_COLORS: Readonly<Record<string, string>> = {
+  openai: "text-black dark:text-white",
+  anthropic: "text-black dark:text-white",
+  openrouter: "text-black dark:text-white",
+  claude: "text-[#d97757]",
+};
+
 /** The mark of each provider id, and of each model vendor (`modelVendor`). */
 const MARK_OF: Record<string, keyof typeof MARKS> = {
   codex: "openai",
@@ -34,10 +47,59 @@ function markOf(id: string): keyof typeof MARKS | undefined {
 }
 
 /**
+ * The backgrounds of providers that share a logo: a light tint, so every brand's mark stays
+ * clear on it. Only the background differs; the mark itself is never recolored.
+ */
+const TILES = [
+  "fill-sky-500/25",
+  "fill-violet-500/25",
+  "fill-emerald-500/25",
+  "fill-amber-500/25",
+  "fill-rose-500/25",
+] as const;
+
+/**
+ * The background that tells a provider from the others with its logo: one added again
+ * (`claude-code:2`) by its number, an ACP agent (they all get the plug) by the first letter
+ * of its id. Null for a provider that has its logo to itself.
+ */
+export function providerTile(id: string): string | null {
+  const colon = id.indexOf(":");
+  const key = colon > 0 ? id.slice(colon + 1, colon + 2).toUpperCase() : "";
+  return key ? (TILES[key.charCodeAt(0) % TILES.length] ?? TILES[0]) : null;
+}
+
+/**
  * The logo of a provider or model vendor. Flixa has its own mark; providers without a
- * brand of their own (ACP agents, OpenAI-compatible servers) get a plug.
+ * brand of their own (ACP agents, OpenAI-compatible servers) get a plug. A brand's mark is
+ * in the brand's own color (`MARK_COLORS`). A provider that shares its logo with another
+ * (one added again, an ACP agent) has it on a tinted tile of its own color.
  */
 export function ProviderLogo({ id, className }: { id: string; className?: string }) {
+  const tile = providerTile(id);
+  if (!tile) {
+    return <LogoMark id={id} className={className} />;
+  }
+  return (
+    // The tile takes no room of its own, so the logo sits exactly where one without a tile
+    // does, in line with the others in a list. It is drawn as a shape in the logo's own box
+    // and coordinates, reaching out a sixth of the logo on every side: padding in CSS pixels
+    // would be rounded to whole device pixels on a scaled display (125%, 150%), each side
+    // on its own, and leave the logo off the tile's center.
+    <span className="relative isolate inline-flex shrink-0">
+      <svg
+        viewBox="0 0 24 24"
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 -z-10 h-full w-full overflow-visible"
+      >
+        <rect x="-4" y="-4" width="32" height="32" rx="7" className={tile} />
+      </svg>
+      <LogoMark id={id} className={className} />
+    </span>
+  );
+}
+
+function LogoMark({ id, className }: { id: string; className?: string }) {
   const size = className ?? "h-3.5 w-3.5";
   if (id === "flixa") {
     return (
@@ -62,9 +124,34 @@ export function ProviderLogo({ id, className }: { id: string; className?: string
   if (!mark) {
     return <PlugIcon className={`${size} shrink-0`} />;
   }
+  if (mark === "gemini") {
+    return <GeminiMark className={`${size} shrink-0`} />;
+  }
   return (
-    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={`${size} shrink-0`}>
+    <svg
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden="true"
+      className={`${size} shrink-0 ${MARK_COLORS[mark] ?? ""}`}
+    >
       <path d={MARKS[mark]} />
+    </svg>
+  );
+}
+
+/** Gemini's spark is a gradient, not one color. Each one drawn needs a gradient of its own id. */
+function GeminiMark({ className }: { className: string }) {
+  const gradient = useId();
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={gradient} x1="0" y1="24" x2="24" y2="0" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="#4285f4" />
+          <stop offset="0.5" stopColor="#9b72cb" />
+          <stop offset="1" stopColor="#d96570" />
+        </linearGradient>
+      </defs>
+      <path d={MARKS["gemini"]} fill={`url(#${gradient})`} />
     </svg>
   );
 }

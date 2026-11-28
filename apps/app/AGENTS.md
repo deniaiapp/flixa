@@ -10,9 +10,38 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
   method there, in `src/main/ipc.ts` (with input checks), and it is exposed automatically.
 - `src/shared/reducer.ts` — `applyRunEvent`, used by both the main process (saved thread)
   and the renderer (live view). Change run events here first.
+- Context size: providers report it in `usage` events (`MessageUsage.contextTokens`, and
+  `contextWindow` when they know the limit; Flixa gives its compaction threshold). Nothing
+  else is stored: `threadContext` (`src/renderer/lib/context.ts`) reads the latest reply
+  and the model list, and `components/ContextMeter.tsx` shows it under the message box.
+- What a context is made of: `MessageUsage.contextParts`, sent in a `usage` event at the
+  end of a turn. `providers/context-parts.ts` makes them: estimates from the saved
+  conversation for Flixa and the API-key providers (`contextPartsEstimated`; the renderer
+  scales them to `contextTokens`), Claude Code's `getContextUsage` as its turn ends, the
+  kinds of token of Codex's last request. `ContextMeter` shows them in its panel.
+- Side by side: `App.tsx` keeps a second thread (`splitId`, `splitThread`) and renders it
+  in a second `ThreadView` (`onCloseSplit`, a `secondary` `TopBar`). Thread events go to
+  both. `SplitHandle` between them sets the side pane's share of the width (`flex-grow`,
+  kept in `localStorage`). The pane gets a `GitContext` without status and with `turnChanges: false`: git
+  state, the changes panel and per-turn changes belong to the main pane.
+- Flixa's usage by product: `FlixaUsage.products`, from `pool.products` of
+  `GET /v1/deni/usage` (`apps/backend` `splitPoolUsage`; absent from older servers).
+- Plan usage of agents: `Provider.planUsage` (`AgentUsage`, IPC `agentUsage`), shown by
+  `AgentUsageMeter` beside Flixa's `UsageMeter`. Codex answers from
+  `account/rateLimits/read` and its `account/rateLimits/updated` notices; Claude Code only
+  from the `rate_limit_event` messages of its turns (`unifiedWindows` is not in the SDK's
+  types; its on-demand usage call answered nothing when tried). `providers/usage.ts`
+  reads both shapes.
+- Compaction: a provider reports one with `compaction` events (same `id` from `running` to
+  `done` or `failed`), which become a `CompactionPart` in the reply. Flixa's come from
+  core's `compaction_started` / `compacted` / `compaction_failed`, at
+  `flixaCompactThreshold(Settings.flixaCompactAt, the model's window)`; Codex's from its
+  `contextCompaction` item, Claude Code's from `status: compacting` and `compact_boundary`,
+  an ACP agent's from `compaction_update` (the app advertises `session.compaction`). The
+  API-key providers do not compact.
 - `src/main/runs.ts` — one run per thread, approvals, throttled saves, the in-memory queue
   of follow-ups (`queue_changed` events; `Thread.queued` is filled in by `ipc.ts` and never
-  saved), and the notices `index.ts` turns into system notifications.
+  saved; a completed run sends the whole queue as one message, `sendQueue`), and the notices `index.ts` turns into system notifications.
 - Steering: `sendQueued` on a running thread calls `Provider.steer`; the message stays
   queued with `steering` until the provider calls `RunContext.steered`, which puts a
   `steer` part into the reply (`steered` event). A message the agent did not take is sent
@@ -35,6 +64,10 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
   `writableRoots` (Codex), the file guard's roots (ACP). `path` stays the working directory.
   `setProjectFolders` reorders them; a new main folder goes through `moveStoredThread`
   (agents' threads restart there, snapshots of the old folder are dropped).
+- Tooltips: give a DOM element `data-tooltip="…"`, never `title` (the system's tooltip).
+  `TooltipLayer` (`components/Tooltip.tsx`, rendered once in `main.tsx`) shows it on hover
+  and on keyboard focus; `\n` starts a new line. An icon-only button still needs its
+  `aria-label`: the tooltip is its description, not its name.
 - Context menus: `useContextMenu()` (`components/ContextMenu.tsx`) opens the window's one
   menu at the pointer from `onContextMenu`. A menu repeats what the row's buttons do; it is
   never the only way to do something that cannot be found otherwise.
@@ -87,6 +120,11 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
     tasks (`BackgroundTaskList` follows its `task_*` messages).
   - `acp.ts` — Agent Client Protocol client (`@agentclientprotocol/sdk`), one agent process
     per thread, file access limited to the project with core's `resolveGuardedPath`.
+- Provider names: `Settings.providerNames` (built-in providers), `ExtraProvider.name`, and
+  `AcpAgentConfig.name`. `providerLabelOf` (`src/shared/types.ts`) gives the current one;
+  the registry sets it as `Provider.label` (a rename does not rebuild a provider), and the
+  renderer shows it through `useProviderLabel`, not the `providerLabel` saved in threads
+  and replies, which is only for a provider that was removed.
 - Providers added again: `Settings.extraProviders` (`ExtraProvider`, ids `<built-in>:<n>`
   such as `claude-code:2`; at most `MAX_EXTRA_PROVIDERS` of each, never Flixa). `index.ts`
   makes each one from the built-in's class with its own id, label, path or URL

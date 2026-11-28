@@ -10,10 +10,12 @@ import {
   type Thread,
 } from "../../shared/types";
 import { api } from "../lib/api";
-import { SettingsContext } from "../lib/settings";
+import { threadContext } from "../lib/context";
+import { SettingsContext, useProviderLabel } from "../lib/settings";
 import { useLastValue, usePresence } from "../lib/use-presence";
 import { isThreadRunning } from "../lib/thread-state";
 import { Composer } from "./Composer";
+import { ContextMeter } from "./ContextMeter";
 import { useContextMenu } from "./ContextMenu";
 import { ApprovalSelect, ProviderModelPicker, useModels } from "./Controls";
 import { EffortSelect } from "./EffortSelect";
@@ -31,8 +33,8 @@ import { GitContext, GitControls } from "./GitControls";
 import { RewindDialog } from "./RewindDialog";
 import { OpenInMenu } from "./OpenInMenu";
 import { ProviderLogo } from "./ProviderLogo";
-import { TopBar } from "./TopBar";
-import { UsageMeter, useFlixaUsage } from "./UsageMeter";
+import { iconButtonClass, TopBar } from "./TopBar";
+import { AgentUsageMeter, UsageMeter, useAgentUsage, useFlixaUsage } from "./UsageMeter";
 
 interface ThreadViewProps {
   thread: Thread;
@@ -42,6 +44,8 @@ interface ThreadViewProps {
   providersVersion: unknown;
   onThreadChange: (thread: Thread) => void;
   onError: (message: unknown) => void;
+  /** Set in the pane beside the main one: closes it. */
+  onCloseSplit?: () => void;
 }
 
 export function ThreadView({
@@ -51,8 +55,10 @@ export function ThreadView({
   providersVersion,
   onThreadChange,
   onError,
+  onCloseSplit,
 }: ThreadViewProps) {
   const settings = useContext(SettingsContext);
+  const providerLabel = useProviderLabel()(thread.provider, thread.providerLabel);
   const openMenu = useContextMenu();
   // Providers turned off in Settings are left out, except the one this thread uses.
   const providers = allProviders.filter(
@@ -72,6 +78,7 @@ export function ThreadView({
   );
   // Reloaded when a run starts or ends, so the meter follows what the thread spends.
   const usage = useFlixaUsage(thread.provider === "flixa", `${thread.id}:${running}`);
+  const agentUsage = useAgentUsage(thread.provider, `${thread.id}:${running}`);
   const modelOption = models.find((model) => model.id === thread.model);
 
   const update = (input: Parameters<typeof api.updateThread>[1]) => {
@@ -172,25 +179,38 @@ export function ThreadView({
         <RewindDialog
           {...shownRewind}
           closing={rewindDialog.closing}
-          providerLabel={thread.providerLabel ?? thread.provider}
+          providerLabel={providerLabel}
           providerKind={providerKind}
           onCancel={() => setRewindId(null)}
           onConfirm={rewind}
         />
       ) : null}
       <TopBar
+        secondary={onCloseSplit !== undefined}
         actions={
           <>
             <UsageMeter usage={usage} />
+            <AgentUsageMeter usage={agentUsage} label={providerLabel} />
             <GitControls />
             {project ? <OpenInMenu projectId={project.id} onError={onError} /> : null}
+            {onCloseSplit ? (
+              <button
+                type="button"
+                aria-label="Close this pane"
+                data-tooltip="Close this pane"
+                onClick={onCloseSplit}
+                className={iconButtonClass}
+              >
+                <XIcon className="h-3.5 w-3.5" />
+              </button>
+            ) : null}
           </>
         }
       >
         {title === null ? (
           <h1
             className="no-drag min-w-0 truncate text-[13px] font-medium"
-            title="Double-click to rename"
+            data-tooltip="Double-click to rename"
             onDoubleClick={() => setTitle(thread.title)}
             onContextMenu={(event) =>
               openMenu(event, [{ label: "Rename", onSelect: () => setTitle(thread.title) }])
@@ -221,8 +241,8 @@ export function ThreadView({
           />
         )}
         <span
-          className="flex h-5 min-w-0 shrink items-center gap-1 rounded-md bg-hover px-1.5 text-[11px] text-dim"
-          title={project && project.path ? projectFolders(project).join("\n") : undefined}
+          className="flex h-5 min-w-0 shrink items-center gap-1 rounded-md bg-hover px-1.5 text-[11px] text-dim @max-[26rem]/topbar:hidden"
+          data-tooltip={project && project.path ? projectFolders(project).join("\n") : undefined}
         >
           {project?.id === NO_PROJECT_ID ? (
             <ChatIcon className="h-3 w-3" />
@@ -236,9 +256,9 @@ export function ThreadView({
         </span>
         <span
           role="img"
-          aria-label={thread.providerLabel ?? thread.provider}
-          title={thread.providerLabel ?? thread.provider}
-          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-line text-dim"
+          aria-label={providerLabel}
+          data-tooltip={providerLabel}
+          className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-md border border-line px-[3px] text-dim"
         >
           <ProviderLogo id={thread.provider} className="h-3 w-3" />
         </span>
@@ -323,14 +343,14 @@ export function ThreadView({
                     <SpinnerIcon className="h-3.5 w-3.5 text-faint" />
                     <span
                       className={`min-w-0 flex-1 truncate ${task.kind === "shell" ? "font-mono text-[12px]" : ""}`}
-                      title={task.title}
+                      data-tooltip={task.title}
                     >
                       {task.title}
                     </span>
                     {task.detail ? (
                       <span
                         className="max-w-[40%] min-w-0 truncate text-[11px] text-faint"
-                        title={task.detail}
+                        data-tooltip={task.detail}
                       >
                         {task.detail}
                       </span>
@@ -345,7 +365,7 @@ export function ThreadView({
                     <button
                       type="button"
                       aria-label="Stop background task"
-                      title="Stop"
+                      data-tooltip="Stop"
                       onClick={() => void api.stopBackgroundTask(thread.id, task.id).catch(onError)}
                       className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-dim hover:bg-hover hover:text-fg"
                     >
@@ -363,7 +383,7 @@ export function ThreadView({
                 {queued.map((message) => (
                   <li key={message.id} className="flex h-9 items-center gap-2.5 pr-1.5 pl-3">
                     <ClockIcon className="h-3.5 w-3.5 text-faint" />
-                    <span className="min-w-0 flex-1 truncate" title={message.text}>
+                    <span className="min-w-0 flex-1 truncate" data-tooltip={message.text}>
                       {message.text ||
                         `${message.images?.length ?? 0} image${message.images?.length === 1 ? "" : "s"}`}
                     </span>
@@ -379,7 +399,7 @@ export function ThreadView({
                       <button
                         type="button"
                         aria-label={running ? "Send now, into this turn" : "Send now"}
-                        title={
+                        data-tooltip={
                           running
                             ? "Send now: the agent reads it after its current step"
                             : "Send now"
@@ -396,7 +416,7 @@ export function ThreadView({
                       <button
                         type="button"
                         aria-label="Remove from queue"
-                        title="Remove from queue"
+                        data-tooltip="Remove from queue"
                         onClick={() =>
                           void api.removeQueuedMessage(thread.id, message.id).catch(onError)
                         }
@@ -462,6 +482,7 @@ export function ThreadView({
           onChange={(effort) => update({ effort: effort ?? null })}
         />
         <ApprovalSelect value={thread.approval} onChange={(approval) => update({ approval })} />
+        <ContextMeter context={threadContext(thread, modelOption)} providerKind={providerKind} />
       </Composer>
     </div>
   );
