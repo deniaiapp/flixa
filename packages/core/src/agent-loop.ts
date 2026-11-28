@@ -6,6 +6,7 @@ import {
 } from "./approval";
 import {
   compactConversation,
+  MAX_TRANSCRIPT_CHARS,
   createResponsesSummarizer,
   estimateTokens,
   type SummaryGenerator,
@@ -91,6 +92,8 @@ export type AgentEvent =
   /** Items from `pendingInput` joined the conversation; the next model request has them. */
   | { type: "input_added"; items: ResponseItem[] }
   | { type: "usage"; usage: ResponseUsage }
+  /** The conversation reached the compaction threshold and is being summarized. */
+  | { type: "compaction_started"; tokens: number }
   | {
       type: "compacted";
       items: ResponseItem[];
@@ -364,6 +367,7 @@ async function maybeCompact(
     return items;
   }
 
+  await emit({ type: "compaction_started", tokens });
   try {
     const generate =
       options.compaction?.generate ??
@@ -376,6 +380,8 @@ async function maybeCompact(
       items,
       generate,
       maxTailTokens: Math.floor(threshold / 2),
+      // A threshold above the default means a model that reads more: its summarizer does too.
+      maxTranscriptChars: Math.max(MAX_TRANSCRIPT_CHARS, threshold * 2),
     });
     await emit({
       type: "compacted",

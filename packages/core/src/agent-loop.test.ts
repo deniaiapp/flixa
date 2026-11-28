@@ -265,8 +265,10 @@ describe("runAgentLoop", () => {
     const streamedInput = requests[1]!.body["input"] as Array<Record<string, unknown>>;
     expect(String(streamedInput[0]!["content"])).toMatch(/SUMMARY: earlier work/);
     expect(streamedInput.at(-1)).toEqual({ role: "user", content: "Now continue." });
-    const compacted = events.find((event) => event.type === "compacted");
-    expect(compacted).toBeDefined();
+    // Clients show the compaction from when it begins: it takes a model request.
+    const kinds = events.map((event) => event.type);
+    expect(kinds.indexOf("compaction_started")).toBeGreaterThanOrEqual(0);
+    expect(kinds.indexOf("compacted")).toBeGreaterThan(kinds.indexOf("compaction_started"));
   });
 
   test("stops at the step limit", async () => {

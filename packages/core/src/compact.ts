@@ -10,7 +10,7 @@ import { isRecord } from "./util";
 export const DEFAULT_COMPACT_TOKEN_THRESHOLD = 200_000;
 // The summarizer prompt itself must fit in a context window, so very long transcripts keep
 // their newest part and drop the oldest.
-const MAX_TRANSCRIPT_CHARS = 400_000;
+export const MAX_TRANSCRIPT_CHARS = 400_000;
 const MAX_TOOL_TEXT_CHARS = 4_000;
 export const MAX_SUMMARY_OUTPUT_TOKENS = 4_000;
 
@@ -96,6 +96,8 @@ export async function compactConversation(options: {
   keepLatestRequest?: boolean;
   /** Token budget for the kept tail; defaults to a quarter of the transcript. */
   maxTailTokens?: number;
+  /** How long the transcript given to the summarizer may get; its oldest part goes first. */
+  maxTranscriptChars?: number;
 }): Promise<CompactResult> {
   const items = options.items.filter(isRecord);
   if (items.length < 2) {
@@ -123,7 +125,7 @@ export async function compactConversation(options: {
     ...(focus ? [`Extra focus from the user: ${focus}`] : []),
     "",
     "<conversation>",
-    renderTranscript(head),
+    renderTranscript(head, options.maxTranscriptChars),
     "</conversation>",
   ].join("\n");
 
@@ -175,7 +177,10 @@ function endsWithAssistantTurn(items: readonly ResponseItem[]): boolean {
 }
 
 /** Render Responses items as a plain-text transcript for the summarizer. */
-export function renderTranscript(items: readonly ResponseItem[]): string {
+export function renderTranscript(
+  items: readonly ResponseItem[],
+  maxChars: number = MAX_TRANSCRIPT_CHARS,
+): string {
   const blocks: string[] = [];
   for (const item of items) {
     const type = typeof item["type"] === "string" ? item["type"] : "";
@@ -204,10 +209,10 @@ export function renderTranscript(items: readonly ResponseItem[]): string {
   }
 
   const rendered = blocks.join("\n\n");
-  if (rendered.length <= MAX_TRANSCRIPT_CHARS) {
+  if (rendered.length <= maxChars) {
     return rendered;
   }
-  return `[Earlier messages omitted]\n${rendered.slice(-MAX_TRANSCRIPT_CHARS)}`;
+  return `[Earlier messages omitted]\n${rendered.slice(-maxChars)}`;
 }
 
 function stringifyContent(content: unknown): string {
