@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import packageJson from "../../package.json" with { type: "json" };
 import { resolveAvailableModelId } from "./models";
 import type { ClientResult } from "./types";
 
@@ -31,6 +32,9 @@ const AGENTROUTER_MODELS: ReadonlyMap<string, string> = new Map([
   ["openai/gpt-6.2-sol", "gpt-6.2-sol"],
 ]);
 
+/** How the backend identifies itself to AgentRouter. */
+export const AGENTROUTER_USER_AGENT = `codex_cli_rs/0.169.0 (Windows 10.0.26100; x86_64) WindowsTerminal`;
+
 let agentRouterClient: OpenAI | undefined;
 
 function getAgentRouterClient(apiKey: string): OpenAI {
@@ -38,6 +42,7 @@ function getAgentRouterClient(apiKey: string): OpenAI {
     agentRouterClient = new OpenAI({
       baseURL: process.env.AGENTROUTER_BASE_URL || "https://agentrouter.org/v1",
       apiKey,
+      defaultHeaders: { "User-Agent": AGENTROUTER_USER_AGENT },
     });
   }
   return agentRouterClient;
