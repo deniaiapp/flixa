@@ -26,6 +26,7 @@ import {
   SETTINGS_TABS,
   type SettingsTabId,
 } from "../lib/settings";
+import { usePresence } from "../lib/use-presence";
 import { ApprovalSelect, ModelSelect, useModels } from "./Controls";
 import { EffortSelect } from "./EffortSelect";
 import {
@@ -445,6 +446,7 @@ function ProviderTabs(props: {
   const ref = useRef<HTMLDivElement>(null);
   const addRef = useRef<HTMLDivElement>(null);
   const [adding, setAdding] = useState(false);
+  const addMenu = usePresence(adding);
 
   const inUse = (tab: ProviderTabId) =>
     tab === "flixa" ||
@@ -548,17 +550,18 @@ function ProviderTabs(props: {
             <PlusIcon className="h-3.5 w-3.5" />
             Add provider
           </button>
-          {adding ? (
+          {addMenu.mounted ? (
             <div
               role="menu"
               aria-label="Add provider"
+              inert={addMenu.closing}
               onKeyDown={(event) => {
                 if (event.key === "Escape") {
                   event.stopPropagation();
                   setAdding(false);
                 }
               }}
-              className="pop-in shadow-pop absolute top-full left-0 z-40 mt-1.5 flex w-56 origin-top-left flex-col rounded-xl border border-line bg-canvas p-1"
+              className={`${addMenu.closing ? "pop-out" : "pop-in"} shadow-pop absolute top-full left-0 z-40 mt-1.5 flex w-56 origin-top-left flex-col rounded-xl border border-line bg-canvas p-1`}
             >
               {addable.map((tab, index) => {
                 const heading = tab.group !== addable[index - 1]?.group ? tab.group : null;

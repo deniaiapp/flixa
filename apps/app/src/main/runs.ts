@@ -145,9 +145,7 @@ export class RunManager {
     if (!stored) {
       throw new Error("Thread not found.");
     }
-    const project = (await this.store.listProjects()).find(
-      (candidate) => candidate.id === stored.thread.projectId,
-    );
+    const project = await this.store.getProject(stored.thread.projectId);
     if (!project) {
       throw new Error("The thread's project was removed.");
     }

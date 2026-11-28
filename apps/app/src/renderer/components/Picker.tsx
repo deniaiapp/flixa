@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { usePresence } from "../lib/use-presence";
 import { CheckIcon, ChevronDownIcon, SearchIcon } from "./Icons";
 
 export interface PickerOption<T extends string> {
@@ -42,6 +43,7 @@ const MAX_MENU_HEIGHT = 340;
 export function Picker<T extends string>(props: PickerProps<T>) {
   const { options, value } = props;
   const [open, setOpen] = useState(false);
+  const { mounted, closing } = usePresence(open);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const [placement, setPlacement] = useState({ up: true, maxHeight: MAX_MENU_HEIGHT });
@@ -188,12 +190,13 @@ export function Picker<T extends string>(props: PickerProps<T>) {
         <ChevronDownIcon className="h-3 w-3 opacity-70" />
       </button>
 
-      {open ? (
+      {mounted ? (
         <div
           ref={menuRef}
           onKeyDown={onKeyDown}
+          inert={closing}
           style={{ maxHeight: placement.maxHeight }}
-          className={`pop-in shadow-pop absolute left-0 z-50 flex flex-col overflow-hidden rounded-xl border border-line bg-canvas ${hasDetails ? "w-80" : "w-max max-w-96 min-w-56"} ${
+          className={`${closing ? "pop-out" : "pop-in"} shadow-pop absolute left-0 z-50 flex flex-col overflow-hidden rounded-xl border border-line bg-canvas ${hasDetails ? "w-80" : "w-max max-w-96 min-w-56"} ${
             placement.up
               ? "bottom-full mb-1.5 origin-bottom-left"
               : "top-full mt-1.5 origin-top-left"

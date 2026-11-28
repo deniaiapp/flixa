@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
 import {
   DEFAULT_SETTINGS,
+  NO_PROJECT,
   type DiffSource,
   type GitStatus,
   type Project,
@@ -10,6 +11,7 @@ import {
   type ThreadSummary,
 } from "../shared/types";
 import { CommandPalette, type PaletteItem } from "./components/CommandPalette";
+import { ConfirmDialog } from "./components/ConfirmDialog";
 import { DiffPanel } from "./components/DiffPanel";
 import { DraftView } from "./components/DraftView";
 import { GitContext, type GitUi } from "./components/GitControls";
@@ -22,7 +24,8 @@ import { LayoutContext, TopBar } from "./components/TopBar";
 import { api, describeError } from "./lib/api";
 import { IS_MAC, MOD_KEY } from "./lib/platform";
 import { CHAT_WIDTH_VALUES, SettingsContext } from "./lib/settings";
-import { neighborThread, sidebarThreads } from "./lib/thread-order";
+import { neighborThread, sidebarProjects, sidebarThreads } from "./lib/thread-order";
+import { useLastValue, usePresence } from "./lib/use-presence";
 import { applyThreadEvent } from "./lib/thread-state";
 
 const SIDEBAR_KEY = "flixa.sidebar.open";
@@ -45,6 +48,8 @@ function useTheme(theme: Settings["theme"] | undefined): void {
 export function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
+  /** The saved projects and, ahead of them, the one of threads without a project. */
+  const allProjects = useMemo(() => sidebarProjects(projects), [projects]);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
@@ -52,8 +57,15 @@ export function App() {
   const [selection, setSelection] = useState<Selection>(null);
   const [thread, setThread] = useState<Thread | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const errorNotice = usePresence(error !== null);
+  const shownError = useLastValue(error);
   const [sidebarOpen, setSidebarOpen] = useState(() => localStorage.getItem(SIDEBAR_KEY) !== "0");
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const palette = usePresence(paletteOpen);
+  /** What the confirm dialog is asking about. */
+  const [confirming, setConfirming] = useState<
+    { kind: "thread"; summary: ThreadSummary } | { kind: "project"; project: Project } | null
+  >(null);
   const [diffOpen, setDiffOpen] = useState(() => localStorage.getItem(DIFF_KEY) === "1");
   const [diffSource, setDiffSource] = useState<DiffSource>(UNCOMMITTED);
   const [gitStatus, setGitStatus] = useState<{ projectId: string; status: GitStatus } | null>(null);
@@ -82,11 +94,9 @@ export function App() {
       .listProjects()
       .then((loaded) => {
         setProjects(loaded);
-        // Open on a new thread in the most recent project, ready to type.
-        const latest = loaded.at(-1);
-        if (latest) {
-          setSelection((current) => current ?? { kind: "draft", projectId: latest.id });
-        }
+        // Open on a new thread, ready to type: in the most recent project, or in none.
+        const latest = loaded.at(-1) ?? NO_PROJECT;
+        setSelection((current) => current ?? { kind: "draft", projectId: latest.id });
       }, showError)
       .finally(() => setProjectsLoaded(true));
     void reloadThreads();
@@ -165,7 +175,7 @@ export function App() {
     }
   };
 
-  /** New thread in the project in view, or the most recent one. */
+  /** New thread in the project in view, or the most recent one, or without a project. */
   const newThread = () => {
     const projectId =
       selection?.kind === "draft"
@@ -173,12 +183,9 @@ export function App() {
         : selection?.kind === "thread"
           ? thread?.projectId
           : undefined;
-    const project = projects.find((candidate) => candidate.id === projectId) ?? projects.at(-1);
-    if (project) {
-      setSelection({ kind: "draft", projectId: project.id });
-    } else {
-      void addProject();
-    }
+    const project =
+      allProjects.find((candidate) => candidate.id === projectId) ?? projects.at(-1) ?? NO_PROJECT;
+    setSelection({ kind: "draft", projectId: project.id });
   };
 
   /** The project of the thread or draft in view. */
@@ -294,13 +301,6 @@ export function App() {
   }, []);
 
   const removeProject = async (project: Project) => {
-    if (
-      !window.confirm(
-        `Remove ${project.name} and its threads from Flixa App? Files on disk are not touched.`,
-      )
-    ) {
-      return;
-    }
     try {
       await api.removeProject(project.id);
       setProjects(await api.listProjects());
@@ -319,10 +319,16 @@ export function App() {
     }, showError);
   };
 
-  const deleteThread = async (summary: ThreadSummary) => {
-    if (settings?.confirmDelete !== false && !window.confirm(`Delete “${summary.title}”?`)) {
-      return;
+  /** Delete now, or ask first where the setting says so. */
+  const requestDeleteThread = (summary: ThreadSummary) => {
+    if (settings?.confirmDelete === false) {
+      void deleteThread(summary);
+    } else {
+      setConfirming({ kind: "thread", summary });
     }
+  };
+
+  const deleteThread = async (summary: ThreadSummary) => {
     try {
       await api.deleteThread(summary.id);
       if (selectedThreadId === summary.id) {
@@ -335,17 +341,25 @@ export function App() {
 
   const draftProject =
     view?.kind === "draft"
-      ? projects.find((project) => project.id === view.projectId)
+      ? allProjects.find((project) => project.id === view.projectId)
       : undefined;
 
   const paletteItems = useMemo((): PaletteItem[] => {
-    if (!paletteOpen) {
+    // Also while the palette plays its way out, so its list does not empty under it.
+    if (!palette.mounted) {
       return [];
     }
-    const projectNames = new Map(projects.map((project) => [project.id, project.name]));
+    const projectNames = new Map(allProjects.map((project) => [project.id, project.name]));
     const select = (next: Selection) => () => setSelection(next);
     return [
       { id: "new", group: "Actions", label: "New thread", hint: `${MOD_KEY} N`, run: newThread },
+      {
+        id: `new:${NO_PROJECT.id}`,
+        group: "Actions",
+        label: "New thread without a project",
+        keywords: "chat scratch",
+        run: select({ kind: "draft", projectId: NO_PROJECT.id }),
+      },
       ...projects.map((project) => ({
         id: `new:${project.id}`,
         group: "Actions",
@@ -407,7 +421,7 @@ export function App() {
     ];
     // Built when the palette opens; the handlers it calls read current state when run.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [paletteOpen, projects, threads, sidebarOpen, currentProjectId, showDiff]);
+  }, [palette.mounted, projects, threads, sidebarOpen, currentProjectId, showDiff]);
 
   let content;
   if (view?.kind === "settings" && settings) {
@@ -436,7 +450,9 @@ export function App() {
     content = (
       <ThreadView
         thread={thread}
-        project={projects.find((project) => project.id === thread.projectId)}
+        project={allProjects.find((project) => project.id === thread.projectId)}
+        providers={providers}
+        providersVersion={providersVersion}
         onThreadChange={setThread}
         onError={showError}
       />
@@ -510,22 +526,23 @@ export function App() {
                 onSelect={setSelection}
                 onNewThread={newThread}
                 onAddProject={() => void addProject()}
-                onRemoveProject={(project) => void removeProject(project)}
-                onDeleteThread={(summary) => void deleteThread(summary)}
+                onRemoveProject={(project) => setConfirming({ kind: "project", project })}
+                onDeleteThread={requestDeleteThread}
                 onUpdateThread={updateThread}
                 onOpenPalette={() => setPaletteOpen(true)}
               />
             ) : null}
             <main className="relative flex min-w-0 flex-1">
               {content}
-              {error ? (
+              {errorNotice.mounted ? (
                 <div
                   role="alert"
-                  className="pop-in shadow-pop absolute top-14 right-4 left-4 z-40 mx-auto flex max-w-xl items-start gap-2.5 rounded-xl border border-red-500/30 bg-canvas py-2.5 pr-2 pl-3.5 text-[13px]"
+                  inert={errorNotice.closing}
+                  className={`${errorNotice.closing ? "pop-out" : "pop-in"} shadow-pop absolute top-14 right-4 left-4 z-40 mx-auto flex max-w-xl items-start gap-2.5 rounded-xl border border-red-500/30 bg-canvas py-2.5 pr-2 pl-3.5 text-[13px]`}
                 >
                   <AlertIcon className="mt-0.5 h-4 w-4 text-red-500" />
                   <span className="min-w-0 flex-1 whitespace-pre-wrap text-red-600 dark:text-red-400">
-                    {error}
+                    {shownError}
                   </span>
                   <button
                     type="button"
@@ -548,8 +565,42 @@ export function App() {
                 onClose={toggleDiff}
               />
             ) : null}
-            {paletteOpen ? (
-              <CommandPalette items={paletteItems} onClose={() => setPaletteOpen(false)} />
+            {palette.mounted ? (
+              <CommandPalette
+                items={paletteItems}
+                closing={palette.closing}
+                onClose={() => setPaletteOpen(false)}
+              />
+            ) : null}
+            {confirming?.kind === "thread" ? (
+              <ConfirmDialog
+                title={`Delete “${confirming.summary.title}”?`}
+                confirmLabel="Delete thread"
+                dontAskAgainLabel="Don't ask again"
+                onClose={() => setConfirming(null)}
+                onConfirm={async (dontAskAgain) => {
+                  if (dontAskAgain) {
+                    await api.updateSettings({ confirmDelete: false }).then(setSettings, showError);
+                  }
+                  await deleteThread(confirming.summary);
+                }}
+              >
+                {confirming.summary.running
+                  ? "The thread is still running. It is stopped, and its messages are deleted. "
+                  : "The thread's messages are deleted. "}
+                This cannot be undone. Files in the project are not touched.
+              </ConfirmDialog>
+            ) : null}
+            {confirming?.kind === "project" ? (
+              <ConfirmDialog
+                title={`Remove ${confirming.project.name}?`}
+                confirmLabel="Remove project"
+                onClose={() => setConfirming(null)}
+                onConfirm={() => removeProject(confirming.project)}
+              >
+                The project and all of its threads are removed from Flixa App. This cannot be
+                undone. Files on disk are not touched.
+              </ConfirmDialog>
             ) : null}
           </div>
         </SettingsContext>

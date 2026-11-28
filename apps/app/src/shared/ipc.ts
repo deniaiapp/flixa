@@ -36,6 +36,11 @@ export interface CreateThreadInput {
 }
 
 export interface UpdateThreadInput {
+  /**
+   * Continue the thread with another provider; `model` must come with it. The new provider
+   * gets the conversation as text, without the tool calls made so far. Not while it runs.
+   */
+  provider?: ProviderId;
   model?: string;
   approval?: ApprovalLevel;
   /** `null` clears the effort. */

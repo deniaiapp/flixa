@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { ProviderLogo } from "./ProviderLogo";
-import type { Project, ThreadSummary } from "../../shared/types";
+import { NO_PROJECT_ID, type Project, type ThreadSummary } from "../../shared/types";
 import { MOD_KEY } from "../lib/platform";
-import { projectThreads } from "../lib/thread-order";
+import { projectThreads, sidebarProjects } from "../lib/thread-order";
 import { formatRelativeTime } from "../lib/time";
 import {
   ArchiveIcon,
+  ChatIcon,
   ChevronRightIcon,
   FolderIcon,
   NewThreadIcon,
@@ -171,8 +172,9 @@ export function Sidebar(props: SidebarProps) {
   const { projects, threads, selection } = props;
   const [collapsed, setCollapsed] = useState(loadCollapsed);
   const [archiveOpen, setArchiveOpen] = useState(false);
+  const sections = sidebarProjects(projects);
   const archived = threads.filter(
-    (thread) => thread.archived && projects.some((project) => project.id === thread.projectId),
+    (thread) => thread.archived && sections.some((project) => project.id === thread.projectId),
   );
 
   const toggleProject = (projectId: string) => {
@@ -227,16 +229,9 @@ export function Sidebar(props: SidebarProps) {
       </div>
 
       <nav className="scroll-stable min-h-0 flex-1 overflow-y-auto pb-3 pl-2">
-        {projects.length === 0 ? (
-          <button
-            type="button"
-            onClick={props.onAddProject}
-            className="mt-1 w-full rounded-lg border border-dashed border-line-strong px-3 py-4 text-center text-[12px] text-dim hover:bg-hover hover:text-fg"
-          >
-            Add a project folder to start a thread
-          </button>
-        ) : null}
-        {projects.map((project) => {
+        {sections.map((project) => {
+          // Threads without a project: no folder to show, and nothing to remove.
+          const builtIn = project.id === NO_PROJECT_ID;
           const listed = projectThreads(threads, project.id);
           const draftSelected = selection?.kind === "draft" && selection.projectId === project.id;
           const open = !collapsed.includes(project.id);
@@ -247,29 +242,37 @@ export function Sidebar(props: SidebarProps) {
                   type="button"
                   onClick={() => toggleProject(project.id)}
                   aria-expanded={open}
-                  title={project.path}
+                  title={builtIn ? "Threads that are not tied to a project folder" : project.path}
                   className="flex h-8 w-full items-center gap-1.5 rounded-md pr-14 pl-1.5 text-left text-[13px] font-medium hover:bg-hover"
                 >
                   <ChevronRightIcon
                     className={`h-3.5 w-3.5 text-faint transition-transform ${open ? "rotate-90" : ""}`}
                   />
-                  <FolderIcon className="h-3.5 w-3.5 text-dim" />
+                  {builtIn ? (
+                    <ChatIcon className="h-3.5 w-3.5 text-dim" />
+                  ) : (
+                    <FolderIcon className="h-3.5 w-3.5 text-dim" />
+                  )}
                   <span className="min-w-0 flex-1 truncate">{project.name}</span>
                 </button>
                 <div className="absolute top-1 right-1 flex opacity-0 group-focus-within/project:opacity-100 group-hover/project:opacity-100">
-                  <button
-                    type="button"
-                    title="Remove project"
-                    aria-label={`Remove ${project.name}`}
-                    onClick={() => props.onRemoveProject(project)}
-                    className={rowActionClass}
-                  >
-                    <XIcon className="h-3.5 w-3.5" />
-                  </button>
+                  {builtIn ? null : (
+                    <button
+                      type="button"
+                      title="Remove project"
+                      aria-label={`Remove ${project.name}`}
+                      onClick={() => props.onRemoveProject(project)}
+                      className={rowActionClass}
+                    >
+                      <XIcon className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                   <button
                     type="button"
                     title="New thread"
-                    aria-label={`New thread in ${project.name}`}
+                    aria-label={
+                      builtIn ? "New thread without a project" : `New thread in ${project.name}`
+                    }
                     onClick={() => props.onSelect({ kind: "draft", projectId: project.id })}
                     className={rowActionClass}
                   >

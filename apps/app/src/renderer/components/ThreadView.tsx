@@ -1,11 +1,20 @@
 import { useContext, useMemo, useState } from "react";
-import { isApiProviderId, type Project, type ProviderKind, type Thread } from "../../shared/types";
+import {
+  isApiProviderId,
+  NO_PROJECT_ID,
+  type Project,
+  type ProviderInfo,
+  type ProviderKind,
+  type Thread,
+} from "../../shared/types";
 import { api } from "../lib/api";
+import { SettingsContext } from "../lib/settings";
+import { useLastValue, usePresence } from "../lib/use-presence";
 import { isThreadRunning } from "../lib/thread-state";
 import { Composer } from "./Composer";
-import { ApprovalSelect, ModelSelect, useModels } from "./Controls";
+import { ApprovalSelect, ProviderModelPicker, useModels } from "./Controls";
 import { EffortSelect } from "./EffortSelect";
-import { ArrowUpIcon, ClockIcon, FolderIcon, XIcon } from "./Icons";
+import { ChatIcon, ArrowUpIcon, ClockIcon, FolderIcon, XIcon } from "./Icons";
 import { MessageList } from "./Messages";
 import { GitContext, GitControls } from "./GitControls";
 import { RewindDialog } from "./RewindDialog";
@@ -17,11 +26,30 @@ import { UsageMeter, useFlixaUsage } from "./UsageMeter";
 interface ThreadViewProps {
   thread: Thread;
   project: Project | undefined;
+  providers: ProviderInfo[];
+  /** Changes when a provider's sign-in or list of models may have changed. */
+  providersVersion: unknown;
   onThreadChange: (thread: Thread) => void;
   onError: (message: unknown) => void;
 }
 
-export function ThreadView({ thread, project, onThreadChange, onError }: ThreadViewProps) {
+export function ThreadView({
+  thread,
+  project,
+  providers: allProviders,
+  providersVersion,
+  onThreadChange,
+  onError,
+}: ThreadViewProps) {
+  const settings = useContext(SettingsContext);
+  // Providers turned off in Settings are left out, except the one this thread uses.
+  const providers = allProviders.filter(
+    (candidate) =>
+      candidate.id === thread.provider || !settings.hiddenProviders.includes(candidate.id),
+  );
+  /** The provider the thread was just changed to, until the next message is sent. */
+  const [switched, setSwitched] = useState<{ threadId: string; label: string } | null>(null);
+  const switchNotice = switched?.threadId === thread.id ? switched : null;
   const running = isThreadRunning(thread);
   // Claude Code reports the effort it used in each run, which becomes the default shown,
   // so its list reloads when a run starts or ends.
@@ -72,6 +100,20 @@ export function ThreadView({ thread, project, onThreadChange, onError }: ThreadV
   const providerKind: ProviderKind =
     thread.provider === "flixa" ? "flixa" : isApiProviderId(thread.provider) ? "api" : "agent";
 
+  // What the dialog shows, kept while it plays its way out: after a rewind the message it is
+  // about is gone.
+  const rewinding =
+    rewindMessage?.role === "user"
+      ? {
+          preview: rewindMessage.text,
+          removedCount: thread.messages.length - rewindIndex,
+          canRestoreFiles:
+            rewindReply?.role === "assistant" && Boolean(rewindReply.checkpoint?.before),
+        }
+      : null;
+  const rewindDialog = usePresence(rewinding !== null);
+  const shownRewind = useLastValue(rewinding);
+
   const rewind = async (restoreFiles: boolean) => {
     if (!rewindId) {
       return;
@@ -111,13 +153,10 @@ export function ThreadView({ thread, project, onThreadChange, onError }: ThreadV
 
   return (
     <div className="relative flex h-full min-w-0 flex-1 flex-col">
-      {rewindMessage?.role === "user" ? (
+      {rewindDialog.mounted && shownRewind ? (
         <RewindDialog
-          preview={rewindMessage.text}
-          removedCount={thread.messages.length - rewindIndex}
-          canRestoreFiles={
-            rewindReply?.role === "assistant" && Boolean(rewindReply.checkpoint?.before)
-          }
+          {...shownRewind}
+          closing={rewindDialog.closing}
           providerLabel={thread.providerLabel ?? thread.provider}
           providerKind={providerKind}
           onCancel={() => setRewindId(null)}
@@ -165,9 +204,13 @@ export function ThreadView({ thread, project, onThreadChange, onError }: ThreadV
         )}
         <span
           className="flex h-5 min-w-0 shrink items-center gap-1 rounded-md bg-hover px-1.5 text-[11px] text-dim"
-          title={project?.path}
+          title={project?.path || undefined}
         >
-          <FolderIcon className="h-3 w-3" />
+          {project?.id === NO_PROJECT_ID ? (
+            <ChatIcon className="h-3 w-3" />
+          ) : (
+            <FolderIcon className="h-3 w-3" />
+          )}
           <span className="truncate">{project?.name ?? "Project removed"}</span>
         </span>
         <span
@@ -201,6 +244,25 @@ export function ThreadView({ thread, project, onThreadChange, onError }: ThreadV
         queueWhileRunning
         above={
           <>
+            {switchNotice && thread.messages.length > 0 ? (
+              <div
+                role="status"
+                className="mb-2 flex items-center gap-2 rounded-xl border border-line bg-raised py-1.5 pr-1.5 pl-3 text-[12px] text-dim"
+              >
+                <span className="min-w-0 flex-1">
+                  Continuing with {switchNotice.label}. It gets this conversation as text, without
+                  the tool calls made so far or attached images.
+                </span>
+                <button
+                  type="button"
+                  aria-label="Dismiss"
+                  onClick={() => setSwitched(null)}
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-dim hover:bg-hover hover:text-fg"
+                >
+                  <XIcon className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ) : null}
             {restoreNotice ? (
               <div
                 role="status"
@@ -285,6 +347,7 @@ export function ThreadView({ thread, project, onThreadChange, onError }: ThreadV
         onSend={async (text, images) => {
           try {
             await api.sendMessage(thread.id, text, images);
+            setSwitched(null);
           } catch (error) {
             onError(error);
             throw error;
@@ -292,19 +355,37 @@ export function ThreadView({ thread, project, onThreadChange, onError }: ThreadV
         }}
         onStop={() => void api.stopRun(thread.id).catch(onError)}
       >
-        <ModelSelect
+        <ProviderModelPicker
+          providers={providers}
+          provider={thread.provider}
+          model={thread.model}
           models={models}
           loading={loading}
-          value={thread.model}
-          icon={<ProviderLogo id={thread.provider} />}
           plan={usage?.plan}
-          onChange={(model) =>
-            update({
-              model,
-              // The new model starts at its own default effort.
-              effort: models.find((option) => option.id === model)?.defaultEffort ?? null,
-            })
-          }
+          projectId={thread.projectId}
+          version={providersVersion}
+          onPick={(provider, model) => {
+            // A provider that lists no models has nothing to continue with.
+            if (model === null) {
+              return;
+            }
+            if (provider === thread.provider) {
+              update({
+                model,
+                // The new model starts at its own default effort.
+                effort: models.find((option) => option.id === model)?.defaultEffort ?? null,
+              });
+              return;
+            }
+            // Another provider takes the thread over; its model starts at its default effort.
+            api.updateThread(thread.id, { provider, model, effort: null }).then((updated) => {
+              onThreadChange(updated);
+              setSwitched({
+                threadId: updated.id,
+                label: updated.providerLabel ?? updated.provider,
+              });
+            }, onError);
+          }}
         />
         <EffortSelect
           model={modelOption}

@@ -17,6 +17,7 @@ import type {
 import { api } from "../lib/api";
 import { formatTokens, formatUsageTier, PLAN_LABELS, planIncludes } from "../lib/format";
 import { ALL_GROUP, filterModels, groupModels } from "../lib/model-groups";
+import { usePresence } from "../lib/use-presence";
 import { useModels } from "../lib/use-models";
 import { CheckIcon, ChevronDownIcon, SearchIcon } from "./Icons";
 import { hasProviderLogo, ProviderLogo } from "./ProviderLogo";
@@ -117,6 +118,7 @@ function modelFacts(model: ModelOption): string | null {
 export function ModelPicker(props: ModelPickerProps) {
   const { models, value, providerSide } = props;
   const [open, setOpen] = useState(false);
+  const { mounted, closing } = usePresence(open);
   const [query, setQuery] = useState("");
   const [vendorId, setVendorId] = useState(ALL_GROUP);
   const [active, setActive] = useState(0);
@@ -349,10 +351,11 @@ export function ModelPicker(props: ModelPickerProps) {
         <ChevronDownIcon className="h-3 w-3 opacity-70" />
       </button>
 
-      {open && placement ? (
+      {mounted && placement ? (
         <div
           ref={menuRef}
           onKeyDown={onKeyDown}
+          inert={closing}
           style={{
             left: placement.left,
             top: placement.top,
@@ -362,7 +365,7 @@ export function ModelPicker(props: ModelPickerProps) {
             [hasSide ? "height" : "maxHeight"]: placement.height,
           }}
           // Fixed to the window, so it is never cut off by the edge of a small window.
-          className={`pop-in shadow-pop fixed z-50 flex flex-col overflow-hidden rounded-xl border border-line bg-canvas ${
+          className={`${closing ? "pop-out" : "pop-in"} shadow-pop fixed z-50 flex flex-col overflow-hidden rounded-xl border border-line bg-canvas ${
             placement.bottom === undefined ? "origin-top-left" : "origin-bottom-left"
           }`}
         >

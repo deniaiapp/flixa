@@ -10,6 +10,8 @@ interface RewindDialogProps {
   canRestoreFiles: boolean;
   providerLabel: string;
   providerKind: ProviderKind;
+  /** It is playing its way out: shown, but taking no input. */
+  closing?: boolean;
   onCancel: () => void;
   onConfirm: (restoreFiles: boolean) => Promise<void>;
 }
@@ -30,7 +32,8 @@ export function RewindDialog(props: RewindDialogProps) {
 
   return (
     <div
-      className="absolute inset-0 z-50 flex items-center justify-center bg-black/30 px-6"
+      inert={props.closing}
+      className={`${props.closing ? "fade-out" : "fade-in"} absolute inset-0 z-50 flex items-center justify-center bg-black/30 px-6`}
       onPointerDown={(event) => {
         if (event.target === event.currentTarget && !busy) props.onCancel();
       }}
@@ -45,7 +48,7 @@ export function RewindDialog(props: RewindDialogProps) {
             props.onCancel();
           }
         }}
-        className="pop-in shadow-pop flex w-full max-w-md flex-col gap-3 rounded-2xl border border-line bg-canvas p-5 text-[13px]"
+        className={`${props.closing ? "pop-out" : "pop-in"} shadow-pop flex w-full max-w-md flex-col gap-3 rounded-2xl border border-line bg-canvas p-5 text-[13px]`}
       >
         <h2 id="rewind-title" className="text-[15px] font-semibold">
           Rewind to this message?

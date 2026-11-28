@@ -11,6 +11,7 @@ import {
 } from "electron";
 import { INVOKE_METHODS, invokeChannel, type AppApi, type InvokeMethod } from "../shared/ipc";
 import {
+  NO_PROJECT_ID,
   APPROVAL_LEVELS,
   effortKey,
   CHAT_WIDTHS,
@@ -42,7 +43,7 @@ import type { CodexProvider } from "./providers/codex";
 import type { FlixaProvider } from "./providers/flixa";
 import type { ProviderRegistry } from "./providers/registry";
 import { chromiumNoticesFile, loadLicenses } from "./licenses";
-import { rewindStoredThread } from "./rewind";
+import { rewindStoredThread, stateForNewProvider } from "./rewind";
 import type { RunManager } from "./runs";
 import type { Secrets } from "./secrets";
 import type { Store } from "./store";
@@ -206,7 +207,7 @@ export function registerIpc(deps: IpcDependencies): void {
 
   const projectPath = async (projectId: unknown): Promise<string> => {
     assertString(projectId, "projectId");
-    const project = (await store.listProjects()).find((candidate) => candidate.id === projectId);
+    const project = await store.getProject(projectId);
     if (!project) {
       throw new Error("Project not found.");
     }
@@ -254,7 +255,7 @@ export function registerIpc(deps: IpcDependencies): void {
     openProjectIn: async (projectId, editorId) => {
       assertString(projectId, "projectId");
       assertString(editorId, "editorId");
-      const project = (await store.listProjects()).find((candidate) => candidate.id === projectId);
+      const project = await store.getProject(projectId);
       if (!project) {
         throw new Error("Project not found.");
       }
@@ -365,6 +366,9 @@ export function registerIpc(deps: IpcDependencies): void {
     },
     removeProject: async (projectId) => {
       assertString(projectId, "projectId");
+      if (projectId === NO_PROJECT_ID) {
+        throw new Error("Threads without a project cannot be removed as a project.");
+      }
       for (const thread of await store.listThreads(runs.runningThreadIds())) {
         if (thread.projectId === projectId) {
           runs.clearQueue(thread.id);
@@ -387,8 +391,7 @@ export function registerIpc(deps: IpcDependencies): void {
       assertProvider(input.provider);
       assertString(input.model, "model");
       assertApproval(input.approval);
-      const projects = await store.listProjects();
-      if (!projects.some((project) => project.id === input.projectId)) {
+      if (!(await store.getProject(input.projectId))) {
         throw new Error("Project not found.");
       }
       const provider = await providers.get(input.provider);
@@ -420,6 +423,30 @@ export function registerIpc(deps: IpcDependencies): void {
       const stored = await store.getThread(threadId);
       if (!stored) {
         throw new Error("Thread not found.");
+      }
+      if (input.provider !== undefined && input.provider !== stored.thread.provider) {
+        assertProvider(input.provider);
+        assertString(input.model, "model");
+        if (runs.isRunning(threadId)) {
+          throw new Error("Stop the run before changing the provider.");
+        }
+        const provider = await providers.get(input.provider);
+        runs.clearQueue(threadId);
+        // The provider being left drops what it kept for the thread (an agent's process).
+        await providers.forgetThread(threadId);
+        stored.state = stateForNewProvider(input.provider, stored.thread.messages);
+        // Marks into the old provider's history mean nothing in the new one; without them a
+        // rewind rebuilds the history from the kept messages.
+        stored.thread.messages = stored.thread.messages.map((message) =>
+          message.role === "assistant" && message.checkpoint?.stateMark !== undefined
+            ? { ...message, checkpoint: { ...message.checkpoint, stateMark: undefined } }
+            : message,
+        );
+        stored.thread.provider = input.provider;
+        stored.thread.providerLabel = provider.label;
+        // The effort was one of the old model's levels.
+        stored.thread.effort = undefined;
+        await store.updateSettings({ defaultProvider: input.provider });
       }
       if (input.model !== undefined) {
         assertString(input.model, "model");
@@ -597,9 +624,7 @@ export function registerIpc(deps: IpcDependencies): void {
     listModels: async (provider, projectId) => {
       assertProvider(provider);
       if (projectId !== undefined) assertString(projectId, "projectId");
-      const project = projectId
-        ? (await store.listProjects()).find((candidate) => candidate.id === projectId)
-        : undefined;
+      const project = projectId ? await store.getProject(projectId) : undefined;
       return (await providers.get(provider)).listModels({ projectPath: project?.path });
     },
     startFlixaLogin: async () => {

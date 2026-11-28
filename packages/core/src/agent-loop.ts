@@ -74,6 +74,12 @@ export type AgentEvent =
       reasoning: string;
       toolCalls: AgentToolCall[];
     }
+  /**
+   * The model is still writing a tool call (a long Edit takes a while). Sent when the call
+   * begins and again when its title gets more exact; `tool_call_started` follows with the
+   * same `callId` once the arguments are complete.
+   */
+  | { type: "tool_call_streaming"; callId: string; name: string; title: string }
   | { type: "tool_call_started"; call: AgentToolCall }
   | { type: "safety_review_started"; call: AgentToolCall }
   | { type: "safety_review_finished"; call: AgentToolCall; review: SafetyReviewResult }
@@ -195,6 +201,8 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
       await emit({ type: "step_started", step });
 
       let turn: ResponseTurn;
+      /** Call id -> the title last reported while the call is being written. */
+      const writing = new Map<string, string>();
       try {
         turn = await streamResponse(
           options.client,
@@ -211,6 +219,20 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
             signal,
             onTextDelta: (delta) => void emit({ type: "text_delta", delta }),
             onReasoningDelta: (delta) => void emit({ type: "reasoning_delta", delta }),
+            onToolCallDelta: ({ callId, name, argumentsText }) => {
+              // What names the call (a path, a command) comes first; the rest is not read.
+              const early = argumentsText.length <= STREAMING_TITLE_LIMIT;
+              if (!early && writing.has(callId)) {
+                return;
+              }
+              const title = early
+                ? streamingToolTitle(offered.get(name), name, argumentsText)
+                : name;
+              if (writing.get(callId) !== title) {
+                writing.set(callId, title);
+                void emit({ type: "tool_call_streaming", callId, name, title });
+              }
+            },
           },
         );
       } catch (error) {
@@ -345,6 +367,39 @@ async function maybeCompact(
     }
     await emit({ type: "compaction_failed", error });
     return items;
+  }
+}
+
+/** How much of a call's arguments is read for its title while it is being written. */
+const STREAMING_TITLE_LIMIT = 2_000;
+
+/**
+ * The string arguments that are complete in a call's unfinished JSON arguments, e.g.
+ * `{"file_path":"a.ts","old_string":"co` gives `{ file_path: "a.ts" }`.
+ */
+export function completeStringArguments(argumentsText: string): Record<string, unknown> {
+  const input: Record<string, unknown> = {};
+  const pair = /"((?:[^"\\]|\\.)*)"\s*:\s*("(?:[^"\\]|\\.)*")/g;
+  for (const match of argumentsText.matchAll(pair)) {
+    try {
+      input[JSON.parse(`"${match[1]}"`) as string] = JSON.parse(match[2] as string);
+    } catch {
+      // Not a pair after all.
+    }
+  }
+  return input;
+}
+
+/** The title of a call that is still being written: the tool's own, from what has arrived. */
+function streamingToolTitle(
+  tool: AgentTool | undefined,
+  name: string,
+  argumentsText: string,
+): string {
+  try {
+    return tool?.title?.(completeStringArguments(argumentsText)) ?? name;
+  } catch {
+    return name;
   }
 }
 

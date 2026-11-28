@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ChatMessage, ProviderId, ProviderState } from "../shared/types";
 import { restoreSnapshot, snapshotTree } from "./git";
-import { renderCarryOver, rewindStoredThread } from "./rewind";
+import { renderCarryOver, rewindStoredThread, stateForNewProvider } from "./rewind";
 import type { StoredThread } from "./store";
 
 function user(id: string, text: string): ChatMessage {
@@ -122,6 +122,33 @@ describe("rewindStoredThread", () => {
     expect(() => rewindStoredThread(thread, "a1")).toThrow(/no longer in the thread/);
     expect(() => rewindStoredThread(thread, "missing")).toThrow(/no longer in the thread/);
     expect(thread.thread.messages).toHaveLength(4);
+  });
+});
+
+describe("stateForNewProvider", () => {
+  const messages = stored("flixa", { flixaItems }, [0, 4]).thread.messages;
+  const turns = [
+    { role: "user", content: "first" },
+    { role: "assistant", content: "one" },
+    { role: "user", content: "second" },
+    { role: "assistant", content: "two" },
+  ];
+
+  it("gives a provider with a history of its own the conversation's text as that history", () => {
+    expect(stateForNewProvider("flixa", messages)).toEqual({ flixaItems: turns });
+    expect(stateForNewProvider("anthropic", messages)).toEqual({ apiMessages: turns });
+  });
+
+  it("gives an agent the conversation as the head of its next message", () => {
+    const state = stateForNewProvider("codex", messages);
+    expect(Object.keys(state)).toEqual(["carryOver"]);
+    expect(state.carryOver).toContain("started with another assistant");
+    expect(state.carryOver).toContain("User:\nsecond\n\nAssistant:\ntwo");
+    expect(state.carryOver).not.toContain("thinking");
+  });
+
+  it("is empty for a thread without messages", () => {
+    expect(stateForNewProvider("claude-code", [])).toEqual({});
   });
 });
 

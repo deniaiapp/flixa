@@ -10,6 +10,7 @@ import type {
 import { api } from "../lib/api";
 import { formatTokens } from "../lib/format";
 import { MARKDOWN_PLUGINS } from "../lib/markdown";
+import { usePresence } from "../lib/use-presence";
 import { SettingsContext } from "../lib/settings";
 import { CopyButton } from "./CopyButton";
 import { GitContext } from "./GitControls";
@@ -89,7 +90,9 @@ function ToolRow({ part }: { part: ToolPart }) {
   };
   const hasOutput = Boolean(part.output?.trim());
   const pending = part.status === "pending_approval";
-  const statusLabel = STATUS_LABELS[part.status];
+  // While the model writes the call, nothing runs yet.
+  const statusLabel =
+    part.writing && part.status === "running" ? "Writing" : STATUS_LABELS[part.status];
 
   return (
     <div className={pending ? "bg-amber-500/8" : ""}>
@@ -247,6 +250,7 @@ function loadAttachment(threadId: string, imageId: string): Promise<string | nul
 function AttachedImage({ threadId, image }: { threadId: string; image: ImageAttachment }) {
   const [url, setUrl] = useState<string | null | undefined>(undefined);
   const [zoomed, setZoomed] = useState(false);
+  const zoom = usePresence(zoomed);
   useEffect(() => {
     let cancelled = false;
     void loadAttachment(threadId, image.id).then((loaded) => {
@@ -278,19 +282,26 @@ function AttachedImage({ threadId, image }: { threadId: string; image: ImageAtta
       >
         <img src={url} alt={image.name} className="block max-h-44 max-w-64 object-cover" />
       </button>
-      {zoomed ? (
+      {zoom.mounted ? (
         <div
           role="dialog"
           aria-label={image.name}
           tabIndex={-1}
-          ref={(element) => element?.focus()}
+          inert={zoom.closing}
+          ref={(element) => {
+            if (!zoom.closing) element?.focus();
+          }}
           onClick={() => setZoomed(false)}
           onKeyDown={(event) => {
             if (event.key === "Escape") setZoomed(false);
           }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-10 outline-none"
+          className={`${zoom.closing ? "fade-out" : "fade-in"} fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-10 outline-none`}
         >
-          <img src={url} alt={image.name} className="max-h-full max-w-full rounded-lg" />
+          <img
+            src={url}
+            alt={image.name}
+            className={`${zoom.closing ? "pop-out" : "pop-in"} max-h-full max-w-full rounded-lg`}
+          />
         </div>
       ) : null}
     </>

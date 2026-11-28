@@ -2,11 +2,12 @@ import {
   isApiProviderId,
   type AssistantMessage,
   type ChatMessage,
+  type ProviderId,
   type ProviderState,
 } from "../shared/types";
 import type { StoredThread } from "./store";
 
-/** The most earlier conversation an agent gets as text after a rewind. */
+/** The most earlier conversation an agent gets as text after a rewind or a provider change. */
 const MAX_CARRY_OVER_CHARS = 24_000;
 
 function replyText(message: AssistantMessage): string {
@@ -64,8 +65,21 @@ function transcriptTurns(
   return turns;
 }
 
-/** The kept conversation as text, for an agent that starts a new session after a rewind. */
-export function renderCarryOver(messages: readonly ChatMessage[]): string | undefined {
+/** Why an agent starts a new session with the conversation as text. */
+const CARRY_OVER_REASONS = {
+  rewind: "This conversation was rewound, so you are starting a new session.",
+  switch:
+    "This conversation was started with another assistant and continues with you, so you are starting a new session.",
+} as const;
+
+/**
+ * The kept conversation as text, for an agent that starts a new session: after a rewind, or
+ * when the thread changed to this agent from another provider.
+ */
+export function renderCarryOver(
+  messages: readonly ChatMessage[],
+  reason: keyof typeof CARRY_OVER_REASONS = "rewind",
+): string | undefined {
   const turns = transcriptTurns(messages);
   if (turns.length === 0) {
     return undefined;
@@ -77,7 +91,7 @@ export function renderCarryOver(messages: readonly ChatMessage[]): string | unde
     body = `[Earlier messages omitted]\n${body.slice(-MAX_CARRY_OVER_CHARS)}`;
   }
   return [
-    "This conversation was rewound, so you are starting a new session. Its earlier messages follow; your tool calls and their results are not included, and files may have changed since.",
+    `${CARRY_OVER_REASONS[reason]} Its earlier messages follow; the tool calls made so far and their results are not included, and files may have changed since.`,
     "<earlier_conversation>",
     body,
     "</earlier_conversation>",
@@ -98,6 +112,29 @@ function cutAtMark(items: unknown[] | undefined, mark: number | undefined, text:
   return isUserItem(item) && (itemText(item) ?? "").trim() === text.trim()
     ? items.slice(0, mark)
     : null;
+}
+
+/**
+ * The saved state a provider starts from when it takes a thread over from another one. No
+ * provider reads another's state (Responses items, AI SDK messages, an agent's session), so
+ * only the text of the messages is carried: as the provider's own history where it keeps one,
+ * as the head of the next message for an agent. Tool calls, their results, reasoning and
+ * images are left behind.
+ */
+export function stateForNewProvider(
+  provider: ProviderId,
+  messages: readonly ChatMessage[],
+): ProviderState {
+  if (messages.length === 0) {
+    return {};
+  }
+  if (provider === "flixa") {
+    return { flixaItems: transcriptTurns(messages) };
+  }
+  if (isApiProviderId(provider)) {
+    return { apiMessages: transcriptTurns(messages) };
+  }
+  return { carryOver: renderCarryOver(messages, "switch") };
 }
 
 export interface RewindResult {

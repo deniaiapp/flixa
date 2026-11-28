@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { ModelOption } from "../../shared/types";
 import { sortEfforts } from "../lib/efforts";
+import { usePresence } from "../lib/use-presence";
 import { ChevronDownIcon } from "./Icons";
 
 const EFFORT_LABELS: Record<string, string> = {
@@ -42,6 +43,7 @@ export function EffortSelect(props: {
   onChange: (value: string | undefined) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const { mounted, closing } = usePresence(open);
   const [placement, setPlacement] = useState<{ left: number; top?: number; bottom?: number }>({
     left: 0,
   });
@@ -130,10 +132,11 @@ export function EffortSelect(props: {
         <ChevronDownIcon className="h-3 w-3 opacity-70" />
       </button>
 
-      {open ? (
+      {mounted ? (
         <div
           role="dialog"
           aria-labelledby={titleId}
+          inert={closing}
           onKeyDown={(event) => {
             if (event.key === "Escape" || event.key === "Enter") {
               event.preventDefault();
@@ -144,7 +147,7 @@ export function EffortSelect(props: {
           }}
           style={{ ...placement, width: PANEL_WIDTH }}
           // Fixed to the window, so it is never cut off by the edge of a small window.
-          className={`pop-in shadow-pop fixed z-50 max-w-[calc(100vw-1rem)] rounded-2xl border border-line bg-canvas p-3.5 ${
+          className={`${closing ? "pop-out" : "pop-in"} shadow-pop fixed z-50 max-w-[calc(100vw-1rem)] rounded-2xl border border-line bg-canvas p-3.5 ${
             placement.bottom === undefined ? "origin-top-left" : "origin-bottom-left"
           }`}
         >

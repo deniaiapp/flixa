@@ -43,6 +43,33 @@ describe("applyRunEvent", () => {
     expect(result.parts.map((part) => part.type)).toEqual(["tool"]);
   });
 
+  it("shows a call while it is written, then gives it its final title once", () => {
+    const writing = apply([
+      { type: "tool_started", callId: "c1", name: "Edit", title: "Edit file", writing: true },
+      { type: "tool_started", callId: "c1", name: "Edit", title: "Edit a.ts", writing: true },
+    ]);
+    expect(writing.parts).toEqual([
+      {
+        type: "tool",
+        callId: "c1",
+        name: "Edit",
+        title: "Edit a.ts",
+        status: "running",
+        writing: true,
+      },
+    ]);
+
+    const started = [
+      { type: "tool_started", callId: "c1", name: "Edit", title: "Edit src/a.ts" },
+      // A later event for a call that is already complete changes nothing.
+      { type: "tool_started", callId: "c1", name: "Edit", title: "c1" },
+      { type: "tool_started", callId: "c1", name: "Edit", title: "late", writing: true },
+    ] satisfies RunEvent[];
+    expect(started.reduce(applyRunEvent, writing).parts).toEqual([
+      { type: "tool", callId: "c1", name: "Edit", title: "Edit src/a.ts", status: "running" },
+    ]);
+  });
+
   it("tracks a tool call through approval and completion", () => {
     const started = apply([
       { type: "tool_started", callId: "c1", name: "Bash", title: "pnpm test" },

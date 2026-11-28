@@ -243,6 +243,15 @@ function forwardEvent(event: AgentEvent, context: RunContext): void {
     case "reasoning_delta":
       context.emit({ type: "reasoning_delta", delta: event.delta });
       return;
+    case "tool_call_streaming":
+      context.emit({
+        type: "tool_started",
+        callId: event.callId,
+        name: event.name,
+        title: event.title,
+        writing: true,
+      });
+      return;
     case "tool_call_started":
       context.emit({
         type: "tool_started",

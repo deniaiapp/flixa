@@ -6,6 +6,7 @@ import type {
   SDKMessage,
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
+import { completeStringArguments } from "@deniai/flixa-core";
 import type { ApprovalLevel, ModelOption, ProviderStatus } from "../../shared/types";
 import { cleanTitle, TITLE_INSTRUCTIONS, titleRequest } from "../titles";
 import {
@@ -355,6 +356,7 @@ export class ClaudeCodeProvider implements Provider {
     let sessionId = context.state.claudeSessionId;
     const streamed = new Set<string>();
     const deniedCalls = new Set<string>();
+    const writing: WritingCalls = new Map();
     let currentMessageId: string | null = null;
     let failure: string | null = null;
     const stderr: string[] = [];
@@ -404,28 +406,49 @@ export class ClaudeCodeProvider implements Provider {
         },
       });
 
-      for await (const message of session) {
-        if ("session_id" in message && typeof message.session_id === "string") {
-          sessionId = message.session_id;
+      const read = async () => {
+        for await (const message of session) {
+          // Claude Code takes seconds to wind down; nothing it still sends is shown.
+          if (signal.aborted) {
+            return;
+          }
+          if ("session_id" in message && typeof message.session_id === "string") {
+            sessionId = message.session_id;
+          }
+          // With no effort of ours, the session reports the one Claude Code chose itself.
+          if (
+            message.type === "system" &&
+            message.subtype === "init" &&
+            !isEffort(thread.effort) &&
+            isEffort(message.effort ?? undefined)
+          ) {
+            this.observedEffort.set(thread.model, message.effort as Effort);
+          }
+          const handled = handleMessage(
+            message,
+            context,
+            { streamed, deniedCalls, writing },
+            currentMessageId,
+          );
+          currentMessageId = handled.currentMessageId;
+          if (handled.failure) {
+            failure = handled.failure;
+          }
         }
-        // With no effort of ours, the session reports the one Claude Code chose itself.
-        if (
-          message.type === "system" &&
-          message.subtype === "init" &&
-          !isEffort(thread.effort) &&
-          isEffort(message.effort ?? undefined)
-        ) {
-          this.observedEffort.set(thread.model, message.effort as Effort);
-        }
-        const handled = handleMessage(
-          message,
-          context,
-          { streamed, deniedCalls },
-          currentMessageId,
-        );
-        currentMessageId = handled.currentMessageId;
-        if (handled.failure) {
-          failure = handled.failure;
+      };
+      // A stop ends the run at once. Claude Code is told to stop too, and the rest of its
+      // session is read to the end in the background.
+      const reading = read();
+      const stopped = new Promise<void>((resolve) => {
+        signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+      await Promise.race([reading, stopped]);
+      if (signal.aborted) {
+        void reading.catch(() => undefined);
+        try {
+          session.close();
+        } catch {
+          // Already gone.
         }
       }
     } catch (error) {
@@ -455,13 +478,19 @@ interface HandledMessage {
   failure?: string;
 }
 
-function handleMessage(
+/** Tool calls the model is writing, by content block index: the input so far and its title. */
+type WritingCalls = Map<number, { id: string; name: string; json: string; title: string }>;
+
+/** How much of a call's input is read for its title while it is being written. */
+const WRITING_TITLE_LIMIT = 2_000;
+
+export function handleMessage(
   message: SDKMessage,
   context: RunContext,
-  seen: { streamed: Set<string>; deniedCalls: ReadonlySet<string> },
+  seen: { streamed: Set<string>; deniedCalls: ReadonlySet<string>; writing: WritingCalls },
   currentMessageId: string | null,
 ): HandledMessage {
-  const { streamed, deniedCalls } = seen;
+  const { streamed, deniedCalls, writing } = seen;
   switch (message.type) {
     case "stream_event": {
       // Subagent output stays inside its Task tool call.
@@ -470,7 +499,34 @@ function handleMessage(
       }
       const event = message.event;
       if (event.type === "message_start") {
+        writing.clear();
         return { currentMessageId: event.message.id };
+      }
+      // The model has begun to write a tool call; its input follows piece by piece.
+      if (event.type === "content_block_start" && event.content_block.type === "tool_use") {
+        const { id, name } = event.content_block;
+        writing.set(event.index, { id, name, json: "", title: name });
+        context.emit({ type: "tool_started", callId: id, name, title: name, writing: true });
+        return { currentMessageId };
+      }
+      // A long edit is written for a while: name its file as soon as the path has arrived.
+      if (event.type === "content_block_delta" && event.delta.type === "input_json_delta") {
+        const call = writing.get(event.index);
+        if (call && call.json.length <= WRITING_TITLE_LIMIT) {
+          call.json += event.delta.partial_json;
+          const title = describeClaudeTool(call.name, completeStringArguments(call.json));
+          if (title !== call.title) {
+            call.title = title;
+            context.emit({
+              type: "tool_started",
+              callId: call.id,
+              name: call.name,
+              title,
+              writing: true,
+            });
+          }
+        }
+        return { currentMessageId };
       }
       if (event.type === "content_block_delta") {
         // Thinking Claude Code does not show comes as empty deltas (only a signature follows).

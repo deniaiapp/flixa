@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { EditorInfo } from "../../shared/types";
 import { api } from "../lib/api";
+import { usePresence } from "../lib/use-presence";
 import { MOD_KEY } from "../lib/platform";
 import { CheckIcon, OpenIcon } from "./Icons";
 import { iconButtonClass } from "./TopBar";
@@ -22,6 +23,7 @@ export function OpenInMenu({
   onError: (error: unknown) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const { mounted, closing } = usePresence(open);
   const [editors, setEditors] = useState<EditorInfo[]>([]);
   const [preferred, setPreferred] = useState(FILE_MANAGER_ID);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -71,11 +73,12 @@ export function OpenInMenu({
       >
         <OpenIcon className="h-3.5 w-3.5" />
       </button>
-      {open ? (
+      {mounted ? (
         <div
           role="menu"
           aria-label="Open project in"
-          className="pop-in shadow-pop absolute top-full right-0 z-50 mt-1.5 w-52 origin-top-right rounded-xl border border-line bg-canvas p-1"
+          inert={closing}
+          className={`${closing ? "pop-out" : "pop-in"} shadow-pop absolute top-full right-0 z-50 mt-1.5 w-52 origin-top-right rounded-xl border border-line bg-canvas p-1`}
         >
           {editors.map((editor) => (
             <button

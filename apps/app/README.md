@@ -53,6 +53,9 @@ Details:
 - Chromium spellcheck is off, because it downloads dictionaries from Google.
 - The renderer is sandboxed (context isolation, no Node.js), gets no browser permissions,
   and cannot navigate away from the app.
+- A thread needs no project: "No project" in the sidebar starts one without picking a
+  folder. Those threads share a `scratch` folder in the app data folder as their working
+  folder, so files an agent writes there are seen by the next such thread.
 - Threads, projects, and settings are JSON files in the app data folder. API keys are
   encrypted with the OS keychain through Electron `safeStorage` (a user-only file where no
   keychain exists).
@@ -137,6 +140,15 @@ Everything runs through your local `git`; the app never fetches, pulls, or pushe
 are tree objects written to the repository without touching its index, branches, or files.
 Nothing refers to them, so `git gc` removes old ones after its grace period (two weeks by
 default) and that turn's changes can then no longer be shown.
+
+## Changing the provider
+
+The model menu under the message box also lists the other providers. Picking a model of
+another one continues the thread with it (not while the thread is running). No provider can
+read another's history, so the new one gets the conversation as text: your messages and the
+replies, without the tool calls made so far, their results, reasoning, or attached images.
+Changing back later starts that provider anew in the same way. Files in the project are left
+as they are.
 
 ## Approval modes
 

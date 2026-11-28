@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { DEFAULT_SETTINGS } from "../shared/types";
+import { DEFAULT_SETTINGS, NO_PROJECT_ID } from "../shared/types";
 import { Store } from "./store";
 
 const dir = mkdtempSync(join(tmpdir(), "flixa-store-test-"));
@@ -48,5 +48,26 @@ describe("Store settings", () => {
     await Promise.all([remember("flixa", "a"), remember("codex", "b"), remember("flixa", "c")]);
     expect((await store.getSettings()).defaultModels).toEqual({ flixa: "c", codex: "b" });
     expect(notified).toBe(3);
+  });
+});
+
+describe("Store projects", () => {
+  it("finds a saved project, and none for an id it does not know", async () => {
+    const store = new Store(dir);
+    await store.init();
+    const added = await store.addProject(join(dir, "work"), "work");
+    expect(await store.getProject(added.id)).toEqual(added);
+    expect(await store.getProject("missing")).toBeNull();
+  });
+
+  it("has a built-in project for threads without one, with a scratch folder of its own", async () => {
+    const store = new Store(dir);
+    await store.init();
+    const project = await store.getProject(NO_PROJECT_ID);
+    expect(project).toMatchObject({ id: NO_PROJECT_ID, name: "No project" });
+    expect(project?.path).toBe(join(dir, "scratch"));
+    expect(existsSync(join(dir, "scratch"))).toBe(true);
+    // It is not one of the saved projects.
+    expect((await store.listProjects()).map((saved) => saved.id)).not.toContain(NO_PROJECT_ID);
   });
 });

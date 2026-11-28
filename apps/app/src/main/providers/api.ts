@@ -419,6 +419,16 @@ export class ApiProvider implements Provider {
             case "reasoning-delta":
               context.emit({ type: "reasoning_delta", delta: part.text });
               break;
+            case "tool-input-start":
+              // The model has begun to write the call; the row shows before its input is done.
+              context.emit({
+                type: "tool_started",
+                callId: part.id,
+                name: part.toolName,
+                title: part.toolName,
+                writing: true,
+              });
+              break;
             case "tool-call":
               calls.push({
                 toolCallId: part.toolCallId,

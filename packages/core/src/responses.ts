@@ -53,6 +53,11 @@ export interface StreamCallbacks {
   signal?: AbortSignal;
   onTextDelta?: (delta: string) => void;
   onReasoningDelta?: (delta: string) => void;
+  /**
+   * A function call is being written: once when it begins, then with each piece of its
+   * arguments. `argumentsText` is what has arrived so far, usually incomplete JSON.
+   */
+  onToolCallDelta?: (call: { callId: string; name: string; argumentsText: string }) => void;
 }
 
 export function getResponsesUrl(config: ResponsesClientConfig): string {
@@ -146,6 +151,11 @@ export async function streamResponse(
   let finalResponse: unknown;
   let streamedText = "";
   let streamedReasoning = "";
+  /** Function calls being written, by item id and by output index (events name either). */
+  const writing = new Map<
+    string | number,
+    { callId: string; name: string; argumentsText: string }
+  >();
 
   for await (const event of readServerSentEvents(response.body, callbacks.signal)) {
     const type = typeof event["type"] === "string" ? event["type"] : "";
@@ -165,6 +175,32 @@ export async function streamResponse(
         if (delta) {
           streamedReasoning += delta;
           callbacks.onReasoningDelta?.(delta);
+        }
+        break;
+      }
+      case "response.output_item.added": {
+        const item = event["item"];
+        if (
+          callbacks.onToolCallDelta &&
+          isRecord(item) &&
+          item["type"] === "function_call" &&
+          typeof item["call_id"] === "string" &&
+          item["call_id"] &&
+          typeof item["name"] === "string"
+        ) {
+          const call = { callId: item["call_id"], name: item["name"], argumentsText: "" };
+          if (typeof item["id"] === "string") writing.set(item["id"], call);
+          if (typeof event["output_index"] === "number") writing.set(event["output_index"], call);
+          callbacks.onToolCallDelta({ ...call });
+        }
+        break;
+      }
+      case "response.function_call_arguments.delta": {
+        const call =
+          writing.get(event["item_id"] as string) ?? writing.get(event["output_index"] as number);
+        if (call && typeof event["delta"] === "string" && event["delta"]) {
+          call.argumentsText += event["delta"];
+          callbacks.onToolCallDelta?.({ ...call });
         }
         break;
       }

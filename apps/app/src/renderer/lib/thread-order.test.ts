@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Project, ThreadSummary } from "../../shared/types";
+import { NO_PROJECT_ID, type Project, type ThreadSummary } from "../../shared/types";
 import { neighborThread, projectThreads, sidebarThreads } from "./thread-order";
 
 function thread(id: string, projectId: string, extra: Partial<ThreadSummary> = {}): ThreadSummary {
@@ -51,5 +51,18 @@ describe("neighborThread", () => {
     expect(neighborThread(ordered, null, 1)?.id).toBe("c");
     expect(neighborThread(ordered, null, -1)?.id).toBe("b");
     expect(neighborThread([], null, 1)).toBeUndefined();
+  });
+});
+
+describe("threads without a project", () => {
+  it("come first in the sidebar order", () => {
+    const withChat = [...threads, thread("chat", NO_PROJECT_ID)];
+    expect(sidebarThreads(projects, withChat).map((item) => item.id)).toEqual([
+      "chat",
+      "c",
+      "a",
+      "b",
+    ]);
+    expect(sidebarThreads([], withChat).map((item) => item.id)).toEqual(["chat"]);
   });
 });

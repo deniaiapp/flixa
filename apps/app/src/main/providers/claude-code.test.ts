@@ -1,12 +1,16 @@
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it } from "vitest";
+import type { RunEvent } from "../../shared/types";
+import type { RunContext } from "./types";
 import {
   claudeCodeEnv,
   claudeModelOptions,
   describeClaudeTool,
   findClaudeOnPath,
+  handleMessage,
   resolveConfiguredEffort,
   startingEffort,
 } from "./claude-code";
@@ -152,5 +156,50 @@ describe("startingEffort", () => {
     expect(startingEffort(["low", "medium", "high"])).toBe("medium");
     expect(startingEffort(["high", "max"])).toBe("high");
     expect(startingEffort(undefined)).toBeUndefined();
+  });
+});
+
+describe("a tool call Claude is still writing", () => {
+  it("shows when it begins and names its file once the path has arrived", () => {
+    const events: RunEvent[] = [];
+    const context = { emit: (event: RunEvent) => events.push(event) } as unknown as RunContext;
+    const seen = {
+      streamed: new Set<string>(),
+      deniedCalls: new Set<string>(),
+      writing: new Map(),
+    };
+    const stream = (event: unknown) =>
+      handleMessage(
+        { type: "stream_event", parent_tool_use_id: null, event } as SDKMessage,
+        context,
+        seen,
+        "msg_1",
+      );
+    const delta = (partial_json: string) =>
+      stream({
+        type: "content_block_delta",
+        index: 1,
+        delta: { type: "input_json_delta", partial_json },
+      });
+
+    stream({
+      type: "content_block_start",
+      index: 1,
+      content_block: { type: "tool_use", id: "toolu_1", name: "Edit", input: {} },
+    });
+    delta('{"file_path": "src/');
+    delta('a.ts", "old_string": "co');
+    delta('nst a = 1;", "new_string": "const a = 2;"}');
+
+    expect(events).toEqual([
+      { type: "tool_started", callId: "toolu_1", name: "Edit", title: "Edit", writing: true },
+      {
+        type: "tool_started",
+        callId: "toolu_1",
+        name: "Edit",
+        title: "Edit src/a.ts",
+        writing: true,
+      },
+    ]);
   });
 });

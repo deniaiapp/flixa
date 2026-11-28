@@ -3,6 +3,7 @@ import type { NewImage } from "../../shared/types";
 import { api } from "../lib/api";
 import { IMAGE_TYPES, MAX_IMAGES, readImages, type PendingImage } from "../lib/images";
 import { applyMention, findMention } from "../lib/mentions";
+import { useLastValue, usePresence } from "../lib/use-presence";
 import { IS_MAC, MOD_KEY } from "../lib/platform";
 import { NO_HISTORY, stepHistory } from "../lib/prompt-history";
 import { SettingsContext } from "../lib/settings";
@@ -105,6 +106,9 @@ export function Composer(props: ComposerProps) {
   const mention = found && found.start !== dismissed ? found : null;
   const matches = useFileMatches(props.projectId, mention ? mention.query : null);
   const menuOpen = mention !== null && matches !== null && matches.length > 0;
+  const menu = usePresence(menuOpen);
+  // The list as it was, while it plays its way out.
+  const shownMatches = useLastValue(menuOpen ? matches : null) ?? [];
   const activeIndex = Math.min(active, Math.max(0, (matches?.length ?? 1) - 1));
 
   useLayoutEffect(() => {
@@ -224,14 +228,15 @@ export function Composer(props: ComposerProps) {
           dragging ? "border-accent" : "border-line"
         }`}
       >
-        {menuOpen ? (
+        {menu.mounted ? (
           <div
             ref={menuRef}
             role="listbox"
             aria-label="Files"
-            className="pop-in shadow-pop absolute bottom-full left-2 z-40 mb-1.5 max-h-64 w-[min(34rem,calc(100%-1rem))] overflow-y-auto rounded-xl border border-line bg-canvas p-1"
+            inert={menu.closing}
+            className={`${menu.closing ? "pop-out" : "pop-in"} shadow-pop absolute bottom-full left-2 z-40 mb-1.5 max-h-64 w-[min(34rem,calc(100%-1rem))] origin-bottom-left overflow-y-auto rounded-xl border border-line bg-canvas p-1`}
           >
-            {matches.map((path, index) => {
+            {shownMatches.map((path, index) => {
               const slash = path.lastIndexOf("/");
               return (
                 <div

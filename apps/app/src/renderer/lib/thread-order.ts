@@ -1,4 +1,9 @@
-import type { Project, ThreadSummary } from "../../shared/types";
+import { NO_PROJECT, type Project, type ThreadSummary } from "../../shared/types";
+
+/** The sidebar's sections, top to bottom: threads without a project, then each project. */
+export function sidebarProjects(projects: Project[]): Project[] {
+  return [NO_PROJECT, ...projects];
+}
 
 /** A project's threads as the sidebar lists them: pinned first, archived left out. */
 export function projectThreads(threads: ThreadSummary[], projectId: string): ThreadSummary[] {
@@ -11,7 +16,7 @@ export function projectThreads(threads: ThreadSummary[], projectId: string): Thr
 
 /** Every listed thread in sidebar order, for moving to the previous or next one. */
 export function sidebarThreads(projects: Project[], threads: ThreadSummary[]): ThreadSummary[] {
-  return projects.flatMap((project) => projectThreads(threads, project.id));
+  return sidebarProjects(projects).flatMap((project) => projectThreads(threads, project.id));
 }
 
 /** The thread `step` rows away from `currentId`, wrapping around; the first when none is open. */

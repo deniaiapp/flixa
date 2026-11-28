@@ -192,9 +192,46 @@ input:focus-visible,
   animation: pop-in 120ms ease-out;
 }
 
+/* The way out of `pop-in`, and of the dimmed backdrop behind it. Both stay at their last frame
+   until the component is removed (see `EXIT_MS` in lib/use-presence.ts). */
+@keyframes pop-out {
+  to {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+
+@keyframes fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+/* A dimmed backdrop, or a full-window view, arriving. */
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.fade-in {
+  animation: fade-in 120ms ease-out;
+}
+
+.pop-out {
+  animation: pop-out 100ms ease-in forwards;
+}
+
+.fade-out {
+  animation: fade-out 100ms ease-in forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .shimmer,
-  .pop-in {
+  .pop-in,
+  .pop-out,
+  .fade-in,
+  .fade-out {
     animation: none;
   }
 

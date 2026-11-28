@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  NO_PROJECT_ID,
   effortKey,
   type ApprovalLevel,
   type Project,
@@ -39,6 +40,7 @@ export function DraftView({
   onOpenSettings,
   onError,
 }: DraftViewProps) {
+  const noProject = project.id === NO_PROJECT_ID;
   const [picked, setProvider] = useState<ProviderId>(settings.defaultProvider);
   // Providers turned off in Settings are left out, except the one this draft already uses.
   const providers = allProviders.filter(
@@ -113,15 +115,22 @@ export function DraftView({
       <div className="scroll-centered flex min-h-0 flex-1 flex-col justify-center overflow-y-auto pb-[8vh]">
         <div className="mx-auto flex w-full max-w-(--chat-width) flex-col items-center gap-3 px-6 pb-6 text-center">
           <h2 className="text-[26px] leading-tight font-semibold tracking-tight text-balance">
-            What should we build in {project.name}?
+            {noProject ? "What can I help with?" : `What should we build in ${project.name}?`}
           </h2>
-          <span
-            className="flex h-6 max-w-full items-center gap-1.5 rounded-md bg-hover px-2 text-[12px] text-dim"
-            title={project.path}
-          >
-            <FolderIcon className="h-3.5 w-3.5" />
-            <span className="truncate font-mono text-[11.5px]">{project.path}</span>
-          </span>
+          {noProject ? (
+            <span className="max-w-full text-[12px] text-dim">
+              No project folder. Files the agent writes go to a scratch folder shared by these
+              threads.
+            </span>
+          ) : (
+            <span
+              className="flex h-6 max-w-full items-center gap-1.5 rounded-md bg-hover px-2 text-[12px] text-dim"
+              title={project.path}
+            >
+              <FolderIcon className="h-3.5 w-3.5" />
+              <span className="truncate font-mono text-[11.5px]">{project.path}</span>
+            </span>
+          )}
           {blocked ? (
             <div className="mt-1 flex items-center gap-3 rounded-xl border border-amber-500/40 bg-amber-500/8 py-2 pr-2 pl-3 text-left text-[13px]">
               <AlertIcon className="h-4 w-4 text-amber-500" />

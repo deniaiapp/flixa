@@ -13,6 +13,10 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
 - `src/main/runs.ts` — one run per thread, approvals, throttled saves, the in-memory queue
   of follow-ups (`queue_changed` events; `Thread.queued` is filled in by `ipc.ts` and never
   saved), and the notices `index.ts` turns into system notifications.
+- Threads without a project belong to the built-in project `NO_PROJECT_ID`
+  (`src/shared/types.ts`). It is not in `projects.json`; `Store.getProject` resolves it to
+  the `scratch` folder in the app data folder, so look projects up through it, not through
+  `listProjects`. The renderer lists it ahead of the saved projects (`sidebarProjects`).
 - `src/main/titles.ts` — thread titles: `runs.ts` asks `Provider.generateTitle` (the
   provider's light model; `pickLightModel` finds it in a model list) beside the first turn
   and sends `title_changed`. ACP agents call `RunContext.suggestTitle` with their session's
@@ -28,6 +32,8 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
   provider state (`TurnCheckpoint.stateMark` for Flixa items and API messages; agents drop
   their session and get `ProviderState.carryOver`, which `runs.ts` sends ahead of the next
   message). Files go back through `restoreSnapshot` in `git.ts`.
+  `stateForNewProvider` there does the same when a thread changes provider (`updateThread`
+  with `provider`): text history for Flixa and API keys, `carryOver` for agents.
 - `src/main/attachments.ts` — images attached to messages: checks, files under
   `attachments/<threadId>/`, and `ImageRefs`, which keeps image data out of saved provider
   state (`flixa-attachment:<thread>/<image>` references on disk, inline data only while a

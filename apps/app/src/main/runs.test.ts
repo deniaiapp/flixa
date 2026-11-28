@@ -23,7 +23,7 @@ function setup(snapshot?: () => Promise<string | null>, generateTitle?: Provider
   const stored: StoredThread = { thread, state: {} };
   const store = {
     getThread: async () => stored,
-    listProjects: async () => [project],
+    getProject: async () => project,
     saveThread: async () => undefined,
   } as unknown as Store;
 

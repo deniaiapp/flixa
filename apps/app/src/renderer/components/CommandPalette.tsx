@@ -26,7 +26,16 @@ export function filterPaletteItems(items: PaletteItem[], query: string): Palette
 }
 
 /** Search box over actions and threads; opened with Ctrl/Cmd+K. */
-export function CommandPalette({ items, onClose }: { items: PaletteItem[]; onClose: () => void }) {
+export function CommandPalette({
+  items,
+  closing = false,
+  onClose,
+}: {
+  items: PaletteItem[];
+  /** It is playing its way out: shown, but taking no input. */
+  closing?: boolean;
+  onClose: () => void;
+}) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
@@ -47,7 +56,8 @@ export function CommandPalette({ items, onClose }: { items: PaletteItem[]; onClo
 
   return (
     <div
-      className="absolute inset-0 z-50 flex justify-center bg-black/25 px-6 pt-[14vh]"
+      inert={closing}
+      className={`${closing ? "fade-out" : "fade-in"} absolute inset-0 z-50 flex justify-center bg-black/25 px-6 pt-[14vh]`}
       onPointerDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -55,7 +65,7 @@ export function CommandPalette({ items, onClose }: { items: PaletteItem[]; onClo
       <div
         role="dialog"
         aria-label="Command palette"
-        className="pop-in shadow-pop flex max-h-[60vh] w-full max-w-xl flex-col self-start overflow-hidden rounded-2xl border border-line bg-canvas"
+        className={`${closing ? "pop-out" : "pop-in"} shadow-pop flex max-h-[60vh] w-full max-w-xl flex-col self-start overflow-hidden rounded-2xl border border-line bg-canvas`}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing) {
             return;

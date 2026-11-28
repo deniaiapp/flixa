@@ -48,11 +48,23 @@ export function applyRunEvent(message: AssistantMessage, event: RunEvent): Assis
         ),
       };
     case "tool_started": {
-      const exists = message.parts.some(
-        (part) => part.type === "tool" && part.callId === event.callId,
+      const existing = message.parts.find(
+        (part): part is ToolPart => part.type === "tool" && part.callId === event.callId,
       );
-      if (exists) {
-        return message;
+      if (existing) {
+        // A call shown while it was being written gets its name and title as they settle.
+        if (!existing.writing) {
+          return message;
+        }
+        return {
+          ...message,
+          parts: updateTool(message.parts, event.callId, (part) => ({
+            ...part,
+            name: event.name,
+            title: event.title,
+            writing: event.writing ? true : undefined,
+          })),
+        };
       }
       return {
         ...message,
@@ -64,6 +76,7 @@ export function applyRunEvent(message: AssistantMessage, event: RunEvent): Assis
             name: event.name,
             title: event.title,
             status: "running",
+            ...(event.writing ? { writing: true } : {}),
           },
         ],
       };
@@ -135,6 +148,7 @@ export function applyRunEvent(message: AssistantMessage, event: RunEvent): Assis
                 ...part,
                 status: event.status === "completed" ? "done" : "failed",
                 approvalId: undefined,
+                writing: undefined,
               }
             : part,
         ),

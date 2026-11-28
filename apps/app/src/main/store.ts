@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  NO_PROJECT,
+  NO_PROJECT_ID,
   DEFAULT_SETTINGS,
   type Project,
   type ProviderState,
@@ -71,6 +73,19 @@ export class Store {
 
   async listProjects(): Promise<Project[]> {
     return (await this.readJson<Project[]>(join(this.root, "projects.json"))) ?? [];
+  }
+
+  /**
+   * A saved project, or the built-in one of threads without a project, whose scratch folder
+   * is made on first use. Null when there is no such project.
+   */
+  async getProject(projectId: string): Promise<Project | null> {
+    if (projectId === NO_PROJECT_ID) {
+      const path = join(this.root, "scratch");
+      await mkdir(path, { recursive: true });
+      return { ...NO_PROJECT, path };
+    }
+    return (await this.listProjects()).find((project) => project.id === projectId) ?? null;
   }
 
   async addProject(path: string, name: string): Promise<Project> {

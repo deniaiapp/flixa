@@ -3,9 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FlixaApiError } from "@deniai/flixa-api-client";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { runAgentLoop, type AgentEvent, type AgentLoopOptions } from "./agent-loop";
+import {
+  completeStringArguments,
+  runAgentLoop,
+  type AgentEvent,
+  type AgentLoopOptions,
+} from "./agent-loop";
 import { createNodeToolHost } from "./node/index";
-import { createScriptedFetch, streamedTurn, type ScriptedReply } from "./test-helpers";
+import { createScriptedFetch, sse, streamedTurn, type ScriptedReply } from "./test-helpers";
 import { CORE_TOOLS } from "./tools/index";
 import type { ToolHost } from "./types";
 
@@ -295,5 +300,80 @@ describe("runAgentLoop", () => {
       },
     ]);
     await expect(runAgentLoop(options)).rejects.toMatchObject({ code: "USAGE_LIMIT_EXCEEDED" });
+  });
+});
+
+describe("a tool call that is still being written", () => {
+  test("is reported when it begins and when its title is known, before it starts", async () => {
+    const args = JSON.stringify({ file_path: "notes.txt", content: "x".repeat(5000) });
+    const item = { type: "function_call", id: "fc_1", call_id: "c1", name: "Write" };
+    const { options, events } = setup(
+      [
+        sse([
+          { type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "" } },
+          // The path arrives in pieces, then the long content.
+          {
+            type: "response.function_call_arguments.delta",
+            item_id: "fc_1",
+            delta: args.slice(0, 14),
+          },
+          {
+            type: "response.function_call_arguments.delta",
+            item_id: "fc_1",
+            delta: args.slice(14, 40),
+          },
+          {
+            type: "response.function_call_arguments.delta",
+            output_index: 0,
+            delta: args.slice(40, 3000),
+          },
+          {
+            type: "response.function_call_arguments.delta",
+            item_id: "fc_1",
+            delta: args.slice(3000),
+          },
+          {
+            type: "response.output_item.done",
+            output_index: 0,
+            item: { ...item, arguments: args },
+          },
+          {
+            type: "response.completed",
+            response: { id: "resp_1", status: "completed", output: [{ ...item, arguments: args }] },
+          },
+        ]),
+        streamedTurn({ text: "Done." }),
+      ],
+      { approval: "ALL_APPROVE" },
+    );
+    await runAgentLoop(options);
+
+    const order = events.flatMap((event) =>
+      event.type === "tool_call_streaming"
+        ? [`writing ${event.title}`]
+        : event.type === "tool_call_started"
+          ? [`started ${event.call.title}`]
+          : [],
+    );
+    expect(order).toEqual([
+      "writing Write file",
+      "writing Write notes.txt",
+      "started Write notes.txt",
+    ]);
+    const streaming = events.find((event) => event.type === "tool_call_streaming");
+    expect(streaming).toMatchObject({ callId: "c1", name: "Write" });
+  });
+
+  test("completeStringArguments reads the string arguments that are complete", () => {
+    expect(completeStringArguments('{"file_path":"a\\\\b.ts","old_string":"co')).toEqual({
+      file_path: "a\\b.ts",
+    });
+    expect(completeStringArguments('{"command":"echo \\"hi\\"","timeout":5,"reason":"x"}')).toEqual(
+      {
+        command: 'echo "hi"',
+        reason: "x",
+      },
+    );
+    expect(completeStringArguments('{"file_pa')).toEqual({});
   });
 });

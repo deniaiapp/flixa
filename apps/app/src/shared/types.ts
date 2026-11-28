@@ -138,6 +138,21 @@ export interface Project {
   createdAt: number;
 }
 
+/**
+ * The project of threads started without picking a folder. It is not in the saved project
+ * list and cannot be removed; its threads work in a scratch folder in the app data folder
+ * (`Store.getProject` gives its path).
+ */
+export const NO_PROJECT_ID = "no-project";
+
+/** The no-project project as the renderer shows it. Its path is known to the main process. */
+export const NO_PROJECT: Project = {
+  id: NO_PROJECT_ID,
+  name: "No project",
+  path: "",
+  createdAt: 0,
+};
+
 export type ToolStatus = "pending_approval" | "running" | "done" | "failed" | "denied";
 
 export interface ToolPart {
@@ -153,6 +168,8 @@ export interface ToolPart {
   note?: string;
   /** Set while the call waits for the user. */
   approvalId?: string;
+  /** The model is still writing the call; its name and title may yet change. */
+  writing?: boolean;
 }
 
 export type AssistantPart =
@@ -315,7 +332,12 @@ export type RunEvent =
   | { type: "run_started"; userMessage: UserMessage; message: AssistantMessage }
   | { type: "text_delta"; delta: string }
   | { type: "reasoning_delta"; delta: string }
-  | { type: "tool_started"; callId: string; name: string; title: string }
+  /**
+   * A tool call appears in the transcript. With `writing`, the model has only begun to
+   * write it (a long edit takes a while): the event may repeat with a better title, and one
+   * without `writing` follows when the call is complete.
+   */
+  | { type: "tool_started"; callId: string; name: string; title: string; writing?: boolean }
   | { type: "tool_output"; callId: string; output: string }
   | { type: "approval_requested"; approvalId: string; callId: string; note: string }
   | { type: "approval_resolved"; approvalId: string; callId: string; approved: boolean }
