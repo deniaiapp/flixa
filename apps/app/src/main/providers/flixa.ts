@@ -10,6 +10,7 @@ import {
 } from "@deniai/flixa-api-client";
 import {
   CORE_TOOLS,
+  createResponse,
   DEFAULT_COMPACT_TOKEN_THRESHOLD,
   reviewCommandSafety,
   runAgentLoop,
@@ -22,7 +23,17 @@ import { buildAgentInstructions } from "../prompts";
 import type { Secrets } from "../secrets";
 import { FLIXA_APPROVAL_MODES } from "./approval";
 import { toDataUrl } from "../attachments";
-import type { Provider, RunContext, RunOutcome } from "./types";
+import { cleanTitle, TITLE_INSTRUCTIONS, titleRequest } from "../titles";
+import type { Provider, RunContext, RunOutcome, TitleRequest } from "./types";
+
+/**
+ * Flixa's light models, for the work around a run (thread titles, the AI safety review of
+ * shell commands) rather than the run itself. The next one is asked when a request fails.
+ */
+export const FLIXA_LIGHT_MODELS: readonly string[] = [
+  "openai/gpt-6-luna",
+  "anthropic/claude-haiku-5.5",
+];
 
 export class FlixaProvider implements Provider {
   readonly id = "flixa" as const;
@@ -142,6 +153,34 @@ export class FlixaProvider implements Provider {
     await this.secrets.delete("flixaApiKey");
   }
 
+  async generateTitle(request: TitleRequest): Promise<string | null> {
+    const apiKey = await this.apiKey();
+    if (!apiKey) {
+      return null;
+    }
+    const client: ResponsesClientConfig = { apiKey, headers: this.headers() };
+    for (const model of FLIXA_LIGHT_MODELS) {
+      try {
+        const turn = await createResponse(
+          client,
+          {
+            model,
+            instructions: TITLE_INSTRUCTIONS,
+            input: [{ role: "user", content: titleRequest(request.prompt) }],
+            reasoningEffort: "low",
+          },
+          { signal: request.signal },
+        );
+        return cleanTitle(turn.text);
+      } catch {
+        if (request.signal.aborted) {
+          return null;
+        }
+      }
+    }
+    return null;
+  }
+
   async run(context: RunContext): Promise<RunOutcome> {
     const apiKey = await this.apiKey();
     if (!apiKey) {
@@ -178,7 +217,9 @@ export class FlixaProvider implements Provider {
       reviewToolCall: (request) =>
         reviewCommandSafety({
           client,
-          model: thread.model,
+          // A light model reviews; the thread's own model is the last resort.
+          model: FLIXA_LIGHT_MODELS[0] ?? thread.model,
+          fallbackModels: [...FLIXA_LIGHT_MODELS.slice(1), thread.model],
           command: String(request.call.input["command"] ?? ""),
           reason: request.modelReason,
           signal,

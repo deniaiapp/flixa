@@ -328,6 +328,8 @@ export type RunEvent =
     }
   | ({ type: "usage" } & MessageUsage)
   | { type: "queue_changed"; queued: QueuedMessage[] }
+  /** The thread got a generated title. Not part of a message; may arrive after the run. */
+  | { type: "title_changed"; title: string }
   | ({ type: "checkpoint" } & TurnCheckpoint)
   | { type: "run_finished"; status: Exclude<RunStatus, "running">; error?: string };
 
@@ -373,6 +375,11 @@ export interface Settings {
   preferredEditor: string;
   /** Which key sends a message: Enter, or Ctrl/Cmd+Enter (Enter then starts a new line). */
   sendShortcut: SendShortcut;
+  /**
+   * Name a new thread with a title written by the provider's light model, from the first
+   * message. Off: the title is the start of that message.
+   */
+  generateTitles: boolean;
   /** Ask before deleting a thread. */
   confirmDelete: boolean;
   /** Zoom of the whole window, in percent. */
@@ -427,6 +434,7 @@ export const DEFAULT_SETTINGS: Settings = {
   notifications: true,
   preferredEditor: "",
   sendShortcut: "enter",
+  generateTitles: true,
   confirmDelete: true,
   uiScale: 100,
   chatWidth: "normal",

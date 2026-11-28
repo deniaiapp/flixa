@@ -7,7 +7,7 @@ import type { Store, StoredThread } from "./store";
 
 const project: Project = { id: "p", name: "p", path: "/p", createdAt: 0 };
 
-function setup(snapshot?: () => Promise<string | null>) {
+function setup(snapshot?: () => Promise<string | null>, generateTitle?: Provider["generateTitle"]) {
   const thread: Thread = {
     id: "t",
     projectId: "p",
@@ -36,6 +36,7 @@ function setup(snapshot?: () => Promise<string | null>) {
   const provider = {
     run: (context: RunContext) =>
       new Promise<RunOutcome>((finish, fail) => pending.push({ context, finish, fail })),
+    generateTitle,
   } as unknown as Provider;
   const providers = { get: async () => provider } as unknown as ProviderRegistry;
 
@@ -48,6 +49,8 @@ function setup(snapshot?: () => Promise<string | null>) {
     () => undefined,
     (notice) => notices.push(notice),
     snapshot,
+    undefined,
+    async () => true,
   );
   const prompts = () =>
     thread.messages.flatMap((message) => (message.role === "user" ? [message.text] : []));
@@ -176,5 +179,92 @@ describe("RunManager carry-over", () => {
     pending[0]!.fail(new Error("boom"));
     await settle();
     expect(stored.state.carryOver).toBe("EARLIER");
+  });
+});
+
+describe("RunManager titles", () => {
+  const titles = (events: ThreadEvent[]) =>
+    events.flatMap(({ event }) => (event.type === "title_changed" ? [event.title] : []));
+
+  it("names a new thread with the provider's title", async () => {
+    const asked: string[] = [];
+    const { runs, events, thread } = setup(undefined, async ({ prompt }) => {
+      asked.push(prompt);
+      return "Fix the login redirect";
+    });
+    await runs.start("t", "the login page sends me back to /login, why?");
+    await settle();
+    expect(asked).toEqual(["the login page sends me back to /login, why?"]);
+    expect(thread.title).toBe("Fix the login redirect");
+    expect(titles(events)).toEqual(["Fix the login redirect"]);
+  });
+
+  it("keeps a title the user typed while the title was written", async () => {
+    let answer: (title: string) => void = () => undefined;
+    const { runs, events, thread } = setup(
+      undefined,
+      () => new Promise<string>((resolve) => (answer = resolve)),
+    );
+    await runs.start("t", "hello");
+    thread.title = "Mine";
+    answer("Generated");
+    await settle();
+    expect(thread.title).toBe("Mine");
+    expect(titles(events)).toEqual([]);
+  });
+
+  it("keeps the title from the message when the provider fails or has none", async () => {
+    const failing = setup(undefined, async () => {
+      throw new Error("offline");
+    });
+    await failing.runs.start("t", "hello there");
+    await settle();
+    expect(failing.thread.title).toBe("hello there");
+
+    const none = setup();
+    await none.runs.start("t", "hello there");
+    await settle();
+    expect(none.thread.title).toBe("hello there");
+  });
+
+  it("takes a title the agent gives its session, until the user types one", async () => {
+    const { runs, pending, events, thread } = setup();
+    await runs.start("t", "hello");
+    pending[0]?.context.suggestTitle('"Greeting"');
+    await settle();
+    expect(thread.title).toBe("Greeting");
+    pending[0]?.context.suggestTitle("Greeting and setup");
+    await settle();
+    expect(thread.title).toBe("Greeting and setup");
+    thread.title = "Mine";
+    pending[0]?.context.suggestTitle("Something else");
+    await settle();
+    expect(thread.title).toBe("Mine");
+    expect(titles(events)).toEqual(["Greeting", "Greeting and setup"]);
+  });
+
+  it("gives the provider the thread's model", async () => {
+    let model = "";
+    const { runs } = setup(undefined, async (request) => {
+      model = request.model;
+      return null;
+    });
+    await runs.start("t", "hello");
+    await settle();
+    expect(model).toBe("m");
+  });
+
+  it("asks once, for the first message only", async () => {
+    let count = 0;
+    const { runs, pending } = setup(undefined, async () => {
+      count += 1;
+      return "Title";
+    });
+    await runs.start("t", "first");
+    pending[0]?.finish({ state: {}, status: "completed" });
+    await settle();
+    await runs.start("t", "second");
+    await settle();
+    expect(count).toBe(1);
   });
 });

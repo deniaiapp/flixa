@@ -34,6 +34,14 @@ Network traffic is limited to what you ask for:
 
 Details:
 
+- A new thread is named from your first message by the provider's light model. Each
+  request goes where the message itself goes: Flixa asks GPT-6 Luna (Claude Haiku 5.5 when
+  that fails) at `flixa-api.deniai.app`; Claude Code runs one short session on its `haiku`
+  model; Codex runs one read-only turn on its Luna model in a thread it does not keep; an
+  API-key provider is asked once on its light model (Claude Haiku, GPT Luna/nano/mini,
+  Gemini Flash-Lite), or on the thread's model when it has none (OpenRouter, your server).
+  ACP agents get no extra request: the thread takes the title the agent gives its session.
+  Settings → General → "Write thread titles" turns all of this off.
 - Codex is started with `-c analytics.enabled=false -c feedback.enabled=false`.
 - Claude Code sessions get `DISABLE_TELEMETRY=1`, `DISABLE_ERROR_REPORTING=1`,
   `DISABLE_BUG_COMMAND=1`, and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
@@ -140,6 +148,8 @@ default) and that turn's changes can then no longer be shown.
 | Full access      | Everything runs                                                    | `never`, full access           | `bypassPermissions`                                   | Everything allowed                   |
 
 Flixa's blocked-command rules apply in every mode for the Flixa and API-key providers.
+Flixa's AI safety review runs on GPT-6 Luna, then Claude Haiku 5.5, then the thread's own
+model when a request fails; Claude Code picks its classifier's model itself.
 
 ## Agents on this computer
 

@@ -15,7 +15,14 @@ import {
   type ToolResult,
 } from "@deniai/flixa-core";
 import { createNodeToolHost } from "@deniai/flixa-core/node";
-import { jsonSchema, streamText, tool, type LanguageModel, type ModelMessage } from "ai";
+import {
+  generateText,
+  jsonSchema,
+  streamText,
+  tool,
+  type LanguageModel,
+  type ModelMessage,
+} from "ai";
 import {
   BUILTIN_PROVIDER_LABELS,
   effortKey,
@@ -27,9 +34,18 @@ import { buildAgentInstructions } from "../prompts";
 import type { Secrets } from "../secrets";
 import { FLIXA_APPROVAL_MODES } from "./approval";
 import { detectReasoning } from "./reasoning";
-import { errorMessage, type Provider, type RunContext, type RunOutcome } from "./types";
+import { cleanTitle, pickLightModel, TITLE_INSTRUCTIONS, titleRequest } from "../titles";
+import {
+  errorMessage,
+  type Provider,
+  type RunContext,
+  type RunOutcome,
+  type TitleRequest,
+} from "./types";
 
 const MAX_OUTPUT_TOKENS = 32_000;
+/** Room for a title, and for the thinking a reasoning model does before it. */
+const TITLE_MAX_OUTPUT_TOKENS = 2_000;
 const MODELS_TIMEOUT_MS = 15_000;
 
 interface ApiProviderSpec {
@@ -45,6 +61,11 @@ interface ApiProviderSpec {
   fallbackModels: readonly ModelOption[];
   /** Reasoning efforts offered for the provider's models that reason. */
   efforts: readonly ReasoningEffort[];
+  /**
+   * What the provider's light models are called, best first (`pickLightModel`); they write
+   * thread titles. Without it, or with none listed, the thread's own model does.
+   */
+  lightModels?: readonly RegExp[];
 }
 
 /** A model, and whether the provider's list says it reasons (undefined: it does not say). */
@@ -111,6 +132,7 @@ const SPECS: Readonly<Record<ApiProviderId, ApiProviderSpec>> = {
       { id: "claude-haiku-5-5", label: "Claude Haiku 5.5" },
     ],
     efforts: ["low", "medium", "high", "xhigh", "max"],
+    lightModels: [/haiku/],
   },
   openai: {
     envKeys: ["OPENAI_API_KEY"],
@@ -130,6 +152,7 @@ const SPECS: Readonly<Record<ApiProviderId, ApiProviderSpec>> = {
         .toSorted((a, b) => b.id.localeCompare(a.id)),
     fallbackModels: [{ id: "gpt-5", label: "gpt-5" }],
     efforts: ["minimal", "low", "medium", "high", "xhigh"],
+    lightModels: [/luna/, /nano/, /mini/],
   },
   google: {
     envKeys: ["GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY", "GOOGLE_API_KEY"],
@@ -158,6 +181,7 @@ const SPECS: Readonly<Record<ApiProviderId, ApiProviderSpec>> = {
     },
     fallbackModels: [{ id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" }],
     efforts: ["minimal", "low", "medium", "high"],
+    lightModels: [/flash-lite/, /flash/],
   },
   openrouter: {
     envKeys: ["OPENROUTER_API_KEY"],
@@ -285,6 +309,45 @@ export class ApiProvider implements Provider {
     } catch {
       return [...this.spec.fallbackModels];
     }
+  }
+
+  /**
+   * One request to the provider's light model, then to the thread's own model when that
+   * fails or the provider has no known light model (OpenRouter, your own server).
+   */
+  async generateTitle(request: TitleRequest): Promise<string | null> {
+    const apiKey = await this.apiKey();
+    if (!apiKey && !this.spec.keyOptional) {
+      return null;
+    }
+    const baseUrl = await this.baseUrl();
+    const light = this.spec.lightModels
+      ? pickLightModel(
+          this.spec.lightModels,
+          (await this.loadModels()).map((model) => model.id),
+        )
+      : null;
+    for (const model of new Set([...(light ? [light] : []), request.model])) {
+      try {
+        const result = await generateText({
+          model: this.spec.createModel({ apiKey, baseUrl, model }),
+          system: TITLE_INSTRUCTIONS,
+          prompt: titleRequest(request.prompt),
+          maxOutputTokens: TITLE_MAX_OUTPUT_TOKENS,
+          abortSignal: request.signal,
+          maxRetries: 0,
+        });
+        const title = cleanTitle(result.text);
+        if (title) {
+          return title;
+        }
+      } catch {
+        if (request.signal.aborted) {
+          return null;
+        }
+      }
+    }
+    return null;
   }
 
   async run(context: RunContext): Promise<RunOutcome> {

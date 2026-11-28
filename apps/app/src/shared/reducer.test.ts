@@ -33,6 +33,16 @@ describe("applyRunEvent", () => {
     ]);
   });
 
+  it("drops empty deltas, so thinking a provider hides leaves no empty part", () => {
+    const result = apply([
+      { type: "reasoning_delta", delta: "" },
+      { type: "tool_started", callId: "c1", name: "Bash", title: "pnpm test" },
+      { type: "reasoning_delta", delta: "" },
+      { type: "text_delta", delta: "" },
+    ]);
+    expect(result.parts.map((part) => part.type)).toEqual(["tool"]);
+  });
+
   it("tracks a tool call through approval and completion", () => {
     const started = apply([
       { type: "tool_started", callId: "c1", name: "Bash", title: "pnpm test" },

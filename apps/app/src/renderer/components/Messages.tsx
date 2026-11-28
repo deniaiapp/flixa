@@ -207,11 +207,18 @@ type Block =
   | { kind: "part"; index: number; part: Exclude<AssistantPart, ToolPart> }
   | { kind: "tools"; index: number; parts: ToolPart[] };
 
-/** Consecutive tool calls share one list, like a work log. */
+/**
+ * Consecutive tool calls share one list, like a work log. Reasoning with no text (threads
+ * saved before empty thinking was dropped) is left out, so it neither shows as an empty
+ * "Thought" nor splits a list of tool calls.
+ */
 function groupParts(parts: AssistantPart[]): Block[] {
   const blocks: Block[] = [];
   parts.forEach((part, index) => {
     const last = blocks.at(-1);
+    if (part.type === "reasoning" && !part.text.trim()) {
+      return;
+    }
     if (part.type !== "tool") {
       blocks.push({ kind: "part", index, part });
     } else if (last?.kind === "tools") {

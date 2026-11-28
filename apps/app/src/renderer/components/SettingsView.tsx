@@ -827,6 +827,12 @@ export function SettingsView(props: {
             />
           </Row>
           <Toggle
+            label="Write thread titles"
+            hint="A new thread is named from your first message by the provider's light model, such as GPT-6 Luna or Claude Haiku; ACP agents name their own. Off, the title is the start of that message."
+            checked={settings.generateTitles}
+            onChange={(generateTitles) => updateSettings({ generateTitles })}
+          />
+          <Toggle
             label="Ask before deleting a thread"
             checked={settings.confirmDelete}
             onChange={(confirmDelete) => updateSettings({ confirmDelete })}

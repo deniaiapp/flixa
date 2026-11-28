@@ -4,7 +4,14 @@ import { delimiter, dirname, join } from "node:path";
 import type { ApprovalLevel, ModelOption, ProviderStatus } from "../../shared/types";
 import { describeLaunch, resolveCli, type Launch } from "../executables";
 import { RpcError, StdioRpc } from "../jsonrpc";
-import { errorMessage, type Provider, type RunContext, type RunOutcome } from "./types";
+import { cleanTitle, pickLightModel, TITLE_INSTRUCTIONS, titleRequest } from "../titles";
+import {
+  errorMessage,
+  type Provider,
+  type RunContext,
+  type RunOutcome,
+  type TitleRequest,
+} from "./types";
 
 /**
  * Codex through `codex app-server` (JSON-RPC over stdio), the interface OpenAI documents
@@ -19,6 +26,9 @@ export const CODEX_PRIVACY_CONFIG: readonly string[] = [
 ];
 
 const LOGIN_TIMEOUT_MS = 10 * 60 * 1_000;
+
+/** What Codex's light models are called, best first; they write thread titles. */
+const LIGHT_MODELS: readonly RegExp[] = [/luna/, /nano/, /mini/];
 
 type AskForApproval = "untrusted" | "on-request" | "never";
 
@@ -88,8 +98,58 @@ interface CodexModel {
   defaultReasoningEffort?: string;
 }
 
+/** What a Codex thread's notifications and approval requests are routed to. */
+interface TurnSink {
+  notification(method: string, params: Record<string, unknown>): void;
+  approval(method: string, params: Record<string, unknown>): Promise<unknown>;
+}
+
+/** The one turn of a title thread: keeps the reply's text and approves nothing. */
+class TitleTurn implements TurnSink {
+  turnId: string | null = null;
+  /** Codex reported the turn's end. */
+  finished = false;
+  private streamed = "";
+  private completed = "";
+  private settle!: (text: string | null) => void;
+  readonly done = new Promise<string | null>((resolve) => {
+    this.settle = resolve;
+  });
+
+  notification(method: string, params: Record<string, unknown>): void {
+    switch (method) {
+      case "item/agentMessage/delta":
+        this.streamed += String(params["delta"] ?? "");
+        return;
+      case "error":
+        // Also one Codex would retry: a title is not worth the wait, another model is asked.
+        this.settle(null);
+        return;
+      case "item/completed": {
+        const item = params["item"] as CodexItem | undefined;
+        if (item?.type === "agentMessage" && item.text) {
+          this.completed = item.text;
+        }
+        return;
+      }
+      case "turn/completed": {
+        const turn = params["turn"] as { status?: string } | undefined;
+        this.finished = true;
+        this.settle(turn?.status === "completed" ? this.completed || this.streamed : null);
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  async approval(): Promise<unknown> {
+    return { decision: "decline" };
+  }
+}
+
 /** One running turn: routes notifications and approval requests to its run context. */
-class TurnHandler {
+class TurnHandler implements TurnSink {
   turnId: string | null = null;
   private readonly streamedText = new Set<string>();
   private readonly outputs = new Map<string, string>();
@@ -320,7 +380,7 @@ export class CodexProvider implements Provider {
   private rpc: StdioRpc | null = null;
   private starting: Promise<StdioRpc> | null = null;
   private readonly loadedThreads = new Set<string>();
-  private readonly turns = new Map<string, TurnHandler>();
+  private readonly turns = new Map<string, TurnSink>();
   private readonly loginWaiters = new Map<string, (ok: boolean, error: string | null) => void>();
   private stderr: string[] = [];
 
@@ -515,6 +575,99 @@ export class CodexProvider implements Provider {
       return models.length > 0 ? models : [{ id: "default", label: "Default (Codex config)" }];
     } catch {
       return [{ id: "default", label: "Default (Codex config)" }];
+    }
+  }
+
+  /**
+   * One turn in a thread of its own on Codex's light model: read-only, never saved to
+   * Codex's thread list, and told only to write a title. The thread's own model is asked
+   * when the light one fails; a model provider set in Codex's config may not serve every
+   * model Codex lists.
+   */
+  async generateTitle(request: TitleRequest): Promise<string | null> {
+    const rpc = await this.connection();
+    const listed = await rpc.request<{ data: CodexModel[] }>("model/list", { limit: 100 });
+    const light = pickLightModel(
+      LIGHT_MODELS,
+      listed.data.filter((model) => !model.hidden).map((model) => model.model),
+    );
+    const own = request.model === "default" ? undefined : request.model;
+    for (const model of new Set([light ?? own, own])) {
+      if (request.signal.aborted) {
+        return null;
+      }
+      const efforts = listed.data
+        .find((candidate) => candidate.model === model)
+        ?.supportedReasoningEfforts?.map((effort) => effort.reasoningEffort);
+      const text = await this.titleTurn(rpc, request, model, efforts?.includes("low") ?? false);
+      const title = text ? cleanTitle(text) : null;
+      if (title) {
+        return title;
+      }
+    }
+    return null;
+  }
+
+  /** The reply of one title turn; null when it failed, was stopped, or said nothing. */
+  private async titleTurn(
+    rpc: StdioRpc,
+    request: TitleRequest,
+    model: string | undefined,
+    lowEffort: boolean,
+  ): Promise<string | null> {
+    const { signal } = request;
+    let threadId: string;
+    try {
+      const started = await rpc.request<{ thread: { id: string } }>("thread/start", {
+        cwd: request.project.path,
+        model,
+        approvalPolicy: "never",
+        sandbox: "read-only",
+        baseInstructions: TITLE_INSTRUCTIONS,
+        ephemeral: true,
+      });
+      threadId = started.thread.id;
+    } catch {
+      return null;
+    }
+    const turn = new TitleTurn();
+    this.turns.set(threadId, turn);
+    const interrupt = () => {
+      if (turn.turnId) {
+        void rpc
+          .request("turn/interrupt", { threadId, turnId: turn.turnId })
+          .catch(() => undefined);
+      }
+    };
+    let resolveAborted: (value: null) => void = () => undefined;
+    const aborted = new Promise<null>((resolve) => {
+      resolveAborted = resolve;
+    });
+    const onAbort = () => resolveAborted(null);
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      const response = await rpc.request<{ turn: { id: string } }>("turn/start", {
+        threadId,
+        input: [{ type: "text", text: titleRequest(request.prompt), text_elements: [] }],
+        cwd: request.project.path,
+        approvalPolicy: "never",
+        sandboxPolicy: { type: "readOnly", networkAccess: false },
+        model,
+        effort: lowEffort ? "low" : null,
+      });
+      turn.turnId = response.turn.id;
+      return await Promise.race([turn.done, aborted, rpc.closed.then(() => null)]);
+    } catch {
+      return null;
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+      // Stops a turn that is still going: one that was aborted, or that Codex is retrying.
+      if (!turn.finished) {
+        interrupt();
+      }
+      this.turns.delete(threadId);
+      // The thread did its one job; let the app-server drop it.
+      void rpc.request("thread/unsubscribe", { threadId }).catch(() => undefined);
     }
   }
 

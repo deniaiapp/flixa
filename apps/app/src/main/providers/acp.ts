@@ -236,6 +236,12 @@ export class AcpProvider implements Provider {
       case "agent_thought_chunk":
         context.emit({ type: "reasoning_delta", delta: textOf(update.content) });
         return;
+      case "session_info_update":
+        // The agent names its own session; that is the thread's title.
+        if (update.title) {
+          context.suggestTitle(update.title);
+        }
+        return;
       case "tool_call":
         context.emit({
           type: "tool_started",

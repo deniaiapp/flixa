@@ -14,6 +14,9 @@ export function applyThreadEvent(thread: Thread, event: RunEvent): Thread {
       messages: [...thread.messages, event.userMessage, event.message],
     };
   }
+  if (event.type === "title_changed") {
+    return { ...thread, title: event.title };
+  }
   if (event.type === "queue_changed") {
     return { ...thread, queued: event.queued };
   }

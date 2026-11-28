@@ -30,34 +30,55 @@ export function parseSafetyVerdict(text: string): SafetyReviewResult {
   return { safe: false, reason: "Failed to parse safety check response" };
 }
 
-/** AI review of a shell command through the Flixa Responses endpoint. Fails closed. */
+/**
+ * AI review of a shell command through the Flixa Responses endpoint. Fails closed: when
+ * no model answers, the command counts as unsafe. `fallbackModels` are asked in order when
+ * the request to the model before them fails; a verdict, parsed or not, is final.
+ */
 export async function reviewCommandSafety(options: {
   client: ResponsesClientConfig;
   model: string;
+  fallbackModels?: readonly string[];
   command: string;
   /** The model's stated reason for running the command. */
   reason?: string;
   reasoningEffort?: string;
   signal?: AbortSignal;
 }): Promise<SafetyReviewResult> {
-  try {
-    const turn = await createResponse(
-      options.client,
-      {
-        model: options.model,
-        instructions: SAFETY_REVIEW_SYSTEM_PROMPT,
-        input: [
-          {
-            role: "user",
-            content: `Command:\n${options.command}${options.reason ? `\n\nStated reason:\n${options.reason}` : ""}`,
-          },
-        ],
-        reasoningEffort: options.reasoningEffort,
-      },
-      { signal: options.signal },
-    );
-    return parseSafetyVerdict(turn.text);
-  } catch (error) {
-    return { safe: false, reason: errorMessage(error) };
+  const models = [...new Set([options.model, ...(options.fallbackModels ?? [])])];
+  let failure: unknown;
+  for (const model of models) {
+    try {
+      const turn = await createResponse(
+        options.client,
+        {
+          model,
+          instructions: SAFETY_REVIEW_SYSTEM_PROMPT,
+          input: [
+            {
+              role: "user",
+              content: `Command:
+${options.command}${
+                options.reason
+                  ? `
+
+Stated reason:
+${options.reason}`
+                  : ""
+              }`,
+            },
+          ],
+          reasoningEffort: options.reasoningEffort,
+        },
+        { signal: options.signal },
+      );
+      return parseSafetyVerdict(turn.text);
+    } catch (error) {
+      failure = error;
+      if (options.signal?.aborted) {
+        break;
+      }
+    }
   }
+  return { safe: false, reason: errorMessage(failure) };
 }

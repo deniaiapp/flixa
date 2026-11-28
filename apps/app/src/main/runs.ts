@@ -6,6 +6,7 @@ import { Attachments } from "./attachments";
 import type {
   AssistantMessage,
   ImageAttachment,
+  Project,
   QueuedMessage,
   RunEvent,
   RunStatus,
@@ -13,7 +14,8 @@ import type {
   UserMessage,
 } from "../shared/types";
 import type { ProviderRegistry } from "./providers/registry";
-import { errorMessage, type RunContext } from "./providers/types";
+import { errorMessage, type Provider, type RunContext } from "./providers/types";
+import { cleanTitle, TITLE_TIMEOUT_MS } from "./titles";
 import type { Store, StoredThread } from "./store";
 
 const SAVE_INTERVAL_MS = 750;
@@ -41,6 +43,11 @@ export class RunManager {
   private readonly approvals = new Map<string, PendingApproval>();
   /** Follow-ups sent while a thread was running. In memory only. */
   private readonly queues = new Map<string, QueuedMessage[]>();
+  /**
+   * Thread id -> the title this app gave the thread. Only a thread that still has it gets
+   * a new one, so a title the user typed stays. In memory only.
+   */
+  private readonly autoTitles = new Map<string, string>();
 
   constructor(
     private readonly store: Store,
@@ -54,6 +61,8 @@ export class RunManager {
     private readonly attachments: Attachments = new Attachments(
       join(tmpdir(), "flixa-app-no-attachments"),
     ),
+    /** Whether new threads get a title from the provider's light model (a setting). */
+    private readonly generateTitles: () => Promise<boolean> = async () => false,
   ) {}
 
   queued(threadId: string): QueuedMessage[] {
@@ -163,8 +172,10 @@ export class RunManager {
       createdAt: now,
     };
     const thread = stored.thread;
-    if (thread.messages.length === 0) {
+    const isFirstMessage = thread.messages.length === 0;
+    if (isFirstMessage) {
       thread.title = deriveThreadTitle(prompt || "Image");
+      this.autoTitles.set(threadId, thread.title);
     }
     thread.messages = [...thread.messages, userMessage, assistant];
     thread.updatedAt = now;
@@ -174,6 +185,9 @@ export class RunManager {
     await this.store.saveThread(stored);
     this.send({ threadId, event: { type: "run_started", userMessage, message: assistant } });
     this.threadsChanged();
+    if (isFirstMessage && prompt) {
+      void this.nameThread(stored, provider, prompt, project);
+    }
 
     const emit = (event: RunEvent) => this.apply(threadId, run, assistant.id, event);
     const runImages = await this.attachments.load(threadId, images);
@@ -195,6 +209,7 @@ export class RunManager {
       state: stored.state,
       signal: run.controller.signal,
       emit,
+      suggestTitle: (title) => void this.retitle(stored, cleanTitle(title)),
       requestApproval: (callId, note) => this.requestApproval(threadId, run, callId, note, emit),
     };
 
@@ -253,6 +268,56 @@ export class RunManager {
           });
         }
       });
+  }
+
+  /** Ask the provider's light model for a title, beside the first turn. */
+  private async nameThread(
+    stored: StoredThread,
+    provider: Provider,
+    prompt: string,
+    project: Project,
+  ): Promise<void> {
+    try {
+      if (!provider.generateTitle || !(await this.generateTitles())) {
+        return;
+      }
+      const title = await provider.generateTitle({
+        prompt,
+        model: stored.thread.model,
+        project,
+        signal: AbortSignal.timeout(TITLE_TIMEOUT_MS),
+      });
+      await this.retitle(stored, title);
+    } catch {
+      // The title from the message stays.
+    }
+  }
+
+  /**
+   * Give the thread a written title in place of the one this app gave it before. Does
+   * nothing when the setting is off, or the user renamed, deleted, or emptied the thread.
+   */
+  private async retitle(stored: StoredThread, title: string | null): Promise<void> {
+    const threadId = stored.thread.id;
+    try {
+      if (!title || title === stored.thread.title || !(await this.generateTitles())) {
+        return;
+      }
+      if (
+        this.autoTitles.get(threadId) !== stored.thread.title ||
+        stored.thread.messages.length === 0 ||
+        (await this.store.getThread(threadId)) !== stored
+      ) {
+        return;
+      }
+      stored.thread.title = title;
+      this.autoTitles.set(threadId, title);
+      await this.store.saveThread(stored);
+      this.send({ threadId, event: { type: "title_changed", title } });
+      this.threadsChanged();
+    } catch {
+      // The title it had stays.
+    }
   }
 
   stop(threadId: string): void {

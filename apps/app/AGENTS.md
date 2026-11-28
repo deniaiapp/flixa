@@ -13,6 +13,11 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
 - `src/main/runs.ts` — one run per thread, approvals, throttled saves, the in-memory queue
   of follow-ups (`queue_changed` events; `Thread.queued` is filled in by `ipc.ts` and never
   saved), and the notices `index.ts` turns into system notifications.
+- `src/main/titles.ts` — thread titles: `runs.ts` asks `Provider.generateTitle` (the
+  provider's light model; `pickLightModel` finds it in a model list) beside the first turn
+  and sends `title_changed`. ACP agents call `RunContext.suggestTitle` with their session's
+  title instead. Flixa's light models (`FLIXA_LIGHT_MODELS` in `providers/flixa.ts`) also
+  run its safety review.
 - `src/main/git.ts` — everything that runs `git` (no shell, no network commands): status,
   branches, checkout, commit, and `snapshotTree`, which writes the working folder as a tree
   through a temporary index. `runs.ts` takes one snapshot before and after each turn

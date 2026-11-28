@@ -236,6 +236,7 @@ async function main(): Promise<void> {
     notify,
     async (projectPath) => ((await settings()).turnSnapshots ? snapshotTree(projectPath) : null),
     attachments,
+    async () => (await settings()).generateTitles,
   );
 
   registerIpc({

@@ -31,11 +31,22 @@ export function applyRunEvent(message: AssistantMessage, event: RunEvent): Assis
   switch (event.type) {
     case "run_started":
     case "queue_changed":
+    case "title_changed":
       return message;
     case "text_delta":
-      return { ...message, parts: appendText(message.parts, "text", event.delta) };
     case "reasoning_delta":
-      return { ...message, parts: appendText(message.parts, "reasoning", event.delta) };
+      // Thinking a provider keeps to itself arrives as empty deltas; they are not a part.
+      if (!event.delta) {
+        return message;
+      }
+      return {
+        ...message,
+        parts: appendText(
+          message.parts,
+          event.type === "text_delta" ? "text" : "reasoning",
+          event.delta,
+        ),
+      };
     case "tool_started": {
       const exists = message.parts.some(
         (part) => part.type === "tool" && part.callId === event.callId,

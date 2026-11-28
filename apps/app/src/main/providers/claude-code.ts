@@ -7,7 +7,17 @@ import type {
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { ApprovalLevel, ModelOption, ProviderStatus } from "../../shared/types";
-import { errorMessage, type Provider, type RunContext, type RunOutcome } from "./types";
+import { cleanTitle, TITLE_INSTRUCTIONS, titleRequest } from "../titles";
+import {
+  errorMessage,
+  type Provider,
+  type RunContext,
+  type RunOutcome,
+  type TitleRequest,
+} from "./types";
+
+/** Claude Code's alias for its light model, which writes thread titles. */
+const LIGHT_MODEL = "haiku";
 
 /**
  * Environment that turns off Claude Code's own telemetry, error reporting, and other
@@ -289,6 +299,51 @@ export class ClaudeCodeProvider implements Provider {
     }
   }
 
+  /**
+   * One short Claude Code session on the light model: no tools, no thinking, nothing saved
+   * to the session list.
+   */
+  async generateTitle(request: TitleRequest): Promise<string | null> {
+    if (request.signal.aborted) {
+      return null;
+    }
+    const { query } = await import("@anthropic-ai/claude-agent-sdk");
+    const abortController = new AbortController();
+    const abort = () => abortController.abort();
+    request.signal.addEventListener("abort", abort, { once: true });
+    try {
+      const pathToClaudeCodeExecutable = await this.executable();
+      const session = query({
+        prompt: titleRequest(request.prompt),
+        options: {
+          cwd: request.project.path,
+          model: LIGHT_MODEL,
+          systemPrompt: TITLE_INSTRUCTIONS,
+          tools: [],
+          maxTurns: 1,
+          thinking: { type: "disabled" },
+          persistSession: false,
+          abortController,
+          ...(pathToClaudeCodeExecutable ? { pathToClaudeCodeExecutable } : {}),
+          // The user's settings carry how Claude Code signs in; project ones add nothing here.
+          settingSources: ["user"],
+          env: claudeCodeEnv(await this.allowTelemetry()),
+        },
+      });
+      let title: string | null = null;
+      for await (const message of session) {
+        if (message.type === "result" && message.subtype === "success") {
+          title = cleanTitle(message.result);
+        }
+      }
+      return title;
+    } catch {
+      return null;
+    } finally {
+      request.signal.removeEventListener("abort", abort);
+    }
+  }
+
   async run(context: RunContext): Promise<RunOutcome> {
     const { query } = await import("@anthropic-ai/claude-agent-sdk");
     const { thread, project, signal } = context;
@@ -418,9 +473,10 @@ function handleMessage(
         return { currentMessageId: event.message.id };
       }
       if (event.type === "content_block_delta") {
-        if (event.delta.type === "text_delta") {
+        // Thinking Claude Code does not show comes as empty deltas (only a signature follows).
+        if (event.delta.type === "text_delta" && event.delta.text) {
           context.emit({ type: "text_delta", delta: event.delta.text });
-        } else if (event.delta.type === "thinking_delta") {
+        } else if (event.delta.type === "thinking_delta" && event.delta.thinking) {
           context.emit({ type: "reasoning_delta", delta: event.delta.thinking });
         } else {
           return { currentMessageId };
@@ -438,9 +494,13 @@ function handleMessage(
       const alreadyStreamed = streamed.has(message.message.id);
       for (const block of message.message.content) {
         if (block.type === "text" && !alreadyStreamed) {
-          context.emit({ type: "text_delta", delta: block.text });
+          if (block.text) {
+            context.emit({ type: "text_delta", delta: block.text });
+          }
         } else if (block.type === "thinking" && !alreadyStreamed) {
-          context.emit({ type: "reasoning_delta", delta: block.thinking });
+          if (block.thinking) {
+            context.emit({ type: "reasoning_delta", delta: block.thinking });
+          }
         } else if (block.type === "tool_use") {
           const input = isRecord(block.input) ? block.input : {};
           context.emit({

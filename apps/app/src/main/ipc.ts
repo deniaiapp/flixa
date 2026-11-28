@@ -139,6 +139,7 @@ const SETTINGS_KEYS: ReadonlySet<keyof Settings> = new Set([
   "notifications",
   "preferredEditor",
   "sendShortcut",
+  "generateTitles",
   "confirmDelete",
   "uiScale",
   "chatWidth",
@@ -167,6 +168,7 @@ function assertChoiceMap(value: unknown, name: string): asserts value is Record<
 const BOOLEAN_SETTINGS = [
   "claudeCodeTelemetry",
   "notifications",
+  "generateTitles",
   "confirmDelete",
   "collapseToolCalls",
   "showReasoning",
