@@ -16,6 +16,7 @@ import {
   type ResponsesCompactRequest,
   applyAnthropicNativePromptCaching,
   applyAutomaticPromptCaching,
+  AGENTROUTER_PROVIDER_NAME,
   getClient,
   isAnthropicModel,
   convertAnthropicResponseToOpenAI,
@@ -915,6 +916,11 @@ async function proxyResponsesUpstream(options: {
         )
       : providerRequest;
 
+  // AgentRouter takes its own model ids (no `openai/` prefix).
+  if (clientResult.type === "openai" && clientResult.upstreamModel) {
+    upstreamBody.model = clientResult.upstreamModel;
+  }
+
   // Last-mile guard: Responses input items must be flat even when a provider
   // request was assembled by a compatibility path after normalization.
   if (upstreamBody.input !== undefined) {
@@ -1799,6 +1805,7 @@ router.post("/agent/chat/completions", validateAgentRequest, validateAgentAuth, 
     // model is guaranteed to exist after validateAgentAuth middleware
     const clientResult = getClient(model);
     if ("error" in clientResult) {
+      console.error(`[Provider config] model=${model} user=${auth.userId} ${clientResult.error}`);
       agentDebugLog("chat.provider_error", {
         requestId,
         error: clientResult.error,
@@ -2071,6 +2078,8 @@ router.post("/agent/chat/completions", validateAgentRequest, validateAgentAuth, 
 
     // Use OpenAI SDK for Deni AI API / voids.top (fallback)
     const { client, providerName } = clientResult;
+    const upstreamModel =
+      clientResult.type === "openai" ? (clientResult.upstreamModel ?? model) : model;
     const normalizedToolChoice =
       tools && tools.length > 0
         ? normalizeOpenAIChatToolChoice(tool_choice, hasToolResult)
@@ -2080,7 +2089,7 @@ router.post("/agent/chat/completions", validateAgentRequest, validateAgentAuth, 
     const requestParams:
       | OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming
       | OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming = {
-      model,
+      model: upstreamModel,
       messages,
       stream: stream ?? false,
       stream_options: stream ? { include_usage: true } : undefined,
@@ -2301,6 +2310,9 @@ router.post("/agent/responses", validateResponsesRequest, validateAgentAuth, asy
     const clientResult = getClient(body.model);
 
     if ("error" in clientResult) {
+      console.error(
+        `[Provider config] model=${body.model} user=${auth.userId} ${clientResult.error}`,
+      );
       await releaseReservedUsage(auth);
       return c.json(
         {
@@ -2419,6 +2431,9 @@ router.post(
       const clientResult = getClient(body.model);
 
       if ("error" in clientResult) {
+        console.error(
+          `[Provider config] model=${body.model} user=${auth.userId} ${clientResult.error}`,
+        );
         await releaseReservedUsage(auth);
         return c.json(
           {
@@ -2433,9 +2448,9 @@ router.post(
         );
       }
 
-      // Deni AI API has no /v1/responses/compact. 400 (not 5xx) so clients
-      // do not retry and can fall back to local compaction.
-      if (clientResult.type === "deni") {
+      // Deni AI API and AgentRouter have no /v1/responses/compact. 400 (not 5xx)
+      // so clients do not retry and can fall back to local compaction.
+      if (clientResult.type === "deni" || clientResult.providerName === AGENTROUTER_PROVIDER_NAME) {
         await releaseReservedUsage(auth);
         return c.json(
           {
@@ -2564,6 +2579,9 @@ for (const messagesPath of ["/messages", "/agent/messages", "/agent/v1/messages"
       const { model, stream } = body;
 
       if (!process.env.OPENROUTER_API_KEY) {
+        console.error(
+          `[Provider config] model=${model} user=${auth.userId} OPENROUTER_API_KEY is required for the messages endpoint`,
+        );
         await releaseReservedUsage(auth);
         return c.json(
           {

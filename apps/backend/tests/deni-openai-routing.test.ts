@@ -6,13 +6,20 @@ import {
   toDeniResponsesRequest,
 } from "../utils/agent";
 
-const ENV_KEYS = ["DENI_AI_API_KEY", "DENI_AI_API_BASE_URL"] as const;
+const ENV_KEYS = [
+  "DENI_AI_API_KEY",
+  "DENI_AI_API_BASE_URL",
+  "AGENTROUTER_API_KEY",
+  "AGENTROUTER_BASE_URL",
+] as const;
 const previousEnv: Record<string, string | undefined> = {};
 
 before(() => {
   for (const key of ENV_KEYS) previousEnv[key] = process.env[key];
   process.env.DENI_AI_API_KEY = "deni_test_key_0123456789";
   delete process.env.DENI_AI_API_BASE_URL;
+  delete process.env.AGENTROUTER_API_KEY;
+  delete process.env.AGENTROUTER_BASE_URL;
 });
 
 after(() => {
@@ -42,6 +49,37 @@ describe("getClient", () => {
     } finally {
       process.env.DENI_AI_API_KEY = "deni_test_key_0123456789";
     }
+  });
+
+  test("routes GPT-6.2 Astra and Sol to AgentRouter when its key is set", () => {
+    process.env.AGENTROUTER_API_KEY = "agentrouter-test-key";
+    try {
+      for (const [model, upstreamModel] of [
+        ["openai/gpt-6.2-astra", "gpt-6.2-astra"],
+        ["openai/gpt-6.2-sol", "gpt-6.2-sol"],
+        ["gpt-6.2-sol", "gpt-6.2-sol"],
+      ]) {
+        const result = getClient(model);
+        if ("error" in result) throw new Error(result.error);
+        if (result.type !== "openai") throw new Error(`routed to ${result.type}`);
+
+        assert.equal(result.providerName, "agentrouter");
+        assert.equal(result.upstreamModel, upstreamModel);
+        assert.equal(result.client.baseURL, "https://agentrouter.org/v1");
+        assert.equal(result.client.apiKey, "agentrouter-test-key");
+      }
+
+      // Other OpenAI models stay on Deni AI API.
+      const luna = getClient("openai/gpt-6-luna");
+      assert.equal("error" in luna ? "error" : luna.providerName, "deni-ai");
+    } finally {
+      delete process.env.AGENTROUTER_API_KEY;
+    }
+  });
+
+  test("keeps GPT-6.2 Astra and Sol on Deni AI API without the AgentRouter key", () => {
+    const result = getClient("openai/gpt-6.2-astra");
+    assert.equal("error" in result ? "error" : result.providerName, "deni-ai");
   });
 
   test("keeps other providers on OpenRouter", () => {

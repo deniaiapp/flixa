@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import { resolveAvailableModelId } from "./models";
 import type { ClientResult } from "./types";
 
 // Voids.top (OpenAI compatible) client
@@ -21,6 +22,27 @@ function getDeniClient(apiKey: string): OpenAI {
   return deniClient;
 }
 
+/** Provider name of AgentRouter-routed requests (logs and route checks). */
+export const AGENTROUTER_PROVIDER_NAME = "agentrouter";
+
+/** Models AgentRouter serves, by the id it expects (no `openai/` prefix). */
+const AGENTROUTER_MODELS: ReadonlyMap<string, string> = new Map([
+  ["openai/gpt-6.2-astra", "gpt-6.2-astra"],
+  ["openai/gpt-6.2-sol", "gpt-6.2-sol"],
+]);
+
+let agentRouterClient: OpenAI | undefined;
+
+function getAgentRouterClient(apiKey: string): OpenAI {
+  if (agentRouterClient?.apiKey !== apiKey) {
+    agentRouterClient = new OpenAI({
+      baseURL: process.env.AGENTROUTER_BASE_URL || "https://agentrouter.org/v1",
+      apiKey,
+    });
+  }
+  return agentRouterClient;
+}
+
 export function isAnthropicModel(model: string): boolean {
   const normalizedModel = model.toLowerCase();
   return normalizedModel.startsWith("anthropic/") || normalizedModel.includes("claude");
@@ -36,6 +58,19 @@ export function isOpenRouterRoutedModel(model: string): boolean {
 }
 
 export function getClient(model: string): ClientResult {
+  // GPT-6.2 Astra / Sol go through AgentRouter (Responses API) when its key is set;
+  // without the key they stay on Deni AI API like the other OpenAI models.
+  const agentRouterModel = AGENTROUTER_MODELS.get(resolveAvailableModelId(model));
+  const agentRouterKey = process.env.AGENTROUTER_API_KEY;
+  if (agentRouterModel && agentRouterKey) {
+    return {
+      type: "openai",
+      client: getAgentRouterClient(agentRouterKey),
+      providerName: AGENTROUTER_PROVIDER_NAME,
+      upstreamModel: agentRouterModel,
+    };
+  }
+
   // OpenAI models (e.g. "openai/gpt-6-luna") go through Deni AI API
   if (isOpenAIModel(model)) {
     const apiKey = process.env.DENI_AI_API_KEY;

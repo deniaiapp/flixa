@@ -106,6 +106,12 @@ export interface ResponsesCompactRequest {
 
 export type ClientResult =
   | { type: "openrouter"; providerName: string }
-  | { type: "openai"; client: OpenAI; providerName: string }
+  | {
+      type: "openai";
+      client: OpenAI;
+      providerName: string;
+      /** Model id the provider expects, when it differs from the requested one. */
+      upstreamModel?: string;
+    }
   | { type: "deni"; client: OpenAI; providerName: string }
   | { error: string };

@@ -475,4 +475,34 @@ describe("Responses route streaming", () => {
       fetchSpy.mock.restore();
     }
   });
+
+  test("sends GPT-6.2 Sol to AgentRouter under its own model id", async () => {
+    const previousKey = process.env.AGENTROUTER_API_KEY;
+    process.env.AGENTROUTER_API_KEY = "agentrouter-local-test-key";
+    let upstreamUrl = "";
+    let upstreamInit: RequestInit | undefined;
+    const fetchSpy = mockFetch(async (url, init) => {
+      upstreamUrl = String(url);
+      upstreamInit = init;
+      return Response.json({ id: "resp_1", usage: { input_tokens: 1, output_tokens: 1 } });
+    });
+    try {
+      const response = await app.request("/v1/agent/responses", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: "openai/gpt-6.2-sol", input: "hello" }),
+      });
+      assert.equal(response.status, 200);
+      assert.equal(upstreamUrl, "https://agentrouter.org/v1/responses");
+      assert.equal(JSON.parse(String(upstreamInit?.body)).model, "gpt-6.2-sol");
+      assert.equal(
+        (upstreamInit?.headers as Record<string, string> | undefined)?.Authorization,
+        "Bearer agentrouter-local-test-key",
+      );
+    } finally {
+      fetchSpy.mock.restore();
+      if (previousKey === undefined) delete process.env.AGENTROUTER_API_KEY;
+      else process.env.AGENTROUTER_API_KEY = previousKey;
+    }
+  });
 });
