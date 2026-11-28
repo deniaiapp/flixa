@@ -50,8 +50,39 @@ const OPENAI_COMPATIBLE_NPM_PACKAGES = new Set([
   "@ai-sdk/xai",
 ]);
 
+/**
+ * Model lists that replace the models.dev entry for a provider whose catalog there does
+ * not match what the provider accepts. The generated file is overwritten by the daily
+ * refresh, so the correction lives here. The first model is the provider's default.
+ */
+const MODEL_OVERRIDES: Record<string, readonly ProviderCatalogModel[]> = {
+  // AgentRouter only accepts these two ids.
+  agentrouter: [
+    {
+      id: "gpt-6.2-astra",
+      name: "GPT-6.2 Astra",
+      description: "OpenAI's flagship for the hardest work.",
+      toolCall: true,
+    },
+    {
+      id: "gpt-6.2-sol",
+      name: "GPT-6.2 Sol",
+      description: "Strong reasoning and coding at lower cost.",
+      toolCall: true,
+    },
+  ],
+};
+
+function withModelOverrides(provider: ModelsDevGeneratedProvider): ModelsDevGeneratedProvider {
+  const models = MODEL_OVERRIDES[provider.id];
+  return models ? { ...provider, models: [...models] } : provider;
+}
+
 const PROVIDER_CATALOG = new Map<string, ProviderCatalogRecord>(
-  MODELS_DEV_PROVIDERS.map((provider) => [provider.id, createCatalogRecord(provider)]),
+  MODELS_DEV_PROVIDERS.map((provider) => [
+    provider.id,
+    createCatalogRecord(withModelOverrides(provider)),
+  ]),
 );
 
 export function getProviderCatalogRecord(providerId: string): ProviderCatalogRecord | undefined {
