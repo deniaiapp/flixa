@@ -12,6 +12,7 @@ import {
 import { INVOKE_METHODS, invokeChannel, type AppApi, type InvokeMethod } from "../shared/ipc";
 import { isBinding, isKeyActionId } from "../shared/keybindings";
 import {
+  projectFolders,
   NO_PROJECT_ID,
   APPROVAL_LEVELS,
   effortKey,
@@ -44,7 +45,7 @@ import type { CodexProvider } from "./providers/codex";
 import type { FlixaProvider } from "./providers/flixa";
 import type { ProviderRegistry } from "./providers/registry";
 import { chromiumNoticesFile, loadLicenses } from "./licenses";
-import { rewindStoredThread, stateForNewProvider } from "./rewind";
+import { moveStoredThread, rewindStoredThread, stateForNewProvider } from "./rewind";
 import type { RunManager } from "./runs";
 import type { Secrets } from "./secrets";
 import type { Store } from "./store";
@@ -207,6 +208,21 @@ export function registerIpc(deps: IpcDependencies): void {
       return { defaultModels: { ...current.defaultModels, [provider]: model }, defaultEfforts };
     });
 
+  /** The folders the user picks in the system's folder dialog; none when it is cancelled. */
+  const pickFolders = async (title: string): Promise<string[]> => {
+    const window = BrowserWindow.getFocusedWindow();
+    const options = {
+      title,
+      properties: ["openDirectory", "createDirectory", "multiSelections"] as Array<
+        "openDirectory" | "createDirectory" | "multiSelections"
+      >,
+    };
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options);
+    return result.canceled ? [] : result.filePaths;
+  };
+
   const projectPath = async (projectId: unknown): Promise<string> => {
     assertString(projectId, "projectId");
     const project = await store.getProject(projectId);
@@ -367,21 +383,58 @@ export function registerIpc(deps: IpcDependencies): void {
 
     listProjects: () => store.listProjects(),
     addProject: async () => {
-      const window = BrowserWindow.getFocusedWindow();
-      const options = {
-        title: "Open a project folder",
-        properties: ["openDirectory", "createDirectory"] as Array<
-          "openDirectory" | "createDirectory"
-        >,
-      };
-      const result = window
-        ? await dialog.showOpenDialog(window, options)
-        : await dialog.showOpenDialog(options);
-      const path = result.filePaths[0];
-      if (result.canceled || !path) {
+      // Several folders picked together are one project: the first is its main folder.
+      const [path, ...extraPaths] = await pickFolders("Open a project folder");
+      if (!path) {
         return null;
       }
-      return store.addProject(path, basename(path) || path);
+      return store.addProject(path, basename(path) || path, extraPaths);
+    },
+    addProjectFolders: async (projectId) => {
+      assertString(projectId, "projectId");
+      const project = (await store.listProjects()).find((candidate) => candidate.id === projectId);
+      if (!project) {
+        throw new Error("Folders can only be added to a project.");
+      }
+      const picked = await pickFolders(`Add folders to ${project.name}`);
+      if (picked.length === 0) {
+        return null;
+      }
+      return store.setProjectFolders(projectId, [...projectFolders(project), ...picked]);
+    },
+    setProjectFolders: async (projectId, folders) => {
+      assertString(projectId, "projectId");
+      const project = (await store.listProjects()).find((candidate) => candidate.id === projectId);
+      if (!project) {
+        throw new Error("Project not found.");
+      }
+      // New folders come from the folder dialog (`addProjectFolders`), never from here.
+      const known = projectFolders(project);
+      if (
+        !Array.isArray(folders) ||
+        folders.length === 0 ||
+        folders.some((folder) => typeof folder !== "string" || !known.includes(folder)) ||
+        new Set(folders).size !== folders.length
+      ) {
+        throw new TypeError("folders must be some of the project's folders, each once.");
+      }
+      if (folders[0] === project.path) {
+        return store.setProjectFolders(projectId, folders);
+      }
+      const threads = await store.projectThreads(projectId);
+      if (threads.some((stored) => runs.isRunning(stored.thread.id))) {
+        throw new Error("Stop the project's running threads before changing its main folder.");
+      }
+      const next = await store.setProjectFolders(projectId, folders);
+      for (const stored of threads) {
+        runs.clearQueue(stored.thread.id);
+        // Agents' live sessions belong to the old folder.
+        await providers.forgetThread(stored.thread.id);
+        moveStoredThread(stored);
+        await store.saveThread(stored);
+      }
+      deps.threadsChanged();
+      return next;
     },
     removeProject: async (projectId) => {
       assertString(projectId, "projectId");

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { DEFAULT_SETTINGS, NO_PROJECT_ID } from "../shared/types";
-import { Store } from "./store";
+import { cleanExtraPaths, Store } from "./store";
 
 const dir = mkdtempSync(join(tmpdir(), "flixa-store-test-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -69,5 +69,67 @@ describe("Store projects", () => {
     expect(existsSync(join(dir, "scratch"))).toBe(true);
     // It is not one of the saved projects.
     expect((await store.listProjects()).map((saved) => saved.id)).not.toContain(NO_PROJECT_ID);
+  });
+});
+
+describe("projects with more than one folder", () => {
+  const at = (...parts: string[]) => join(dir, "multi", ...parts);
+
+  it("keeps the folders picked with the main one, and adds and removes folders later", async () => {
+    const store = new Store(dir);
+    await store.init();
+    const project = await store.addProject(at("app"), "app", [at("api"), at("docs")]);
+    expect(project.extraPaths).toEqual([at("api"), at("docs")]);
+
+    const removed = await store.setProjectFolders(project.id, [at("app"), at("docs")]);
+    expect(removed.extraPaths).toEqual([at("docs")]);
+    expect((await store.getProject(project.id))?.extraPaths).toEqual([at("docs")]);
+
+    // A project with no additional folders is saved as it was before there were any.
+    const single = await store.setProjectFolders(project.id, [at("app")]);
+    expect(single).not.toHaveProperty("extraPaths");
+    expect(single.path).toBe(at("app"));
+    await expect(store.setProjectFolders(project.id, [])).rejects.toThrow("needs a folder");
+  });
+
+  it("takes the folders in the order given: the first is the main one", async () => {
+    const store = new Store(dir);
+    await store.init();
+    const project = await store.addProject(at("one"), "one", [at("two"), at("three")]);
+    const reordered = await store.setProjectFolders(project.id, [
+      at("three"),
+      at("one"),
+      at("two"),
+    ]);
+    expect(reordered).toMatchObject({
+      id: project.id,
+      name: "one",
+      path: at("three"),
+      extraPaths: [at("one"), at("two")],
+    });
+  });
+
+  it("adds the folders to the project a main folder already belongs to", async () => {
+    const store = new Store(dir);
+    await store.init();
+    const first = await store.addProject(at("web"), "web");
+    const again = await store.addProject(at("web"), "web", [at("shared")]);
+    expect(again.id).toBe(first.id);
+    expect(again.extraPaths).toEqual([at("shared")]);
+  });
+
+  it("drops folders that add nothing: repeats, the main folder, and ones inside another", () => {
+    expect(
+      cleanExtraPaths(at("app"), [
+        at("api"),
+        at("api"),
+        at("app"),
+        at("app", "src"),
+        at("api", "routes"),
+        at("docs"),
+      ]),
+    ).toEqual([at("api"), at("docs")]);
+    // A folder that covers one picked before it takes its place.
+    expect(cleanExtraPaths(at("app"), [at("libs", "ui"), at("libs")])).toEqual([at("libs")]);
   });
 });

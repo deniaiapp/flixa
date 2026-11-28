@@ -2,6 +2,7 @@ import { useContext, useMemo, useState } from "react";
 import {
   isApiProviderId,
   NO_PROJECT_ID,
+  projectFolders,
   type Project,
   type ProviderInfo,
   type ProviderKind,
@@ -12,6 +13,7 @@ import { SettingsContext } from "../lib/settings";
 import { useLastValue, usePresence } from "../lib/use-presence";
 import { isThreadRunning } from "../lib/thread-state";
 import { Composer } from "./Composer";
+import { useContextMenu } from "./ContextMenu";
 import { ApprovalSelect, ProviderModelPicker, useModels } from "./Controls";
 import { EffortSelect } from "./EffortSelect";
 import { ChatIcon, ArrowUpIcon, ClockIcon, FolderIcon, XIcon } from "./Icons";
@@ -42,6 +44,7 @@ export function ThreadView({
   onError,
 }: ThreadViewProps) {
   const settings = useContext(SettingsContext);
+  const openMenu = useContextMenu();
   // Providers turned off in Settings are left out, except the one this thread uses.
   const providers = allProviders.filter(
     (candidate) =>
@@ -177,6 +180,9 @@ export function ThreadView({
             className="no-drag min-w-0 truncate text-[13px] font-medium"
             title="Double-click to rename"
             onDoubleClick={() => setTitle(thread.title)}
+            onContextMenu={(event) =>
+              openMenu(event, [{ label: "Rename", onSelect: () => setTitle(thread.title) }])
+            }
           >
             {thread.title}
           </h1>
@@ -204,7 +210,7 @@ export function ThreadView({
         )}
         <span
           className="flex h-5 min-w-0 shrink items-center gap-1 rounded-md bg-hover px-1.5 text-[11px] text-dim"
-          title={project?.path || undefined}
+          title={project && project.path ? projectFolders(project).join("\n") : undefined}
         >
           {project?.id === NO_PROJECT_ID ? (
             <ChatIcon className="h-3 w-3" />
@@ -212,6 +218,9 @@ export function ThreadView({
             <FolderIcon className="h-3 w-3" />
           )}
           <span className="truncate">{project?.name ?? "Project removed"}</span>
+          {project?.extraPaths?.length ? (
+            <span className="shrink-0 text-faint">+{project.extraPaths.length}</span>
+          ) : null}
         </span>
         <span
           role="img"

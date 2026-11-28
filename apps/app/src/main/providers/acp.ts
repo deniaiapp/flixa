@@ -4,12 +4,13 @@ import { dirname } from "node:path";
 import { Readable, Writable } from "node:stream";
 import * as acp from "@agentclientprotocol/sdk";
 import { resolveGuardedPath } from "@deniai/flixa-core/node";
-import type {
-  AcpAgentConfig,
-  AcpProviderId,
-  ApprovalLevel,
-  ModelOption,
-  ProviderStatus,
+import {
+  projectFolders,
+  type AcpAgentConfig,
+  type AcpProviderId,
+  type ApprovalLevel,
+  type ModelOption,
+  type ProviderStatus,
 } from "../../shared/types";
 import { findOnPath, resolveCli } from "../executables";
 import { errorMessage, type Provider, type RunContext, type RunOutcome } from "./types";
@@ -29,6 +30,8 @@ interface LiveSession {
   connection: acp.ClientConnection;
   sessionId: string;
   cwd: string;
+  /** The folders the agent's file requests may touch: `cwd` and the project's other folders. */
+  roots: string[];
   /** The turn currently streaming into this session. */
   context: RunContext | null;
   /** The agent said it takes image content blocks. */
@@ -139,6 +142,7 @@ export class AcpProvider implements Provider {
       connection: undefined as unknown as acp.ClientConnection,
       sessionId: "",
       cwd,
+      roots: [cwd],
       context: null,
       acceptsImages: false,
       stderr: [],
@@ -149,7 +153,7 @@ export class AcpProvider implements Provider {
     });
 
     const guard = (path: string, forWrite: boolean) =>
-      resolveGuardedPath(path, cwd, [cwd], forWrite).absolute;
+      resolveGuardedPath(path, cwd, live.roots, forWrite).absolute;
 
     const app = acp
       .client({ name: "flixa-app" })
@@ -322,6 +326,8 @@ export class AcpProvider implements Provider {
   async run(context: RunContext): Promise<RunOutcome> {
     const { thread, project, signal } = context;
     const live = await this.open(thread.id, project.path, context.state.acpSessionId);
+    // Folders added to or taken out of the project since the last turn apply from this one.
+    live.roots = projectFolders(project);
     if (context.images.length > 0 && !live.acceptsImages) {
       throw new Error(`${this.label} does not accept images.`);
     }

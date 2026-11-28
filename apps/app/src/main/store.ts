@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import {
+  projectFolders,
   NO_PROJECT,
   NO_PROJECT_ID,
   DEFAULT_SETTINGS,
@@ -88,15 +89,57 @@ export class Store {
     return (await this.listProjects()).find((project) => project.id === projectId) ?? null;
   }
 
-  async addProject(path: string, name: string): Promise<Project> {
+  /**
+   * A project for the folder at `path`, with more folders where given. A folder that is
+   * already a project's main one is that project; folders given with it are added to it.
+   */
+  async addProject(path: string, name: string, extraPaths: string[] = []): Promise<Project> {
     const projects = await this.listProjects();
     const existing = projects.find((project) => project.path === path);
     if (existing) {
-      return existing;
+      return extraPaths.length > 0
+        ? this.setProjectFolders(existing.id, [...projectFolders(existing), ...extraPaths])
+        : existing;
     }
-    const project: Project = { id: randomUUID(), name, path, createdAt: Date.now() };
+    const extra = cleanExtraPaths(path, extraPaths);
+    const project: Project = {
+      id: randomUUID(),
+      name,
+      path,
+      ...(extra.length > 0 ? { extraPaths: extra } : {}),
+      createdAt: Date.now(),
+    };
     await this.writeJson(join(this.root, "projects.json"), [...projects, project]);
     return project;
+  }
+
+  /**
+   * Replace a saved project's folders, in the order given: the first is its main folder,
+   * the rest its additional ones.
+   */
+  async setProjectFolders(projectId: string, folders: readonly string[]): Promise<Project> {
+    const projects = await this.listProjects();
+    const project = projects.find((candidate) => candidate.id === projectId);
+    const [path, ...rest] = folders;
+    if (!project) {
+      throw new Error("Project not found.");
+    }
+    if (!path) {
+      throw new Error("A project needs a folder.");
+    }
+    const extra = cleanExtraPaths(path, rest);
+    const { extraPaths: _dropped, ...kept } = project;
+    const next: Project = { ...kept, path, ...(extra.length > 0 ? { extraPaths: extra } : {}) };
+    await this.writeJson(
+      join(this.root, "projects.json"),
+      projects.map((candidate) => (candidate.id === projectId ? next : candidate)),
+    );
+    return next;
+  }
+
+  /** Every saved thread of a project, with its provider state. */
+  async projectThreads(projectId: string): Promise<StoredThread[]> {
+    return (await this.loadAllThreads()).filter((stored) => stored.thread.projectId === projectId);
   }
 
   async removeProject(projectId: string): Promise<void> {
@@ -237,4 +280,31 @@ async function renameWithRetry(from: string, to: string): Promise<void> {
 
 function isSafeId(value: string): boolean {
   return /^[A-Za-z0-9-]{1,64}$/.test(value);
+}
+
+/**
+ * A project's additional folders as saved: each once, without the main folder and without
+ * folders that are inside it or inside one another (the outer one already covers those).
+ */
+export function cleanExtraPaths(mainPath: string, extraPaths: readonly string[]): string[] {
+  const same = (left: string, right: string) =>
+    process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
+  const inside = (outer: string, inner: string) => {
+    const path = relative(outer, inner);
+    return path === "" || (!path.startsWith("..") && !isAbsolute(path));
+  };
+  const kept: string[] = [];
+  for (const candidate of extraPaths.map((path) => resolve(path))) {
+    if (inside(resolve(mainPath), candidate) || kept.some((path) => inside(path, candidate))) {
+      continue;
+    }
+    // A folder that covers ones kept before it takes their place.
+    for (let index = kept.length - 1; index >= 0; index -= 1) {
+      if (inside(candidate, kept[index] as string) || same(candidate, kept[index] as string)) {
+        kept.splice(index, 1);
+      }
+    }
+    kept.push(candidate);
+  }
+  return kept;
 }

@@ -188,7 +188,10 @@ export class FlixaProvider implements Provider {
     }
     const client: ResponsesClientConfig = { apiKey, headers: this.headers() };
     const { thread, project, signal } = context;
-    const host = createNodeToolHost({ workspaceRoot: project.path });
+    const host = createNodeToolHost({
+      workspaceRoot: project.path,
+      additionalRoots: project.extraPaths,
+    });
     // Saved items hold references to attached images; the API gets them inline.
     const history = await context.imageRefs.hydrate(context.state.flixaItems ?? [], "dataUrl");
     const content =
@@ -205,7 +208,7 @@ export class FlixaProvider implements Provider {
     const result = await runAgentLoop({
       client,
       model: thread.model,
-      instructions: await buildAgentInstructions(project.path),
+      instructions: await buildAgentInstructions(project.path, project.extraPaths),
       input: [...history, { role: "user", content }],
       tools: CORE_TOOLS,
       host,

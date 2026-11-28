@@ -81,7 +81,17 @@ export interface AppApi {
   updateSettings(patch: Partial<Settings>): Promise<Settings>;
 
   listProjects(): Promise<Project[]>;
+  /** Pick a folder for a new project; picking several makes them one project. */
   addProject(): Promise<Project | null>;
+  /** Pick more folders for a project's agents to work in. Null when nothing was picked. */
+  addProjectFolders(projectId: string): Promise<Project | null>;
+  /**
+   * A project's folders in a new order, or with some taken out: the first is its main
+   * folder. Only folders the project already has. A new main folder is refused while one of
+   * the project's threads runs; agents' threads then start a new session there, and the
+   * snapshots of earlier turns are dropped.
+   */
+  setProjectFolders(projectId: string, folders: string[]): Promise<Project>;
   removeProject(projectId: string): Promise<void>;
 
   listThreads(): Promise<ThreadSummary[]>;
@@ -164,6 +174,8 @@ export const INVOKE_METHODS = [
   "updateSettings",
   "listProjects",
   "addProject",
+  "addProjectFolders",
+  "setProjectFolders",
   "removeProject",
   "listThreads",
   "getThread",

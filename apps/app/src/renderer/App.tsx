@@ -19,6 +19,7 @@ import {
 } from "../shared/types";
 import { CommandPalette, type PaletteItem } from "./components/CommandPalette";
 import { ConfirmDialog } from "./components/ConfirmDialog";
+import { ContextMenuProvider } from "./components/ContextMenu";
 import { DiffPanel } from "./components/DiffPanel";
 import { DraftView } from "./components/DraftView";
 import { GitContext, type GitUi } from "./components/GitControls";
@@ -370,6 +371,7 @@ export function App() {
       return [];
     }
     const projectNames = new Map(allProjects.map((project) => [project.id, project.name]));
+    const currentProject = allProjects.find((project) => project.id === currentProjectId);
     const select = (next: Selection) => () => setSelection(next);
     return [
       {
@@ -394,6 +396,21 @@ export function App() {
         run: select({ kind: "draft", projectId: project.id }),
       })),
       { id: "add", group: "Actions", label: "Add a project folder", run: () => void addProject() },
+      ...(currentProject && currentProject.id !== NO_PROJECT.id
+        ? [
+            {
+              id: "add-folder",
+              group: "Actions",
+              label: `Add folders to ${currentProject.name}`,
+              keywords: "multiple directories workspace",
+              run: () =>
+                void api
+                  .addProjectFolders(currentProject.id)
+                  .then(() => api.listProjects())
+                  .then(setProjects, showError),
+            },
+          ]
+        : []),
       ...(currentProjectId
         ? [
             {
@@ -467,6 +484,7 @@ export function App() {
         settings={settings}
         providers={providers}
         providersVersion={providersVersion}
+        onProjectChange={() => void api.listProjects().then(setProjects, showError)}
         onCreated={(threadId) => setSelection({ kind: "thread", threadId })}
         onOpenSettings={() => setSelection({ kind: "settings" })}
         onError={showError}
@@ -533,104 +551,117 @@ export function App() {
   }
 
   return (
-    <LayoutContext value={layout}>
-      <GitContext value={gitUi}>
-        <SettingsContext value={settings ?? DEFAULT_SETTINGS}>
-          <div
-            className={`relative flex h-full ${showDiff ? "diff-open" : ""}`}
-            style={
-              {
-                "--chat-width": CHAT_WIDTH_VALUES[settings?.chatWidth ?? "normal"],
-              } as React.CSSProperties
-            }
-          >
-            {sidebarOpen ? (
-              <Sidebar
-                projects={projects}
-                threads={threads}
-                selection={selection}
-                onSelect={setSelection}
-                onNewThread={newThread}
-                onAddProject={() => void addProject()}
-                onRemoveProject={(project) => setConfirming({ kind: "project", project })}
-                onDeleteThread={requestDeleteThread}
-                onUpdateThread={updateThread}
-                onOpenPalette={() => setPaletteOpen(true)}
-              />
-            ) : null}
-            <main className="relative flex min-w-0 flex-1">
-              {content}
-              {errorNotice.mounted ? (
-                <div
-                  role="alert"
-                  inert={errorNotice.closing}
-                  className={`${errorNotice.closing ? "pop-out" : "pop-in"} shadow-pop absolute top-14 right-4 left-4 z-40 mx-auto flex max-w-xl items-start gap-2.5 rounded-xl border border-red-500/30 bg-canvas py-2.5 pr-2 pl-3.5 text-[13px]`}
-                >
-                  <AlertIcon className="mt-0.5 h-4 w-4 text-red-500" />
-                  <span className="min-w-0 flex-1 whitespace-pre-wrap text-red-600 dark:text-red-400">
-                    {shownError}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="Dismiss"
-                    onClick={() => setError(null)}
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-dim hover:bg-hover hover:text-fg"
-                  >
-                    <XIcon className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              ) : null}
-            </main>
-            {showDiff && currentProjectId ? (
-              <DiffPanel
-                projectId={currentProjectId}
-                thread={view?.kind === "thread" ? thread : null}
-                source={diffSource}
-                onSourceChange={setDiffSource}
-                version={gitVersion}
-                onClose={toggleDiff}
-              />
-            ) : null}
-            {palette.mounted ? (
-              <CommandPalette
-                items={paletteItems}
-                closing={palette.closing}
-                onClose={() => setPaletteOpen(false)}
-              />
-            ) : null}
-            {confirming?.kind === "thread" ? (
-              <ConfirmDialog
-                title={`Delete “${confirming.summary.title}”?`}
-                confirmLabel="Delete thread"
-                dontAskAgainLabel="Don't ask again"
-                onClose={() => setConfirming(null)}
-                onConfirm={async (dontAskAgain) => {
-                  if (dontAskAgain) {
-                    await api.updateSettings({ confirmDelete: false }).then(setSettings, showError);
+    <ContextMenuProvider>
+      <LayoutContext value={layout}>
+        <GitContext value={gitUi}>
+          <SettingsContext value={settings ?? DEFAULT_SETTINGS}>
+            <div
+              className={`relative flex h-full ${showDiff ? "diff-open" : ""}`}
+              style={
+                {
+                  "--chat-width": CHAT_WIDTH_VALUES[settings?.chatWidth ?? "normal"],
+                } as React.CSSProperties
+              }
+            >
+              {sidebarOpen ? (
+                <Sidebar
+                  projects={projects}
+                  threads={threads}
+                  selection={selection}
+                  onSelect={setSelection}
+                  onNewThread={newThread}
+                  onAddProject={() => void addProject()}
+                  onRemoveProject={(project) => setConfirming({ kind: "project", project })}
+                  onAddProjectFolders={(project) =>
+                    void api
+                      .addProjectFolders(project.id)
+                      .then(() => api.listProjects())
+                      .then(setProjects, showError)
                   }
-                  await deleteThread(confirming.summary);
-                }}
-              >
-                {confirming.summary.running
-                  ? "The thread is still running. It is stopped, and its messages are deleted. "
-                  : "The thread's messages are deleted. "}
-                This cannot be undone. Files in the project are not touched.
-              </ConfirmDialog>
-            ) : null}
-            {confirming?.kind === "project" ? (
-              <ConfirmDialog
-                title={`Remove ${confirming.project.name}?`}
-                confirmLabel="Remove project"
-                onClose={() => setConfirming(null)}
-                onConfirm={() => removeProject(confirming.project)}
-              >
-                The project and all of its threads are removed from Flixa App. This cannot be
-                undone. Files on disk are not touched.
-              </ConfirmDialog>
-            ) : null}
-          </div>
-        </SettingsContext>
-      </GitContext>
-    </LayoutContext>
+                  onOpenProject={(project) =>
+                    void openProjectInPreferred(project.id).catch(showError)
+                  }
+                  onDeleteThread={requestDeleteThread}
+                  onUpdateThread={updateThread}
+                  onOpenPalette={() => setPaletteOpen(true)}
+                />
+              ) : null}
+              <main className="relative flex min-w-0 flex-1">
+                {content}
+                {errorNotice.mounted ? (
+                  <div
+                    role="alert"
+                    inert={errorNotice.closing}
+                    className={`${errorNotice.closing ? "pop-out" : "pop-in"} shadow-pop absolute top-14 right-4 left-4 z-40 mx-auto flex max-w-xl items-start gap-2.5 rounded-xl border border-red-500/30 bg-canvas py-2.5 pr-2 pl-3.5 text-[13px]`}
+                  >
+                    <AlertIcon className="mt-0.5 h-4 w-4 text-red-500" />
+                    <span className="min-w-0 flex-1 whitespace-pre-wrap text-red-600 dark:text-red-400">
+                      {shownError}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Dismiss"
+                      onClick={() => setError(null)}
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-dim hover:bg-hover hover:text-fg"
+                    >
+                      <XIcon className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ) : null}
+              </main>
+              {showDiff && currentProjectId ? (
+                <DiffPanel
+                  projectId={currentProjectId}
+                  thread={view?.kind === "thread" ? thread : null}
+                  source={diffSource}
+                  onSourceChange={setDiffSource}
+                  version={gitVersion}
+                  onClose={toggleDiff}
+                />
+              ) : null}
+              {palette.mounted ? (
+                <CommandPalette
+                  items={paletteItems}
+                  closing={palette.closing}
+                  onClose={() => setPaletteOpen(false)}
+                />
+              ) : null}
+              {confirming?.kind === "thread" ? (
+                <ConfirmDialog
+                  title={`Delete “${confirming.summary.title}”?`}
+                  confirmLabel="Delete thread"
+                  dontAskAgainLabel="Don't ask again"
+                  onClose={() => setConfirming(null)}
+                  onConfirm={async (dontAskAgain) => {
+                    if (dontAskAgain) {
+                      await api
+                        .updateSettings({ confirmDelete: false })
+                        .then(setSettings, showError);
+                    }
+                    await deleteThread(confirming.summary);
+                  }}
+                >
+                  {confirming.summary.running
+                    ? "The thread is still running. It is stopped, and its messages are deleted. "
+                    : "The thread's messages are deleted. "}
+                  This cannot be undone. Files in the project are not touched.
+                </ConfirmDialog>
+              ) : null}
+              {confirming?.kind === "project" ? (
+                <ConfirmDialog
+                  title={`Remove ${confirming.project.name}?`}
+                  confirmLabel="Remove project"
+                  onClose={() => setConfirming(null)}
+                  onConfirm={() => removeProject(confirming.project)}
+                >
+                  The project and all of its threads are removed from Flixa App. This cannot be
+                  undone. Files on disk are not touched.
+                </ConfirmDialog>
+              ) : null}
+            </div>
+          </SettingsContext>
+        </GitContext>
+      </LayoutContext>
+    </ContextMenuProvider>
   );
 }

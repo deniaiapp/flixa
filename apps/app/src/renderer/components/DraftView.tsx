@@ -13,7 +13,9 @@ import { api } from "../lib/api";
 import { Composer } from "./Composer";
 import { ApprovalSelect, ProviderModelPicker, useModels } from "./Controls";
 import { EffortSelect } from "./EffortSelect";
-import { AlertIcon, FolderIcon } from "./Icons";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { useContextMenu } from "./ContextMenu";
+import { AlertIcon, FolderIcon, PlusIcon, XIcon } from "./Icons";
 import { GitControls } from "./GitControls";
 import { OpenInMenu } from "./OpenInMenu";
 import { TopBar } from "./TopBar";
@@ -25,6 +27,8 @@ interface DraftViewProps {
   providers: ProviderInfo[];
   /** Bumped when a provider's sign-in or configuration changes. */
   providersVersion: number;
+  /** The project's folders were changed here; the caller reloads its projects. */
+  onProjectChange: (project: Project) => void;
   onCreated: (threadId: string) => void;
   onOpenSettings: () => void;
   onError: (error: unknown) => void;
@@ -36,11 +40,22 @@ export function DraftView({
   settings,
   providers: allProviders,
   providersVersion,
+  onProjectChange,
   onCreated,
   onOpenSettings,
   onError,
 }: DraftViewProps) {
   const noProject = project.id === NO_PROJECT_ID;
+  const openMenu = useContextMenu();
+  const extraPaths = project.extraPaths ?? [];
+  /** The additional folder asked to become the main one, until the dialog is answered. */
+  const [newMain, setNewMain] = useState<string | null>(null);
+  /** Save the additional folders in a new order or with one taken out. */
+  const setFolders = (extras: string[]) => {
+    void api
+      .setProjectFolders(project.id, [project.path, ...extras])
+      .then(onProjectChange, onError);
+  };
   const [picked, setProvider] = useState<ProviderId>(settings.defaultProvider);
   // Providers turned off in Settings are left out, except the one this draft already uses.
   const providers = allProviders.filter(
@@ -100,6 +115,30 @@ export function DraftView({
 
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col">
+      {newMain ? (
+        <ConfirmDialog
+          title="Change the main folder?"
+          confirmLabel="Change main folder"
+          onClose={() => setNewMain(null)}
+          onConfirm={() =>
+            api
+              .setProjectFolders(project.id, [
+                newMain,
+                project.path,
+                ...extraPaths.filter((path) => path !== newMain),
+              ])
+              .then(onProjectChange, onError)
+          }
+        >
+          <span className="block font-mono text-[12px] break-all">{newMain}</span>
+          <span className="mt-2 block">
+            Agents start in this folder from now on, and git, @ mentions and “Open in editor” use
+            it. In this project's existing threads, Codex, Claude Code and ACP agents start a new
+            session there and get the conversation as text, and the changes of earlier turns can no
+            longer be shown or restored. No files are touched.
+          </span>
+        </ConfirmDialog>
+      ) : null}
       <TopBar
         actions={
           <>
@@ -123,13 +162,73 @@ export function DraftView({
               threads.
             </span>
           ) : (
-            <span
-              className="flex h-6 max-w-full items-center gap-1.5 rounded-md bg-hover px-2 text-[12px] text-dim"
-              title={project.path}
+            <ul
+              aria-label="Folders of this project"
+              className="flex max-w-full flex-wrap items-center justify-center gap-1.5"
             >
-              <FolderIcon className="h-3.5 w-3.5" />
-              <span className="truncate font-mono text-[11.5px]">{project.path}</span>
-            </span>
+              <li
+                className="flex h-6 max-w-full items-center gap-1.5 rounded-md bg-hover px-2 text-[12px] text-dim"
+                title={`${project.path}\nThe main folder: agents start here, and git and @ mentions use it.`}
+              >
+                <FolderIcon className="h-3.5 w-3.5" />
+                <span className="truncate font-mono text-[11.5px]">{project.path}</span>
+              </li>
+              {extraPaths.map((path, index) => (
+                <li
+                  key={path}
+                  onContextMenu={(event) =>
+                    openMenu(event, [
+                      { label: "Make main folder", onSelect: () => setNewMain(path) },
+                      {
+                        label: "Move earlier",
+                        disabled: index === 0,
+                        onSelect: () => setFolders(moved(extraPaths, index, -1)),
+                      },
+                      {
+                        label: "Move later",
+                        disabled: index === extraPaths.length - 1,
+                        onSelect: () => setFolders(moved(extraPaths, index, 1)),
+                      },
+                      {
+                        label: "Remove from project",
+                        separated: true,
+                        onSelect: () =>
+                          setFolders(extraPaths.filter((candidate) => candidate !== path)),
+                      },
+                    ])
+                  }
+                  className="flex h-6 max-w-full items-center gap-1 rounded-md bg-hover pr-0.5 pl-2 text-[12px] text-dim"
+                  title={`${path}\nAgents may read and change this folder too. Right-click to make it the main folder or move it.`}
+                >
+                  <FolderIcon className="h-3.5 w-3.5" />
+                  <span className="truncate font-mono text-[11.5px]">{path}</span>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${path} from this project`}
+                    title="Remove from this project (the folder itself is not touched)"
+                    onClick={() => setFolders(extraPaths.filter((candidate) => candidate !== path))}
+                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded hover:bg-line-strong hover:text-fg"
+                  >
+                    <XIcon className="h-3 w-3" />
+                  </button>
+                </li>
+              ))}
+              <li>
+                <button
+                  type="button"
+                  title="Let this project's agents work in more folders"
+                  onClick={() =>
+                    void api.addProjectFolders(project.id).then((updated) => {
+                      if (updated) onProjectChange(updated);
+                    }, onError)
+                  }
+                  className="flex h-6 items-center gap-1 rounded-md border border-dashed border-line-strong px-2 text-[12px] text-dim hover:bg-hover hover:text-fg"
+                >
+                  <PlusIcon className="h-3 w-3" />
+                  Add folder
+                </button>
+              </li>
+            </ul>
           )}
           {blocked ? (
             <div className="mt-1 flex items-center gap-3 rounded-xl border border-amber-500/40 bg-amber-500/8 py-2 pr-2 pl-3 text-left text-[13px]">
@@ -223,4 +322,15 @@ export function DraftView({
       </div>
     </div>
   );
+}
+
+/** `items` with the one at `index` one place earlier (`-1`) or later (`1`). */
+function moved<T>(items: readonly T[], index: number, direction: 1 | -1): T[] {
+  const next = [...items];
+  const target = index + direction;
+  if (target < 0 || target >= next.length) {
+    return next;
+  }
+  [next[index], next[target]] = [next[target] as T, next[index] as T];
+  return next;
 }

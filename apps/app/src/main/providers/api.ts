@@ -361,8 +361,11 @@ export class ApiProvider implements Provider {
       baseUrl: await this.baseUrl(),
       model: thread.model,
     });
-    const host = createNodeToolHost({ workspaceRoot: project.path });
-    const system = await buildAgentInstructions(project.path);
+    const host = createNodeToolHost({
+      workspaceRoot: project.path,
+      additionalRoots: project.extraPaths,
+    });
+    const system = await buildAgentInstructions(project.path, project.extraPaths);
     const mode = FLIXA_APPROVAL_MODES[thread.approval];
 
     // Saved messages hold references to attached images; the API gets them inline.

@@ -70,6 +70,8 @@ const CARRY_OVER_REASONS = {
   rewind: "This conversation was rewound, so you are starting a new session.",
   switch:
     "This conversation was started with another assistant and continues with you, so you are starting a new session.",
+  moved:
+    "The project of this conversation now starts in another folder, so you are starting a new session there.",
 } as const;
 
 /**
@@ -124,6 +126,7 @@ function cutAtMark(items: unknown[] | undefined, mark: number | undefined, text:
 export function stateForNewProvider(
   provider: ProviderId,
   messages: readonly ChatMessage[],
+  reason: "switch" | "moved" = "switch",
 ): ProviderState {
   if (messages.length === 0) {
     return {};
@@ -134,7 +137,26 @@ export function stateForNewProvider(
   if (isApiProviderId(provider)) {
     return { apiMessages: transcriptTurns(messages) };
   }
-  return { carryOver: renderCarryOver(messages, "switch") };
+  return { carryOver: renderCarryOver(messages, reason) };
+}
+
+/**
+ * Take a saved thread along when its project's main folder changes. Agents keep their
+ * sessions by working folder, so an agent's thread starts a new session there with the
+ * conversation as text; Flixa's and the API-key providers' own history does not depend on
+ * the folder and stays. Snapshots were taken of the old folder and are dropped: restoring
+ * one into another folder would put the wrong files there.
+ */
+export function moveStoredThread(stored: StoredThread): void {
+  const { thread } = stored;
+  if (thread.provider !== "flixa" && !isApiProviderId(thread.provider)) {
+    stored.state = stateForNewProvider(thread.provider, thread.messages, "moved");
+  }
+  thread.messages = thread.messages.map((message) =>
+    message.role === "assistant" && (message.checkpoint?.before || message.checkpoint?.after)
+      ? { ...message, checkpoint: { stateMark: message.checkpoint.stateMark } }
+      : message,
+  );
 }
 
 export interface RewindResult {

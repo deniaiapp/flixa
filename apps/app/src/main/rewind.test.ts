@@ -5,7 +5,12 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ChatMessage, ProviderId, ProviderState } from "../shared/types";
 import { restoreSnapshot, snapshotTree } from "./git";
-import { renderCarryOver, rewindStoredThread, stateForNewProvider } from "./rewind";
+import {
+  moveStoredThread,
+  renderCarryOver,
+  rewindStoredThread,
+  stateForNewProvider,
+} from "./rewind";
 import type { StoredThread } from "./store";
 
 function user(id: string, text: string): ChatMessage {
@@ -149,6 +154,31 @@ describe("stateForNewProvider", () => {
 
   it("is empty for a thread without messages", () => {
     expect(stateForNewProvider("claude-code", [])).toEqual({});
+  });
+});
+
+describe("moveStoredThread", () => {
+  it("starts an agent's thread anew in the new folder and drops the old folder's snapshots", () => {
+    const thread = stored("claude-code", { claudeSessionId: "session" }, [0, 0]);
+    moveStoredThread(thread);
+    expect(thread.state.claudeSessionId).toBeUndefined();
+    expect(thread.state.carryOver).toContain("now starts in another folder");
+    expect(thread.state.carryOver).toContain("User:\nsecond\n\nAssistant:\ntwo");
+    for (const message of thread.thread.messages) {
+      if (message.role === "assistant") {
+        expect(message.checkpoint?.before).toBeUndefined();
+        expect(message.checkpoint?.after).toBeUndefined();
+      }
+    }
+  });
+
+  it("keeps the history of a provider that does not depend on the folder", () => {
+    const thread = stored("flixa", { flixaItems }, [0, 4]);
+    moveStoredThread(thread);
+    expect(thread.state).toEqual({ flixaItems });
+    const reply = thread.thread.messages.find((message) => message.id === "a2");
+    // The mark into that history still holds; only the snapshots are gone.
+    expect(reply?.role === "assistant" ? reply.checkpoint : null).toEqual({ stateMark: 4 });
   });
 });
 

@@ -1,8 +1,14 @@
 import { useState } from "react";
 import { ProviderLogo } from "./ProviderLogo";
-import { NO_PROJECT_ID, type Project, type ThreadSummary } from "../../shared/types";
+import {
+  NO_PROJECT_ID,
+  projectFolders,
+  type Project,
+  type ThreadSummary,
+} from "../../shared/types";
 import { useShortcut } from "../lib/keybindings";
 import { projectThreads, sidebarProjects } from "../lib/thread-order";
+import { useContextMenu, type ContextMenuItem } from "./ContextMenu";
 import { formatRelativeTime } from "../lib/time";
 import {
   ArchiveIcon,
@@ -34,6 +40,10 @@ interface SidebarProps {
   onNewThread: () => void;
   onAddProject: () => void;
   onRemoveProject: (project: Project) => void;
+  /** Pick more folders for a project's agents to work in. */
+  onAddProjectFolders: (project: Project) => void;
+  /** Open a project's main folder in the editor used last. */
+  onOpenProject: (project: Project) => void;
   onDeleteThread: (thread: ThreadSummary) => void;
   onUpdateThread: (
     thread: ThreadSummary,
@@ -64,9 +74,36 @@ interface ThreadRowProps {
   onUpdate: SidebarProps["onUpdateThread"];
 }
 
-/** One thread: click to open, double-click to rename, hover for pin, archive, and delete. */
+/**
+ * One thread: click to open, double-click to rename, hover for pin, archive, and delete.
+ * A right-click offers the same, by name.
+ */
 function ThreadRow({ thread, active, onSelect, onDelete, onUpdate }: ThreadRowProps) {
   const [title, setTitle] = useState<string | null>(null);
+  const openMenu = useContextMenu();
+  const menu = (): ContextMenuItem[] => [
+    { label: "Rename", onSelect: () => setTitle(thread.title) },
+    ...(thread.archived
+      ? []
+      : [
+          {
+            label: thread.pinned ? "Unpin" : "Pin to top",
+            onSelect: () => onUpdate(thread, { pinned: !thread.pinned }),
+          },
+        ]),
+    {
+      label: thread.archived ? "Restore from archive" : "Archive",
+      onSelect: () => onUpdate(thread, { archived: !thread.archived }),
+    },
+    {
+      label: "Delete",
+      danger: true,
+      separated: true,
+      // A running thread is stopped first, as with the row's own button.
+      disabled: thread.running,
+      onSelect: onDelete,
+    },
+  ];
   const actions = thread.running ? 2 : 3;
 
   if (title !== null) {
@@ -104,7 +141,7 @@ function ThreadRow({ thread, active, onSelect, onDelete, onUpdate }: ThreadRowPr
   }
 
   return (
-    <li className="group/thread relative">
+    <li className="group/thread relative" onContextMenu={(event) => openMenu(event, menu())}>
       <button
         type="button"
         onClick={onSelect}
@@ -113,7 +150,7 @@ function ThreadRow({ thread, active, onSelect, onDelete, onUpdate }: ThreadRowPr
         className={`flex h-8 w-full items-center gap-2 rounded-md pr-2 pl-8 text-left text-[13px] ${
           active ? "bg-hover text-fg" : "text-dim hover:bg-hover hover:text-fg"
         }`}
-        title={`${thread.title} · ${thread.providerLabel} · ${thread.model}\nDouble-click to rename`}
+        title={`${thread.title} · ${thread.providerLabel} · ${thread.model}\nDouble-click to rename; right-click for more`}
       >
         {thread.pinned ? <PinIcon className="-ml-5 h-3 w-3 text-faint" /> : null}
         <span className="min-w-0 flex-1 truncate">{thread.title}</span>
@@ -170,6 +207,7 @@ function ThreadRow({ thread, active, onSelect, onDelete, onUpdate }: ThreadRowPr
 
 export function Sidebar(props: SidebarProps) {
   const { projects, threads, selection } = props;
+  const openMenu = useContextMenu();
   const newThreadKeys = useShortcut("newThread");
   const paletteKeys = useShortcut("commandPalette");
   const [collapsed, setCollapsed] = useState(loadCollapsed);
@@ -243,12 +281,45 @@ export function Sidebar(props: SidebarProps) {
           const open = !collapsed.includes(project.id);
           return (
             <section key={project.id} className="mb-1">
-              <div className="group/project relative">
+              <div
+                className="group/project relative"
+                onContextMenu={(event) =>
+                  openMenu(event, [
+                    {
+                      label: "New thread",
+                      onSelect: () => props.onSelect({ kind: "draft", projectId: project.id }),
+                    },
+                    ...(builtIn
+                      ? []
+                      : [
+                          {
+                            label: "Add folders…",
+                            onSelect: () => props.onAddProjectFolders(project),
+                          },
+                        ]),
+                    { label: "Open in editor", onSelect: () => props.onOpenProject(project) },
+                    ...(builtIn
+                      ? []
+                      : [
+                          {
+                            label: "Remove project",
+                            danger: true,
+                            separated: true,
+                            onSelect: () => props.onRemoveProject(project),
+                          },
+                        ]),
+                  ])
+                }
+              >
                 <button
                   type="button"
                   onClick={() => toggleProject(project.id)}
                   aria-expanded={open}
-                  title={builtIn ? "Threads that are not tied to a project folder" : project.path}
+                  title={
+                    builtIn
+                      ? "Threads that are not tied to a project folder"
+                      : projectFolders(project).join("\n")
+                  }
                   className="flex h-8 w-full items-center gap-1.5 rounded-md pr-14 pl-1.5 text-left text-[13px] font-medium hover:bg-hover"
                 >
                   <ChevronRightIcon

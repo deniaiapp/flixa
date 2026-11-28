@@ -46,10 +46,12 @@ type SandboxPolicy =
 export function codexPolicy(
   level: ApprovalLevel,
   cwd: string,
+  /** The project's additional folders: writable wherever the workspace is. */
+  extraPaths: readonly string[] = [],
 ): { approvalPolicy: AskForApproval; sandboxPolicy: SandboxPolicy } {
   const workspaceWrite: SandboxPolicy = {
     type: "workspaceWrite",
-    writableRoots: [cwd],
+    writableRoots: [cwd, ...extraPaths],
     networkAccess: false,
     excludeTmpdirEnvVar: false,
     excludeSlashTmp: false,
@@ -679,7 +681,11 @@ export class CodexProvider implements Provider {
     } catch (error) {
       throw new Error(`${errorMessage(error)}${this.stderrTail()}`, { cause: error });
     }
-    const { approvalPolicy, sandboxPolicy } = codexPolicy(thread.approval, project.path);
+    const { approvalPolicy, sandboxPolicy } = codexPolicy(
+      thread.approval,
+      project.path,
+      project.extraPaths,
+    );
     const model = thread.model === "default" ? undefined : thread.model;
 
     let codexThreadId = context.state.codexThreadId;
@@ -703,6 +709,12 @@ export class CodexProvider implements Provider {
         cwd: project.path,
         model,
         approvalPolicy,
+        // Codex is told where it starts; the project's other folders it has to be told of.
+        ...(project.extraPaths?.length
+          ? {
+              developerInstructions: `This project also includes these folders, which you may read and change like the working directory: ${project.extraPaths.join(", ")}`,
+            }
+          : {}),
       });
       codexThreadId = started.thread.id;
       this.loadedThreads.add(codexThreadId);

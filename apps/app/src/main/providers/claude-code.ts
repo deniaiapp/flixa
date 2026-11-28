@@ -367,6 +367,7 @@ export class ClaudeCodeProvider implements Provider {
         prompt: context.images.length === 0 ? context.prompt : imagePrompt(context),
         options: {
           cwd: project.path,
+          additionalDirectories: project.extraPaths,
           resume: sessionId,
           model: thread.model === "default" ? undefined : thread.model,
           ...(isEffort(thread.effort) ? { effort: thread.effort } : {}),

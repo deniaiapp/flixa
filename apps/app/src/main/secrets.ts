@@ -22,8 +22,9 @@ export class Secrets {
     this.path = join(root, "secrets.json");
   }
 
-  get encryptionAvailable(): boolean {
-    return safeStorage.isEncryptionAvailable();
+  /** Whether keys are encrypted with the OS keychain, or kept in the user-only file. */
+  encryptionAvailable(): Promise<boolean> {
+    return safeStorage.isAsyncEncryptionAvailable();
   }
 
   async get(name: SecretName): Promise<string | null> {
@@ -31,20 +32,34 @@ export class Secrets {
     if (!entry) {
       return null;
     }
+    if (!entry.encrypted) {
+      return entry.value;
+    }
     try {
-      return entry.encrypted
-        ? safeStorage.decryptString(Buffer.from(entry.value, "base64"))
-        : entry.value;
+      // Also reads what the synchronous `encryptString` of earlier versions wrote.
+      const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(
+        Buffer.from(entry.value, "base64"),
+      );
+      if (shouldReEncrypt) {
+        // The keychain's key was rotated: save the value again under the new one.
+        await this.set(name, result).catch(() => undefined);
+      }
+      return result;
     } catch {
       return null;
     }
   }
 
   async set(name: SecretName, value: string): Promise<void> {
-    const file = await this.read();
-    file.values[name] = this.encryptionAvailable
-      ? { encrypted: true, value: safeStorage.encryptString(value).toString("base64") }
+    // Encrypt first: the file is read and written back without a pause in between.
+    const entry = (await this.encryptionAvailable())
+      ? {
+          encrypted: true,
+          value: (await safeStorage.encryptStringAsync(value)).toString("base64"),
+        }
       : { encrypted: false, value };
+    const file = await this.read();
+    file.values[name] = entry;
     await this.write(file);
   }
 

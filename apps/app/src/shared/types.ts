@@ -134,9 +134,22 @@ export interface FlixaUsage {
 export interface Project {
   id: string;
   name: string;
-  /** Absolute workspace folder. */
+  /**
+   * Absolute workspace folder: where agents start, and what git, `@` mentions, snapshots and
+   * "Open in editor" look at.
+   */
   path: string;
+  /**
+   * More folders the project's agents may read and change, as absolute paths. They work
+   * from `path` and reach these by their full paths.
+   */
+  extraPaths?: string[];
   createdAt: number;
+}
+
+/** Every folder of a project: the main one first. */
+export function projectFolders(project: Project): string[] {
+  return [project.path, ...(project.extraPaths ?? [])];
 }
 
 /**

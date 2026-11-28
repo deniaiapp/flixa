@@ -32,9 +32,17 @@ async function readProjectInstructions(workspaceRoot: string): Promise<string | 
 }
 
 /** System prompt for the providers that run Flixa's own tools (Flixa, Anthropic API). */
-export async function buildAgentInstructions(workspaceRoot: string): Promise<string> {
+export async function buildAgentInstructions(
+  workspaceRoot: string,
+  extraPaths: readonly string[] = [],
+): Promise<string> {
   const environment = [
     `Workspace root: ${workspaceRoot}`,
+    ...(extraPaths.length > 0
+      ? [
+          `Additional folders of this project (also part of the workspace; use absolute paths for them): ${extraPaths.join(", ")}`,
+        ]
+      : []),
     `Platform: ${process.platform} (${process.arch})`,
     `Shell: ${process.platform === "win32" ? "PowerShell" : (process.env["SHELL"] ?? "/bin/sh")}`,
     `Today: ${new Date().toISOString().slice(0, 10)}`,

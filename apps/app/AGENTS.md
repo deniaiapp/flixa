@@ -17,6 +17,15 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
   (`src/shared/types.ts`). It is not in `projects.json`; `Store.getProject` resolves it to
   the `scratch` folder in the app data folder, so look projects up through it, not through
   `listProjects`. The renderer lists it ahead of the saved projects (`sidebarProjects`).
+- A project's additional folders are `Project.extraPaths` (`projectFolders` gives all of
+  them, the main one first). Each provider passes them on in its own way: `additionalRoots`
+  of the tool host (Flixa, API keys), `additionalDirectories` (Claude Code), the sandbox's
+  `writableRoots` (Codex), the file guard's roots (ACP). `path` stays the working directory.
+  `setProjectFolders` reorders them; a new main folder goes through `moveStoredThread`
+  (agents' threads restart there, snapshots of the old folder are dropped).
+- Context menus: `useContextMenu()` (`components/ContextMenu.tsx`) opens the window's one
+  menu at the pointer from `onContextMenu`. A menu repeats what the row's buttons do; it is
+  never the only way to do something that cannot be found otherwise.
 - Keyboard shortcuts: `src/shared/keybindings.ts` lists the actions (`KEY_ACTIONS`) with
   their defaults and reads a key press as a binding (`Mod+Shift+N`). `Settings.keybindings`
   holds only the user's changes. To add a shortcut, add it to `KEY_ACTIONS` and to

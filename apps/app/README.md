@@ -53,6 +53,15 @@ Details:
 - Chromium spellcheck is off, because it downloads dictionaries from Google.
 - The renderer is sandboxed (context isolation, no Node.js), gets no browser permissions,
   and cannot navigate away from the app.
+- A project can have more than one folder. Pick several in the folder dialog, or use **Add
+  folder** on a project's new-thread screen. Agents start in the main folder and may read
+  and change the others as well; git, `@` mentions, snapshots, and "Open in editor" use the
+  main folder only. Removing a folder from a project does not touch the folder. Right-click a
+  folder there to move it or to make it the main folder; with a new main folder, agents'
+  threads of the project start a new session in it (carrying the conversation as text) and
+  the changes of earlier turns can no longer be shown or restored.
+- Right-click a thread in the sidebar to rename, pin, archive or delete it, and a project
+  to start a thread, add folders, open it in the editor, or remove it.
 - A thread needs no project: "No project" in the sidebar starts one without picking a
   folder. Those threads share a `scratch` folder in the app data folder as their working
   folder, so files an agent writes there are seen by the next such thread.

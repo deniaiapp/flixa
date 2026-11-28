@@ -30,6 +30,17 @@ describe("codexPolicy", () => {
       sandboxPolicy: { type: "dangerFullAccess" },
     });
   });
+
+  it("lets Codex write in the project's other folders wherever it may write in the workspace", () => {
+    expect(codexPolicy("safe", "/p", ["/q", "/r"]).sandboxPolicy).toMatchObject({
+      type: "workspaceWrite",
+      writableRoots: ["/p", "/q", "/r"],
+    });
+    expect(codexPolicy("manual", "/p", ["/q"]).sandboxPolicy).toEqual({
+      type: "readOnly",
+      networkAccess: false,
+    });
+  });
 });
 
 describe("CODEX_PRIVACY_CONFIG", () => {
