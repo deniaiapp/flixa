@@ -42,7 +42,11 @@ import {
   type ResponsesProviderKind,
 } from "../../utils/agent";
 import { createUpstreamTimeout, type UpstreamTimeout } from "../../utils/agent/upstream";
-import { publicErrorMessage, publicUpstreamErrorResponse } from "../../utils/agent/publicError";
+import {
+  logUpstreamError,
+  publicErrorMessage,
+  publicUpstreamErrorResponse,
+} from "../../utils/agent/publicError";
 
 const router = new Hono<{
   Variables: {
@@ -957,6 +961,11 @@ async function proxyResponsesUpstream(options: {
       status: response.status,
       bodyLength: errorBody.length,
     });
+    logUpstreamError(
+      { endpoint: "responses", provider: providerName, model, userId: auth.userId },
+      response.status,
+      errorBody,
+    );
     await releaseReservedUsage(auth);
     return publicUpstreamErrorResponse(response.status, errorBody);
   }
@@ -1917,6 +1926,11 @@ router.post("/agent/chat/completions", validateAgentRequest, validateAgentAuth, 
           return await createAnthropicChatFailoverResponse(auth, requestId, body, hasToolResult);
         }
 
+        logUpstreamError(
+          { endpoint: "chat.completions", provider: providerName, model, userId: auth.userId },
+          response.status,
+          errorBody,
+        );
         await releaseReservedUsage(auth);
         return publicUpstreamErrorResponse(response.status, errorBody);
       }
@@ -2476,6 +2490,16 @@ router.post(
       if (!response.ok) {
         const errorBody = await response.text();
         upstreamTimeout.dispose();
+        logUpstreamError(
+          {
+            endpoint: "responses.compact",
+            provider: clientResult.providerName,
+            model: body.model,
+            userId: auth.userId,
+          },
+          response.status,
+          errorBody,
+        );
         await releaseReservedUsage(auth);
         return publicUpstreamErrorResponse(response.status, errorBody);
       }

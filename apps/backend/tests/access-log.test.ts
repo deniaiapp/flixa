@@ -65,6 +65,34 @@ describe("accessLog", () => {
     assert.notEqual(outgoing, undefined);
     assert.ok(!outgoing!.includes("key="));
   });
+
+  test("adds the error type and code to a 5xx status line", async () => {
+    const lines: string[] = [];
+    const originalLog = console.log;
+    console.log = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+
+    const app = new Hono();
+    app.use("*", accessLog);
+    app.get("/v1/fail", (c) =>
+      c.json({ error: { message: "x", type: "server_error", code: "missing_provider_key" } }, 500),
+    );
+    app.get("/v1/denied", (c) => c.json({ error: { type: "permission_error" } }, 403));
+
+    try {
+      assert.equal((await app.request("/v1/fail")).status, 500);
+      assert.equal((await app.request("/v1/denied")).status, 403);
+    } finally {
+      console.log = originalLog;
+    }
+
+    const failed = lines.find((line) => line.startsWith("--> GET /v1/fail"));
+    assert.ok(failed?.includes("500"));
+    assert.ok(failed?.endsWith("type=server_error code=missing_provider_key"));
+    const denied = lines.find((line) => line.startsWith("--> GET /v1/denied"));
+    assert.ok(denied && !denied.includes("type="));
+  });
 });
 
 describe("logErrorResponses", () => {

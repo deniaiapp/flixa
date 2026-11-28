@@ -75,6 +75,28 @@ function parseUpstreamErrorIdentifiers(rawBody: string): {
   return {};
 }
 
+const MAX_LOGGED_UPSTREAM_BODY_LENGTH = 2_000;
+
+/**
+ * Logs an upstream non-2xx response on the server. The client only gets the
+ * sanitized body, so this line is the one place the provider's reason is kept.
+ */
+export function logUpstreamError(
+  context: { endpoint: string; provider: string; model: string; userId?: string },
+  status: number,
+  rawBody: string,
+): void {
+  const body = rawBody.replace(/\s+/g, " ").trim();
+  const preview =
+    body.length > MAX_LOGGED_UPSTREAM_BODY_LENGTH
+      ? `${body.slice(0, MAX_LOGGED_UPSTREAM_BODY_LENGTH)}... [truncated]`
+      : body;
+  console.error(
+    `[Upstream error] endpoint=${context.endpoint} provider=${context.provider} model=${context.model} status=${status}` +
+      `${context.userId ? ` user=${context.userId}` : ""} body=${preview || "(empty)"}`,
+  );
+}
+
 /** Replaces an upstream non-2xx body with a sanitized JSON error. */
 export function publicUpstreamErrorResponse(status: number, rawBody: string): Response {
   return Response.json(publicErrorBody(status, parseUpstreamErrorIdentifiers(rawBody)), { status });
