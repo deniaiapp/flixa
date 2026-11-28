@@ -45,6 +45,7 @@ import { LicensesPanel, loadLicenses } from "./LicensesPanel";
 import { Picker } from "./Picker";
 import { ProviderLogo } from "./ProviderLogo";
 import { TopBar } from "./TopBar";
+import { UpdateCheckRow } from "./UpdateCheckRow";
 import { describeUsage, useFlixaUsage } from "./UsageMeter";
 
 const TAB_KEY = "flixa.settings.tab";
@@ -1190,7 +1191,8 @@ export function SettingsView(props: {
             Flixa App has <strong>no telemetry</strong>: no analytics, usage tracking, crash
             reporting, or update pings. Threads and settings stay in this computer's app data
             folder. The app only talks to the providers you use and opens links you click in your
-            browser.
+            browser. It looks for a newer version only when you click{" "}
+            <strong>Check for updates</strong> below.
           </p>
           <div className="flex flex-wrap gap-2">
             <button
@@ -1225,6 +1227,7 @@ export function SettingsView(props: {
               <dt className="text-dim">License</dt>
               <dd>MIT</dd>
             </dl>
+            <UpdateCheckRow onError={onError} />
           </Section>
         ) : null}
       </>

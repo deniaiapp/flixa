@@ -46,6 +46,7 @@ import type { CodexProvider } from "./providers/codex";
 import type { FlixaProvider } from "./providers/flixa";
 import type { ProviderRegistry } from "./providers/registry";
 import { chromiumNoticesFile, loadLicenses } from "./licenses";
+import { checkForUpdate } from "./updates";
 import { moveStoredThread, rewindStoredThread, stateForNewProvider } from "./rewind";
 import type { RunManager } from "./runs";
 import type { Secrets } from "./secrets";
@@ -280,6 +281,7 @@ export function registerIpc(deps: IpcDependencies): void {
         throw new Error(failure);
       }
     },
+    checkForUpdate: () => checkForUpdate(app.getVersion()),
     listEditors: async () => listEditors(),
     openProjectIn: async (projectId, editorId) => {
       assertString(projectId, "projectId");

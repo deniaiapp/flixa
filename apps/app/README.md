@@ -24,7 +24,9 @@ MIT licensed. No telemetry.
 
 The app collects nothing. There is no analytics, usage tracking, crash reporting, error
 reporting, or auto-update ping, and `pnpm test` fails if such a package or call is added
-(`scripts/check-no-telemetry.mjs`).
+(`scripts/check-no-telemetry.mjs`). The app does not update itself and does not look for
+updates by itself: **Settings → About → Check for updates** asks GitHub when you click it,
+and links to the release page when there is a newer version.
 
 Network traffic is limited to what you ask for:
 
@@ -34,6 +36,7 @@ Network traffic is limited to what you ask for:
 | API-key threads and models         | That provider only (`api.anthropic.com`, `api.openai.com`, `generativelanguage.googleapis.com`, `openrouter.ai`, or your server) |
 | Codex, Claude Code, ACP            | Whatever that agent itself calls                                                                                                 |
 | You open the pull requests         | GitHub, through your own GitHub CLI (`gh`) and its sign-in; the app holds no GitHub token                                        |
+| You click **Check for updates**    | `api.github.com`: one anonymous read of the repository's public release list; no version, identifier, or token is sent           |
 | You click a link                   | Your default browser                                                                                                             |
 
 Details:

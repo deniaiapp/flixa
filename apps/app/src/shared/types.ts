@@ -598,6 +598,20 @@ export interface LicenseList {
   chromiumNotices: boolean;
 }
 
+/** What "Check for updates" found. */
+export interface UpdateCheck {
+  /** The installed version. */
+  current: string;
+  /** The newest release that is newer than the installed one; null when there is none. */
+  latest: {
+    version: string;
+    /** The release's page on GitHub, where its installers are. */
+    url: string;
+    /** ISO date; empty when GitHub gave none. */
+    publishedAt: string;
+  } | null;
+}
+
 export type ProviderStatus =
   | { state: "ready"; detail?: string }
   | { state: "signed_out"; detail?: string }

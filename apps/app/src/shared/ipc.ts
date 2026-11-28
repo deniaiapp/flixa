@@ -20,6 +20,7 @@ import type {
   Thread,
   ThreadEvent,
   ThreadSummary,
+  UpdateCheck,
 } from "./types";
 
 export interface AppInfo {
@@ -74,6 +75,11 @@ export interface AppApi {
   openChromiumLicenses(): Promise<void>;
   /** Show the folder that holds threads, settings, and attachments in the file manager. */
   openDataFolder(): Promise<void>;
+  /**
+   * Ask GitHub whether a newer release exists. Only for the user's own click: the app
+   * never checks by itself, and nothing is downloaded or installed.
+   */
+  checkForUpdate(): Promise<UpdateCheck>;
   /** The file manager plus the editors found on PATH. */
   listEditors(): Promise<EditorInfo[]>;
   /** Open a project folder in the file manager (`file-manager`) or an editor. */
@@ -181,6 +187,7 @@ export const INVOKE_METHODS = [
   "openDataFolder",
   "listLicenses",
   "openChromiumLicenses",
+  "checkForUpdate",
   "listEditors",
   "openProjectIn",
   "getSettings",

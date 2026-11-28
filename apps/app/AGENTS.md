@@ -99,6 +99,11 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
   its dependencies. `src/main/licenses.ts` reads it for the Licenses tab
   (`components/LicensesPanel.tsx`). A package shipped some other way must be added to the
   script by hand.
+- `src/main/updates.ts` — the update check of **Settings → About**: one anonymous request
+  for the repository's release list (`app-v*` tags), run only by the user's click
+  (`checkForUpdate`, `components/UpdateCheckRow.tsx`). It links to the release page and
+  downloads nothing. Never call it at startup or on a timer, and send nothing about the
+  installation with it.
 - `src/main/store.ts` / `secrets.ts` — JSON files and `safeStorage`-encrypted keys in the
   app data folder.
 

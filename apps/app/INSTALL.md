@@ -51,8 +51,10 @@ AppImages need FUSE 2 (`libfuse2` on Debian and Ubuntu). Without it, run the fil
 
 ## Updating
 
-The app does not update itself and never checks for updates. To update, install a newer
-release over the one you have; your threads, projects and settings stay.
+The app does not update itself and never checks for updates by itself. **Settings → About
+→ Check for updates** asks GitHub for a newer release when you click it (versions after
+0.1.0-beta.2) and links to its page. To update, install a newer release over the one you
+have; your threads, projects and settings stay.
 
 ## Removing
 
@@ -109,7 +111,9 @@ AppImage には FUSE 2（Debian / Ubuntu では `libfuse2`）が必要です。�
 
 ## アップデートと削除
 
-アプリは自動更新せず、更新の確認もしません。新しいリリースを上書きインストールすれば、
+アプリは自動更新せず、自分から更新を確認することもありません。**Settings → About → Check for
+updates** を押したときだけ GitHub に新しいリリースを問い合わせ、あればそのページへのリンクを
+表示します（0.1.0-beta.2 より後のバージョン）。新しいリリースを上書きインストールすれば、
 スレッド・プロジェクト・設定はそのまま残ります。削除は通常のアプリと同じです。データは
 **Settings → About → Open the data folder** で開くフォルダにあり、消すとスレッド・設定・保存した
 API キーも消えます。
