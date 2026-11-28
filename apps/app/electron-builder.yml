@@ -40,6 +40,8 @@ nsis:
   allowToChangeInstallationDirectory: true
 linux:
   category: Development
+  # The package name (`@deniai/flixa-app`) is not a file name the AppImage can use.
+  executableName: flixa-app
   target:
     - target: AppImage
       arch:
