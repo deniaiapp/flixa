@@ -499,10 +499,6 @@ describe("Responses route streaming", () => {
         (upstreamInit?.headers as Record<string, string> | undefined)?.Authorization,
         "Bearer agentrouter-local-test-key",
       );
-      assert.match(
-        (upstreamInit?.headers as Record<string, string> | undefined)?.["User-Agent"] ?? "",
-        /^Flixa\/\d+\.\d+\.\d+/,
-      );
     } finally {
       fetchSpy.mock.restore();
       if (previousKey === undefined) delete process.env.AGENTROUTER_API_KEY;

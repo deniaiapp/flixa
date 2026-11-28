@@ -4,6 +4,7 @@ import { agentRouter } from "./routes/v1/agent";
 import { deniRouter } from "./routes/v1/deni";
 import { modelsRouter } from "./routes/v1/models";
 import { adminLookupRouter } from "./routes/admin/lookup";
+import { adminLogsRouter } from "./routes/admin/logs";
 import { adminRulesRouter } from "./routes/admin/rules";
 import { adminAuthRouter } from "./routes/admin/auth";
 import { adminAuth } from "./middleware/adminAuth";
@@ -28,12 +29,11 @@ function isAccessLogEnabled(): boolean {
 }
 
 // Middleware
-if (isAccessLogEnabled()) {
-  app.use("*", accessLog);
-}
+const accessLogEnabled = isAccessLogEnabled();
+app.use("*", (c, next) => accessLog(c, next, accessLogEnabled));
 app.use("*", cors());
-// Detailed error-response dumps are for local debugging; production relies on
-// the access log's status line.
+// Detailed error-response dumps are for local debugging. The admin logs view
+// keeps only error metadata in both development and production.
 if (process.env.NODE_ENV !== "production") {
   app.use("*", logErrorResponses);
 }
@@ -48,6 +48,7 @@ app.get("/health", (c) => {
 app.use("/admin/login", adminLoginRateLimitMiddleware());
 app.use("/admin/*", adminAuth);
 app.route("/admin", adminAuthRouter);
+app.route("/admin", adminLogsRouter);
 app.route("/admin", adminLookupRouter);
 app.route("/admin", adminRulesRouter);
 

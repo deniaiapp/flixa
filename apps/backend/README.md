@@ -137,14 +137,27 @@ When `AGENTROUTER_API_KEY` is set, `openai/gpt-6.2-astra` and `openai/gpt-6.2-so
 
 `FLIXA_UPSTREAM_TIMEOUT_MS` is an upstream connect/idle timeout. Streaming
 requests refresh it whenever a chunk arrives, so a healthy long-running stream
-is not cut off by total duration. Set it to `0` to disable it. Access logs and
-allowed client-signal console logs can be disabled independently in production;
-the in-memory client-signal lookup ring buffer remains available.
-Access logs, HTTP error logs, and client-signal logs include a redacted API key
-fingerprint (`deni_xxxx…yyyy`) from `Authorization: Bearer` or `x-api-key`; the
-full secret is never written. Admin lookup can filter on that fingerprint.
+is not cut off by total duration. Set it to `0` to disable it.
 `FLIXA_USAGE_FINALIZE_ASYNC=true` returns token-metered responses without waiting
 for settlement. The estimated usage remains reserved until settlement completes.
+
+### Admin logs
+
+After signing in at `/admin/login`, use `/admin/logs` to view:
+
+- **API errors:** recent `/v1` responses with status `400` or higher. Filter by
+  time range, path, status, and error code. Entries include the method, path
+  (without its query string), status, duration, and short error identifiers.
+  Request headers, API keys, and response bodies are not stored in this view.
+- **Client signals:** client access decisions with summarized headers under
+  “Show headers.” Filter by time range, path, outcome, or user ID.
+
+Each view has its own in-memory buffer of 2,000 entries per instance by default.
+Restarting the backend clears them. `ACCESS_LOG_ENABLED=false` and
+`CLIENT_SIGNAL_ALLOWED_LOG_ENABLED=false` reduce console output without turning
+these buffers off. `/admin/lookup` redirects to the Client signals view; the
+protected `/admin/lookup/api` endpoint remains available for existing scripts,
+including filtering by redacted API key fingerprint.
 
 ### Database
 
@@ -289,7 +302,7 @@ client sent the request (`utils/deni/clientSignal.ts`):
   `legacy_update_required` and `missing_rejected`.
 - **Plus, Pro, and Pro for Teams:** any client may call the API, including
   external apps built on the AI SDK. These requests are logged with the
-  `plan_allowed` outcome in `/admin/lookup`.
+  `plan_allowed` outcome in the Client signals view at `/admin/logs`.
 - **Every plan:** existing bans and admin silent-ban rules still apply, and
   banned accounts keep getting the generic `403 service_unavailable` message,
   which does not say why. If the

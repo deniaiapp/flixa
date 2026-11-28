@@ -15,7 +15,7 @@ import { isAuthDisabledMode } from "../../utils/authMode";
 export const adminAuthRouter = new Hono();
 
 function safeNextPath(raw: string | undefined): string {
-  if (!raw) return "/admin/lookup";
+  if (!raw) return "/admin/logs";
   try {
     // Allow only relative /admin paths (no open redirect).
     const path = decodeURIComponent(raw);
@@ -30,7 +30,7 @@ function safeNextPath(raw: string | undefined): string {
   } catch {
     // ignore
   }
-  return "/admin/lookup";
+  return "/admin/logs";
 }
 
 adminAuthRouter.get("/login", async (c) => {
@@ -58,9 +58,9 @@ adminAuthRouter.post("/login", async (c) => {
   if (isAuthDisabledMode()) {
     const contentType = (c.req.header("content-type") || "").toLowerCase();
     if (contentType.includes("application/json")) {
-      return c.json({ ok: true, next: "/admin/lookup" });
+      return c.json({ ok: true, next: "/admin/logs" });
     }
-    return c.redirect("/admin/lookup", 302);
+    return c.redirect("/admin/logs", 302);
   }
 
   const password = process.env.ADMIN_PASSWORD;
@@ -72,7 +72,7 @@ adminAuthRouter.post("/login", async (c) => {
   const contentType = c.req.header("content-type") || "";
   let username = "";
   let pass = "";
-  let nextRaw = "/admin/lookup";
+  let nextRaw = "/admin/logs";
 
   if (contentType.includes("application/json")) {
     const body = await c.req.json<{

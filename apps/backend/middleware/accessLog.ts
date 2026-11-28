@@ -1,5 +1,6 @@
-import { Context, Next } from "hono";
+import type { Context, Next } from "hono";
 import { redactApiKeyFromRequestHeaders } from "../utils/deni/auth";
+import { recordHttpErrorLog } from "../utils/httpErrorLog";
 
 function requestPath(c: Context): string {
   const url = c.req.url;
@@ -15,51 +16,84 @@ function requestUserId(c: Context): string | undefined {
 }
 
 const IDENTIFIER_PATTERN = /^[a-z0-9_.-]{1,64}$/i;
+const MAX_ERROR_JSON_BYTES = 16 * 1024;
+const NO_IDENTIFIERS = { type: null, code: null };
 
-/**
- * `type=` / `code=` of a 5xx JSON error body, so the status line says which
- * failure it was (`missing_provider_key`, an upstream `server_error`, ...).
- */
-async function serverErrorExtras(c: Context): Promise<string[]> {
-  if (c.res.status < 500) return [];
-  const contentType = c.res.headers.get("content-type")?.toLowerCase() ?? "";
-  if (!contentType.includes("application/json")) return [];
+function identifier(value: unknown): string | null {
+  return typeof value === "string" && IDENTIFIER_PATTERN.test(value) ? value : null;
+}
 
+/** Read only small JSON error responses, leaving the original response untouched. */
+async function errorIdentifiers(
+  response: Response,
+): Promise<{ type: string | null; code: string | null }> {
+  if (!response.headers.get("content-type")?.toLowerCase().includes("application/json")) {
+    return NO_IDENTIFIERS;
+  }
+
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   try {
-    const parsed = (await c.res.clone().json()) as { error?: unknown; type?: unknown };
+    reader = response.clone().body?.getReader();
+    if (!reader) return NO_IDENTIFIERS;
+
+    const decoder = new TextDecoder();
+    let bytes = 0;
+    let body = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > MAX_ERROR_JSON_BYTES) {
+        // A tee branch's cancellation can wait for the original body to be read.
+        void reader.cancel().catch(() => {});
+        return NO_IDENTIFIERS;
+      }
+      body += decoder.decode(value, { stream: true });
+    }
+    const parsed = JSON.parse(body + decoder.decode()) as { error?: unknown } | null;
     const error = (parsed?.error && typeof parsed.error === "object" ? parsed.error : parsed) as {
       type?: unknown;
       code?: unknown;
-    };
-    const extras: string[] = [];
-    for (const key of ["type", "code"] as const) {
-      const value = error?.[key];
-      if (typeof value === "string" && IDENTIFIER_PATTERN.test(value)) {
-        extras.push(`${key}=${value}`);
-      }
-    }
-    return extras;
+    } | null;
+    return { type: identifier(error?.type), code: identifier(error?.code) };
   } catch {
-    return [];
+    return NO_IDENTIFIERS;
+  } finally {
+    reader?.releaseLock();
   }
 }
 
 /**
- * Request access log. Outside production it includes a redacted API key
- * fingerprint when present (Bearer / x-api-key), never the full secret.
+ * Keep API error metadata for the admin view even with console access logs off.
+ * Outside production, console logs can also show a redacted API key fingerprint.
  */
-export async function accessLog(c: Context, next: Next): Promise<void> {
+export async function accessLog(c: Context, next: Next, logToConsole = true): Promise<void> {
   const method = c.req.method;
-  const path = requestPath(c);
+  const path = c.req.path;
+  const consolePath = logToConsole ? requestPath(c) : path;
   const startedAt = Date.now();
 
-  console.log(`<-- ${method} ${path}`);
+  if (logToConsole) console.log(`<-- ${method} ${consolePath}`);
   await next();
+
+  const status = c.res.status;
+  const durationMs = Date.now() - startedAt;
+  const isApiError = status >= 400 && (path === "/v1" || path.startsWith("/v1/"));
+  const { type, code } =
+    isApiError || (logToConsole && status >= 500) ? await errorIdentifiers(c.res) : NO_IDENTIFIERS;
+
+  if (isApiError) {
+    recordHttpErrorLog({ method, path: path.slice(0, 512), status, durationMs, type, code });
+  }
+  if (!logToConsole) return;
 
   const extras: string[] = [];
   const userId = requestUserId(c);
   if (userId) extras.push(`user=${userId}`);
-  extras.push(...(await serverErrorExtras(c)));
+  if (status >= 500) {
+    if (type) extras.push(`type=${type}`);
+    if (code) extras.push(`code=${code}`);
+  }
 
   if (process.env.NODE_ENV !== "production") {
     const apiKey = redactApiKeyFromRequestHeaders(c.req.raw.headers);
@@ -67,5 +101,5 @@ export async function accessLog(c: Context, next: Next): Promise<void> {
   }
 
   const extra = extras.length > 0 ? ` ${extras.join(" ")}` : "";
-  console.log(`--> ${method} ${path} ${c.res.status} ${Date.now() - startedAt}ms${extra}`);
+  console.log(`--> ${method} ${consolePath} ${status} ${durationMs}ms${extra}`);
 }

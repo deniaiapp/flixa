@@ -37,6 +37,8 @@ export type ClientSignalLogQuery = {
   outcome?: string;
   path?: string;
   allowed?: boolean;
+  /** Inclusive lower bound, as an ISO timestamp. */
+  since?: string;
   limit?: number;
 };
 
@@ -81,9 +83,8 @@ function clampLimit(limit: number | undefined): number {
 }
 
 /**
- * Record a client-signal decision: keep every entry in the ring buffer and
- * console-log it unless the allowed-log switch suppresses this non-blocking
- * outcome.
+ * Record each decision with its headers in the ring buffer. Print only a
+ * one-line summary unless the allowed-log switch suppresses the outcome.
  */
 export function recordClientSignalLog(
   input: Omit<ClientSignalLogEntry, "id" | "at" | "apiKey"> & {
@@ -115,7 +116,6 @@ export function recordClientSignalLog(
       entry.apiKey && process.env.NODE_ENV !== "production" ? ` key=${entry.apiKey}` : "";
     console.log(
       `[ClientSignal] ${entry.outcome} client=${entry.client ?? "none"} user=${entry.userId}${keyPart} ${entry.method} ${entry.path}`,
-      entry.headers,
     );
   }
 
@@ -141,6 +141,9 @@ export function queryClientSignalLogs(query: ClientSignalLogQuery = {}): ClientS
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i]!;
 
+    if (query.since && entry.at < query.since) {
+      continue;
+    }
     if (userId && !entry.userId.toLowerCase().includes(userId)) {
       continue;
     }

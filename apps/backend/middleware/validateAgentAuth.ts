@@ -175,7 +175,7 @@ const EXTERNAL_CLIENT_MIN_TIER = "plus";
  * client; silent-ban rules and existing bans still apply to every plan.
  *
  * Every request records a client-signal log (console + in-memory ring buffer
- * for /admin/lookup). Legacy AI SDK User-Agents (`ai/…`, `ai-sdk…`) from
+ * for /admin/logs). Legacy AI SDK User-Agents (`ai/…`, `ai-sdk…`) from
  * Free/Go get a soft "please update" response without banning — typically
  * outdated Flixa clients.
  */

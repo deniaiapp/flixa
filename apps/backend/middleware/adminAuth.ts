@@ -272,7 +272,7 @@ function loginRedirect(c: Context): Response {
     // keep path only
   }
   const safeNext =
-    next.startsWith("/admin") && !next.startsWith("/admin/login") ? next : "/admin/lookup";
+    next.startsWith("/admin") && !next.startsWith("/admin/login") ? next : "/admin/logs";
   return c.redirect(`/admin/login?next=${encodeURIComponent(safeNext)}`, 302);
 }
 

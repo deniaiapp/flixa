@@ -429,7 +429,7 @@ function renderRulesPage(): string {
     <div>
       <h1>Silent Ban Rules</h1>
       <div class="meta" style="margin-top:0.35rem">
-        <a href="/admin/lookup">← Client signal lookup</a>
+        <a href="/admin/logs">← Logs</a>
         · match → count hits → ban after N requests (silent)
         · session login ·
         <a href="/admin/logout">Log out</a>

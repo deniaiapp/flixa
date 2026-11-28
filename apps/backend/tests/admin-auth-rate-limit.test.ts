@@ -33,7 +33,7 @@ function app() {
   hono.use("/admin/login", adminLoginRateLimitMiddleware());
   hono.use("/admin/*", adminAuth);
   hono.post("/admin/login", (c) => c.json({ login: true }));
-  hono.get("/admin/lookup", (c) => c.json({ protected: true }));
+  hono.get("/admin/logs", (c) => c.json({ protected: true }));
   hono.get("/admin/rules", (c) => c.json({ protected: true }));
   return hono;
 }
@@ -47,9 +47,9 @@ function request(hono: Hono, path: string, options: RequestInit = {}, ip = "203.
 test("Basic auth shares the form login limit across admin routes", async () => {
   const hono = app();
   const headers = { Authorization: `Basic ${btoa("admin:wrong")}`, Accept: "application/json" };
-  assert.equal((await request(hono, "/admin/lookup", { headers })).status, 401);
+  assert.equal((await request(hono, "/admin/logs", { headers })).status, 401);
   assert.equal((await request(hono, "/admin/rules", { headers })).status, 401);
-  const blocked = await request(hono, "/admin/lookup", { headers });
+  const blocked = await request(hono, "/admin/logs", { headers });
   assert.equal(blocked.status, 429);
   assert.ok(Number(blocked.headers.get("retry-after")) > 0);
   assert.equal((await request(hono, "/admin/login", { method: "POST" })).status, 429);
@@ -70,7 +70,7 @@ test("forged IP headers cannot reset the login bucket or bypass allowlist", asyn
   }
   process.env.ADMIN_IP_ALLOWLIST = "192.0.2.1";
   assert.equal(
-    (await request(hono, "/admin/lookup", { headers: { "x-forwarded-for": "192.0.2.1" } })).status,
+    (await request(hono, "/admin/logs", { headers: { "x-forwarded-for": "192.0.2.1" } })).status,
     403,
   );
 });
@@ -78,11 +78,11 @@ test("forged IP headers cannot reset the login bucket or bypass allowlist", asyn
 test("valid sessions still work after the credential attempt limit is reached", async () => {
   process.env.RATE_LIMIT_ADMIN_LOGIN_MAX = "1";
   const hono = app();
-  const response = await request(hono, "/admin/lookup", {
+  const response = await request(hono, "/admin/logs", {
     headers: { Authorization: `Basic ${btoa(`admin:${env.ADMIN_PASSWORD}`)}` },
   });
   assert.equal(response.status, 200);
   const cookie = response.headers.get("set-cookie")!.split(";")[0];
   assert.equal((await request(hono, "/admin/login", { method: "POST" })).status, 429);
-  assert.equal((await request(hono, "/admin/lookup", { headers: { Cookie: cookie } })).status, 200);
+  assert.equal((await request(hono, "/admin/logs", { headers: { Cookie: cookie } })).status, 200);
 });

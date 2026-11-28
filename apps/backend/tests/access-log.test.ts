@@ -3,6 +3,7 @@ import { afterEach, describe, test } from "node:test";
 import { Hono } from "hono";
 import { accessLog } from "../middleware/accessLog";
 import { logErrorResponses } from "../middleware/logErrorResponses";
+import { queryHttpErrorLogs } from "../utils/httpErrorLog";
 
 const rawKey = "deni_abcdefghijklmnopqrstuvwxyz012345";
 
@@ -92,6 +93,25 @@ describe("accessLog", () => {
     assert.ok(failed?.endsWith("type=server_error code=missing_provider_key"));
     const denied = lines.find((line) => line.startsWith("--> GET /v1/denied"));
     assert.ok(denied && !denied.includes("type="));
+  });
+
+  test("retains HTTP error metadata without buffering an oversized JSON body", async () => {
+    const app = new Hono();
+    app.use("*", (c, next) => accessLog(c, next, false));
+    const body = { error: { message: "x".repeat(32_768), code: "large_error" } };
+    app.get("/v1/oversized-error", (c) => c.json(body, 502));
+
+    const response = await app.request("/v1/oversized-error");
+    assert.equal(response.status, 502);
+    assert.deepEqual(await response.json(), body);
+    const [entry] = queryHttpErrorLogs({ path: "/v1/oversized-error" });
+    assert.partialDeepStrictEqual(entry, {
+      path: "/v1/oversized-error",
+      method: "GET",
+      status: 502,
+      type: null,
+      code: null,
+    });
   });
 });
 

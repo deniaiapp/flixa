@@ -12,7 +12,15 @@ describe("clientSignalLog", () => {
     clearClientSignalLogs();
   });
 
-  test("records entries and returns newest first", () => {
+  test("logs one-line summaries and retains detailed entries newest first", (t) => {
+    const log = t.mock.method(console, "log", () => {});
+    const previous = process.env.CLIENT_SIGNAL_ALLOWED_LOG_ENABLED;
+    process.env.CLIENT_SIGNAL_ALLOWED_LOG_ENABLED = "true";
+    t.after(() => {
+      if (previous === undefined) delete process.env.CLIENT_SIGNAL_ALLOWED_LOG_ENABLED;
+      else process.env.CLIENT_SIGNAL_ALLOWED_LOG_ENABLED = previous;
+    });
+
     recordClientSignalLog({
       userId: "user-a",
       path: "/v1/agent/chat/completions",
@@ -20,7 +28,7 @@ describe("clientSignalLog", () => {
       client: "codex",
       allowed: true,
       outcome: "allowed",
-      headers: { "user-agent": "codex_cli_rs/1.0" },
+      headers: { "user-agent": "codex_cli_rs/1.0", originator: null },
     });
     recordClientSignalLog({
       userId: "user-b",
@@ -32,10 +40,20 @@ describe("clientSignalLog", () => {
       headers: { "user-agent": "curl/8" },
     });
 
+    assert.deepEqual(
+      log.mock.calls.map((call) => call.arguments),
+      [
+        ["[ClientSignal] allowed client=codex user=user-a POST /v1/agent/chat/completions"],
+        ["[ClientSignal] missing_rejected client=none user=user-b POST /v1/messages"],
+      ],
+    );
+
     const all = queryClientSignalLogs({ limit: 10 });
     assert.equal(all.length, 2);
     assert.equal(all[0]!.userId, "user-b");
+    assert.deepEqual(all[0]!.headers, { "user-agent": "curl/8" });
     assert.equal(all[1]!.userId, "user-a");
+    assert.deepEqual(all[1]!.headers, { "user-agent": "codex_cli_rs/1.0", originator: null });
     assert.equal(getClientSignalLogStats().count, 2);
   });
 
