@@ -49,36 +49,40 @@ describe("resolveCli", () => {
 });
 
 describe("readCmdShim", () => {
-  it("finds the script a pnpm shim runs, relative to the shim, and its NODE_PATH", () => {
-    const root = tempDir();
-    const bin = join(root, "bin");
-    const pkg = join(root, "global", "v11", "abc", "node_modules", "@openai", "codex", "bin");
-    mkdirSync(bin, { recursive: true });
-    mkdirSync(pkg, { recursive: true });
-    const script = join(pkg, "codex.js");
-    writeFileSync(script, "");
-    const shim = join(bin, "codex.cmd");
-    writeFileSync(
-      shim,
-      [
-        "@SETLOCAL",
-        "@IF NOT DEFINED NODE_PATH (",
-        '  @SET "NODE_PATH=C:\\store\\a\\node_modules;C:\\store\\b\\node_modules"',
-        ") ELSE (",
-        '  @SET "NODE_PATH=C:\\store\\a\\node_modules;C:\\store\\b\\node_modules;%NODE_PATH%"',
-        ")",
-        '@IF EXIST "%~dp0\\node.exe" (',
-        '  "%~dp0\\node.exe"  "%~dp0\\..\\global\\v11\\abc\\node_modules\\@openai\\codex\\bin\\codex.js" %*',
-        ") ELSE (",
-        '  node  "%~dp0\\..\\global\\v11\\abc\\node_modules\\@openai\\codex\\bin\\codex.js" %*',
-        ")",
-      ].join("\r\n"),
-    );
-    expect(readCmdShim(shim)).toEqual({
-      script,
-      nodePath: "C:\\store\\a\\node_modules;C:\\store\\b\\node_modules",
-    });
-  });
+  // A `.cmd` shim and the backslash paths in it only exist on Windows.
+  it.runIf(process.platform === "win32")(
+    "finds the script a pnpm shim runs, relative to the shim, and its NODE_PATH",
+    () => {
+      const root = tempDir();
+      const bin = join(root, "bin");
+      const pkg = join(root, "global", "v11", "abc", "node_modules", "@openai", "codex", "bin");
+      mkdirSync(bin, { recursive: true });
+      mkdirSync(pkg, { recursive: true });
+      const script = join(pkg, "codex.js");
+      writeFileSync(script, "");
+      const shim = join(bin, "codex.cmd");
+      writeFileSync(
+        shim,
+        [
+          "@SETLOCAL",
+          "@IF NOT DEFINED NODE_PATH (",
+          '  @SET "NODE_PATH=C:\\store\\a\\node_modules;C:\\store\\b\\node_modules"',
+          ") ELSE (",
+          '  @SET "NODE_PATH=C:\\store\\a\\node_modules;C:\\store\\b\\node_modules;%NODE_PATH%"',
+          ")",
+          '@IF EXIST "%~dp0\\node.exe" (',
+          '  "%~dp0\\node.exe"  "%~dp0\\..\\global\\v11\\abc\\node_modules\\@openai\\codex\\bin\\codex.js" %*',
+          ") ELSE (",
+          '  node  "%~dp0\\..\\global\\v11\\abc\\node_modules\\@openai\\codex\\bin\\codex.js" %*',
+          ")",
+        ].join("\r\n"),
+      );
+      expect(readCmdShim(shim)).toEqual({
+        script,
+        nodePath: "C:\\store\\a\\node_modules;C:\\store\\b\\node_modules",
+      });
+    },
+  );
 
   it("returns null when the shim names no script that exists", () => {
     const dir = tempDir();
