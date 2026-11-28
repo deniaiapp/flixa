@@ -303,6 +303,52 @@ describe("runAgentLoop", () => {
   });
 });
 
+describe("input that arrives while the turn runs", () => {
+  test("joins the conversation after a step's tool results", async () => {
+    const waiting: unknown[] = [];
+    const { options, events, requests } = setup(
+      [
+        streamedTurn({ calls: [{ id: "c1", name: "Read", args: { file_path: "notes.txt" } }] }),
+        streamedTurn({ text: "Done, in French." }),
+      ],
+      {
+        pendingInput: () => waiting.splice(0),
+        // Sent while the tool runs.
+        beforeToolCall: async () => {
+          waiting.push({ role: "user", content: "Answer in French." });
+          return null;
+        },
+      },
+    );
+
+    const result = await runAgentLoop(options);
+
+    expect(result.stopReason).toBe("completed");
+    expect(requests).toHaveLength(2);
+    const secondInput = requests[1]!.body["input"] as Array<Record<string, unknown>>;
+    expect(secondInput.at(-2)).toMatchObject({ type: "function_call_output", call_id: "c1" });
+    expect(secondInput.at(-1)).toEqual({ role: "user", content: "Answer in French." });
+    expect(events.filter((event) => event.type === "input_added")).toEqual([
+      { type: "input_added", items: [{ role: "user", content: "Answer in French." }] },
+    ]);
+  });
+
+  test("keeps a turn going that was about to end", async () => {
+    const waiting: unknown[] = [{ role: "user", content: "One more thing." }];
+    const { options, requests } = setup(
+      [streamedTurn({ text: "First answer." }), streamedTurn({ text: "Second answer." })],
+      { pendingInput: () => waiting.splice(0) },
+    );
+
+    const result = await runAgentLoop(options);
+
+    expect(result.finalText).toBe("Second answer.");
+    expect(result.steps).toBe(2);
+    const secondInput = requests[1]!.body["input"] as Array<Record<string, unknown>>;
+    expect(secondInput.at(-1)).toEqual({ role: "user", content: "One more thing." });
+  });
+});
+
 describe("a tool call that is still being written", () => {
   test("is reported when it begins and when its title is known, before it starts", async () => {
     const args = JSON.stringify({ file_path: "notes.txt", content: "x".repeat(5000) });

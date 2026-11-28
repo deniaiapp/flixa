@@ -88,6 +88,8 @@ export type AgentEvent =
   | { type: "tool_output"; call: AgentToolCall; output: string }
   | ({ type: "tool_call_finished" } & FinishedToolCall)
   | { type: "step_finished"; step: number; results: FinishedToolCall[] }
+  /** Items from `pendingInput` joined the conversation; the next model request has them. */
+  | { type: "input_added"; items: ResponseItem[] }
   | { type: "usage"; usage: ResponseUsage }
   | {
       type: "compacted";
@@ -134,6 +136,12 @@ export interface AgentLoopOptions {
   maxOutputTokens?: number;
   /** Local compaction before a step when the input reaches the threshold (0 disables). */
   compaction?: { thresholdTokens: number; generate?: SummaryGenerator };
+  /**
+   * Input items (user messages) that arrived while the turn runs. Asked after each step's
+   * tool results and when the model stops calling tools; what it returns is added to the
+   * conversation, and a turn that was about to end goes on with it.
+   */
+  pendingInput?: () => readonly unknown[];
 }
 
 export type AgentStopReason = "completed" | "max_steps" | "cancelled";
@@ -172,6 +180,17 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
   let reasoningText = "";
   let lastUsage: ResponseUsage | undefined;
   let step = 0;
+
+  /** Add what `pendingInput` has to the conversation. False when it had nothing. */
+  const takePendingInput = async (): Promise<boolean> => {
+    const added = (options.pendingInput?.() ?? []).filter(isRecord);
+    if (added.length === 0) {
+      return false;
+    }
+    items = [...items, ...added];
+    await emit({ type: "input_added", items: added });
+    return true;
+  };
 
   const finish = async (
     stopReason: AgentStopReason,
@@ -273,6 +292,10 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
       });
 
       if (calls.length === 0) {
+        // A message sent while the model wrote its answer is answered in the same turn.
+        if (await takePendingInput()) {
+          continue;
+        }
         return await finish("completed", turn.text.trim() || buildFallbackText(toolResults));
       }
 
@@ -315,6 +338,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
         ];
       }
       await emit({ type: "step_finished", step, results: stepResults });
+      await takePendingInput();
     }
 
     return await finish("max_steps", buildFallbackText(toolResults));

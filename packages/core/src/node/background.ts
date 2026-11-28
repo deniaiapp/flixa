@@ -44,10 +44,22 @@ interface BackgroundProcess {
   startedAt: Date;
 }
 
+export interface BackgroundProcessManagerOptions {
+  /** Called after a process starts or exits. */
+  onChange?: () => void;
+  /**
+   * Kill what still runs when this Node.js process exits. Defaults to true; a client that
+   * keeps many managers and calls `killAll` itself turns it off.
+   */
+  killOnExit?: boolean;
+}
+
 export class BackgroundProcessManager {
   private readonly processes = new Map<string, BackgroundProcess>();
   private nextId = 1;
   private exitHandlerRegistered = false;
+
+  constructor(private readonly options: BackgroundProcessManagerOptions = {}) {}
 
   start(command: string, cwd: string): BackgroundStartResult {
     if (this.countRunning() >= MAX_RUNNING) {
@@ -102,6 +114,7 @@ export class BackgroundProcessManager {
       this.finalize(entry, -1, `\n${error instanceof Error ? error.message : String(error)}`);
     }
 
+    this.options.onChange?.();
     return { id, pid: entry.pid };
   }
 
@@ -178,6 +191,7 @@ export class BackgroundProcessManager {
       appendOutput(entry, extraOutput);
     }
     this.pruneFinished();
+    this.options.onChange?.();
   }
 
   // Keep at most MAX_FINISHED finished entries, dropping the oldest ones.
@@ -199,7 +213,7 @@ export class BackgroundProcessManager {
   }
 
   private ensureExitHandler(): void {
-    if (this.exitHandlerRegistered) {
+    if (this.exitHandlerRegistered || this.options.killOnExit === false) {
       return;
     }
     this.exitHandlerRegistered = true;

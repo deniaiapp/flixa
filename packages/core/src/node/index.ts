@@ -3,6 +3,7 @@ export {
   backgroundProcesses,
   BackgroundProcessManager,
   type BackgroundListEntry,
+  type BackgroundProcessManagerOptions,
   type BackgroundReadResult,
   type BackgroundStartResult,
 } from "./background";
