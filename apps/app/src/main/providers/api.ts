@@ -247,7 +247,9 @@ export class ApiProvider implements Provider {
     private readonly secrets: Secrets,
     private readonly baseUrl: () => Promise<string>,
     /** The user's own answers to "does this model reason?", keyed by `effortKey`. */
-    private readonly reasoningOverrides: () => Promise<Partial<Record<string, boolean>>> = async () => ({}),
+    private readonly reasoningOverrides: () => Promise<
+      Partial<Record<string, boolean>>
+    > = async () => ({}),
   ) {
     this.label = BUILTIN_PROVIDER_LABELS[id];
     this.spec = SPECS[id];

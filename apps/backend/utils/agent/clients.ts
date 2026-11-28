@@ -42,7 +42,7 @@ function getAgentRouterClient(apiKey: string): OpenAI {
     agentRouterClient = new OpenAI({
       baseURL: process.env.AGENTROUTER_BASE_URL || "https://agentrouter.org/v1",
       apiKey,
-      defaultHeaders: { "User-Agent": AGENTROUTER_USER_AGENT, "originator": "codex-tui" },
+      defaultHeaders: { "User-Agent": AGENTROUTER_USER_AGENT, originator: "codex-tui" },
     });
   }
   return agentRouterClient;
