@@ -477,6 +477,16 @@ describe("usage", () => {
     expect(getUsageSummary(withPool)).toEqual(payload.pool);
     expect(getRemainingPercent(getUsageSummary(withPool)!)).toBe(75);
 
+    // Servers that say which product spent what; a split with a part missing is not one.
+    const products = { chat: 100, flixa: 120, run: 30 };
+    const split = parseDeniUsageInfo({ ...payload, pool: { ...payload.pool, products } });
+    expect(getUsageSummary(split)?.products).toEqual(products);
+    const partial = parseDeniUsageInfo({
+      ...payload,
+      pool: { ...payload.pool, products: { chat: 100 } },
+    });
+    expect(getUsageSummary(partial)?.products).toBeUndefined();
+
     const withoutPool = parseDeniUsageInfo({ ...payload, pool: undefined });
     expect(withoutPool.pool).toBeUndefined();
     expect(getUsageSummary(withoutPool)).toEqual({

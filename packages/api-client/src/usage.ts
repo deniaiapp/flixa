@@ -28,6 +28,15 @@ export interface DeniUsagePool {
   used: number;
   remaining: number;
   periodEnd: string | null;
+  /** `used` by product, when the server reports it; the three add up to `used`. */
+  products?: DeniUsageProducts;
+}
+
+/** The pool's use by product, in usage units. */
+export interface DeniUsageProducts {
+  chat: number;
+  flixa: number;
+  run: number;
 }
 
 export interface DeniUsageInfo {
@@ -52,6 +61,7 @@ export interface UsageSummary {
   used: number;
   remaining: number | null;
   periodEnd: string | null;
+  products?: DeniUsageProducts;
 }
 
 export interface FetchUsageOptions extends FlixaRequestOptions {
@@ -108,12 +118,24 @@ function normalizePool(value: unknown): DeniUsagePool | undefined {
   if (limit === null || used === null) {
     return undefined;
   }
+  const products = normalizeProducts(value["products"]);
   return {
     limit,
     used,
     remaining: finiteNumber(value["remaining"]) ?? Math.max(limit - used, 0),
     periodEnd: stringOrNull(value["periodEnd"]),
+    ...(products ? { products } : {}),
   };
+}
+
+function normalizeProducts(value: unknown): DeniUsageProducts | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const chat = finiteNumber(value["chat"]);
+  const flixa = finiteNumber(value["flixa"]);
+  const run = finiteNumber(value["run"]);
+  return chat === null || flixa === null || run === null ? undefined : { chat, flixa, run };
 }
 
 /** Validate a usage payload, filling defaults for fields older servers omit. */

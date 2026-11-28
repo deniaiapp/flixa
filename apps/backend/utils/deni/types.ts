@@ -26,6 +26,8 @@ export interface DeniUsageInfo {
    * Usage is not split by model class; `usage` repeats it for older clients.
    */
   pool: {
+    /** `used` by product (Deni AI chat, Flixa, Deni Run), in usage units; they add up to it. */
+    products?: { chat: number; flixa: number; run: number };
     limit: number;
     used: number;
     remaining: number;
