@@ -138,7 +138,10 @@ from the repository root: `docker build -f apps/backend/Dockerfile .`
   `npm stage approve <stage-id>` with 2FA; ClawHub publishes are not staged.
 - `update-providers.yml` — daily models.dev refresh that bumps the CLI patch version and
   pushes a `cli-v*` tag.
-- `release-vscode.yml` — `vscode-v*` tags (secrets `VSCE_PAT`, `OVSX_PAT`).
+- `release-vscode.yml` — `vscode-v*` tags, or a manual run with "publish" ticked (secret
+  `VSCE_PAT`; Open VSX through trusted publishing, no secret).
+- Push release tags one at a time: GitHub starts no workflow when more than three tags are
+  pushed at once.
 - `release-zed.yml` — `zed-v*` tags (npm trusted publishing).
 - Never publish from a local machine, and never run `vsce publish`, `ovsx publish`, or
   `npm publish` by hand.

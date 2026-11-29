@@ -1,17 +1,25 @@
 name: Release VS Code extension
 
 # Packages apps/vscode and publishes it to the VS Code Marketplace and Open VSX when a
-# vscode-v<version> tag is pushed. The tag must match apps/vscode/package.json.
+# vscode-v<version> tag is pushed. The tag must match apps/vscode/package.json. Run by hand,
+# it only packages the VSIX, unless "publish" is ticked: then it publishes the version in
+# apps/vscode/package.json of the chosen branch (a version already published is skipped).
 #
-# Secrets:
-# - VSCE_PAT: Azure DevOps personal access token for the "deniai" Marketplace publisher
-# - OVSX_PAT: Open VSX access token for the "deniai" namespace
+# - VS Code Marketplace: secret VSCE_PAT, an Azure DevOps personal access token for the
+#   "deniai" publisher.
+# - Open VSX: trusted publishing (OIDC, no secret). This workflow file is registered as a
+#   trusted publisher at https://open-vsx.org/user-settings/trusted-publishers.
 
 on:
   push:
     tags:
       - "vscode-v*"
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish to the VS Code Marketplace and Open VSX
+        type: boolean
+        default: false
 
 concurrency:
   group: release-vscode
@@ -19,6 +27,8 @@ concurrency:
 
 permissions:
   contents: read
+  # Open VSX trusted publishing exchanges the job's OIDC token for a short-lived one.
+  id-token: write
 
 jobs:
   release:
@@ -57,18 +67,16 @@ jobs:
         run: pnpm run package
 
       - name: Publish to the VS Code Marketplace
-        if: github.ref_type == 'tag'
+        if: github.ref_type == 'tag' || inputs.publish
         working-directory: apps/vscode
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
-        run: pnpm exec vsce publish --packagePath flixa.vsix
+        run: pnpm exec vsce publish --packagePath flixa.vsix --skip-duplicate
 
       - name: Publish to Open VSX
-        if: github.ref_type == 'tag'
+        if: github.ref_type == 'tag' || inputs.publish
         working-directory: apps/vscode
-        env:
-          OVSX_PAT: ${{ secrets.OVSX_PAT }}
-        run: pnpm exec ovsx publish flixa.vsix
+        run: pnpm exec ovsx publish flixa.vsix --trusted-publishing --skip-duplicate
 
       - name: Upload the VSIX
         uses: actions/upload-artifact@v4
