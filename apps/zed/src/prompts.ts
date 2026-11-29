@@ -11,9 +11,14 @@ export const CHAT_SYSTEM_PROMPT = `You are Flixa, a helpful coding assistant run
 export const SLASH_HELP = `Available commands:
 /help — Show available slash commands
 /clear — Clear the current context
-/compact — Compact the current context window
+/compact [what to keep] — Compact the current context window
+/context — Show what the conversation's context holds
+/memory [project|user <note>] — Show or add memory notes (# note saves one to the project)
 /stop — Stop the running agent
 /agent — Switch to agent mode
 /chat — Switch to chat mode
 /model [model-id] — Show or set the model
-/approval [auto|safe|manual|all] — Show or set approval mode`;
+/approval [auto|safe|manual|all] — Show or set approval mode
+/init — Create or improve AGENTS.md for this project
+/review [what to look at] — Review the uncommitted changes
+Your own: a Markdown file name.md in .flixa/commands or .claude/commands (in the project or your home folder) is /name`;

@@ -7,7 +7,7 @@ import {
   waitForDeviceAuth,
 } from '@deniai/flixa-api-client';
 import {
-  compactConversation,
+  compactOnRequest,
   CORE_TOOLS,
   createResponsesSummarizer,
   estimateTokens,
@@ -22,8 +22,25 @@ import {
   type ToolApprovalRequest,
   type ToolCategory,
   type ToolResult,
+  resolveAgentCommand,
+  contextReport,
+  responsesContextParts,
+  toFunctionToolDefinition,
+  listAgentCommands,
 } from '@deniai/flixa-core';
-import { createNodeToolHost } from '@deniai/flixa-core/node';
+import {
+  buildProjectContext,
+  createNodeToolHost,
+  loadAgentFeatures,
+  loadCustomCommands,
+  loadToolGuards,
+  runMemoryCommand,
+  runStopHooks,
+  runUserPromptHooks,
+  saveMemoryShortcut,
+  withSubagents,
+  type SearchScope,
+} from '@deniai/flixa-core/node';
 import {
   FlixaApiError,
   getClientHeaders,
@@ -52,6 +69,58 @@ import {
 } from './reasoning.js';
 import { AGENT_SYSTEM_PROMPT, CHAT_SYSTEM_PROMPT, SLASH_HELP } from './prompts.js';
 
+/** The commands this agent answers itself; a prompt template cannot take their names. */
+const OWN_SLASH_COMMANDS = [
+  'help',
+  'clear',
+  'new',
+  'stop',
+  'agent',
+  'chat',
+  'model',
+  'approval',
+  'compact',
+];
+
+/** What this agent's own commands do, for the editor's command menu. */
+const OWN_COMMAND_DESCRIPTIONS: Readonly<Record<string, { description: string; hint?: string }>> = {
+  help: { description: 'Show available slash commands' },
+  clear: { description: 'Clear the current context' },
+  new: { description: 'Clear the current context' },
+  stop: { description: 'Stop the running agent' },
+  agent: { description: 'Switch to agent mode' },
+  chat: { description: 'Switch to chat mode' },
+  model: { description: 'Show or set the model', hint: 'model id' },
+  approval: { description: 'Show or set approval mode', hint: 'auto | safe | manual | all' },
+  compact: { description: 'Compact the current context window', hint: 'what to keep' },
+};
+
+/**
+ * The slash commands of a session, as the editor lists them: this agent's own, then the
+ * Flixa agent's (`/context`, `/memory`, `/init`, `/review`, and the user's own for the
+ * folder).
+ */
+export function availableCommands(cwd: string, scope?: SearchScope): acp.AvailableCommand[] {
+  const own = OWN_SLASH_COMMANDS.map((name) => ({
+    name,
+    description: OWN_COMMAND_DESCRIPTIONS[name]?.description ?? name,
+    hint: OWN_COMMAND_DESCRIPTIONS[name]?.hint,
+  }));
+  const agent = listAgentCommands(
+    loadCustomCommands(cwd, { ...scope, reserved: OWN_SLASH_COMMANDS }),
+    { compacts: false },
+  ).map((command) => ({
+    name: command.name,
+    description: command.description,
+    hint: command.argumentHint,
+  }));
+  return [...own, ...agent].map(({ name, description, hint }) => ({
+    name,
+    description,
+    ...(hint ? { input: { hint } } : {}),
+  }));
+}
+
 interface SessionState {
   cwd: string;
   additionalDirectories: string[];
@@ -61,6 +130,8 @@ interface SessionState {
   approvalMode: ApprovalMode;
   modeId: 'agent' | 'chat';
   pendingPrompt?: AbortController;
+  /** The message of the turn in progress, as sent to the model. */
+  latestPrompt?: string;
   promptCount: number;
   history: acp.SessionNotification[];
 }
@@ -106,7 +177,32 @@ export class FlixaAgent {
     };
   }
 
-  async newSession(params: acp.NewSessionRequest): Promise<acp.NewSessionResponse> {
+  /**
+   * Tell the editor a session's slash commands, for its command menu. After the request
+   * that made the session known to it has been answered, and not kept in the session's
+   * history: the list is read again each time.
+   */
+  private announceCommands(sessionId: string, cwd: string, client?: acp.AgentContext): void {
+    if (!client) {
+      return;
+    }
+    setTimeout(() => {
+      void client
+        .notify(acp.methods.client.session.update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'available_commands_update',
+            availableCommands: availableCommands(cwd),
+          },
+        } satisfies acp.SessionNotification)
+        .catch(() => undefined);
+    }, 0);
+  }
+
+  async newSession(
+    params: acp.NewSessionRequest,
+    client?: acp.AgentContext,
+  ): Promise<acp.NewSessionResponse> {
     if (!(await getApiKey())) {
       throw acp.RequestError.authRequired(
         { methodId: 'flixa-login' },
@@ -129,6 +225,7 @@ export class FlixaAgent {
     };
     this.sessions.set(sessionId, session);
     await this.persistSession(sessionId, session);
+    this.announceCommands(sessionId, session.cwd, client);
 
     return {
       sessionId,
@@ -149,18 +246,23 @@ export class FlixaAgent {
     for (const notification of session.history) {
       await client.notify(acp.methods.client.session.update, notification);
     }
+    this.announceCommands(params.sessionId, session.cwd, client);
     return {
       modes: getModes(session.modeId),
       configOptions: await this.getConfigOptions(session),
     };
   }
 
-  async resumeSession(params: acp.ResumeSessionRequest): Promise<acp.ResumeSessionResponse> {
+  async resumeSession(
+    params: acp.ResumeSessionRequest,
+    client?: acp.AgentContext,
+  ): Promise<acp.ResumeSessionResponse> {
     const session = await this.restoreSession(
       params.sessionId,
       params.cwd,
       params.additionalDirectories,
     );
+    this.announceCommands(params.sessionId, session.cwd, client);
     return {
       modes: getModes(session.modeId),
       configOptions: await this.getConfigOptions(session),
@@ -295,18 +397,65 @@ export class FlixaAgent {
     session.pendingPrompt = controller;
 
     try {
-      const slashResult = await this.handleSlashCommand(session, params, client, controller.signal);
-      if (slashResult) {
+      const typed = await promptBlocksToText(params.prompt, session);
+      // A command that stands for a prompt (/init, /review, the user's own) is sent as
+      // that prompt; this agent's own commands are answered here.
+      const command = resolveAgentCommand(
+        typed,
+        loadCustomCommands(session.cwd, { reserved: OWN_SLASH_COMMANDS }),
+        { compacts: false },
+      );
+      if (command?.kind === 'context') {
+        // What the next request would hold, by kind of content. Nothing is sent.
+        const agent = session.modeId === 'agent';
+        const parts = responsesContextParts({
+          items: session.input,
+          instructions: await this.systemPrompt(
+            agent ? AGENT_SYSTEM_PROMPT : CHAT_SYSTEM_PROMPT,
+            session,
+          ),
+          tools: agent ? CORE_TOOLS.map(toFunctionToolDefinition) : [],
+        });
+        await this.sendMessage(params.sessionId, client, contextReport(parts), 'agent');
+        return { stopReason: 'end_turn' };
+      }
+      // A quick note (`# use pnpm here`) or `/memory`: saved or shown, and nothing is sent.
+      const memory =
+        command?.kind === 'memory'
+          ? runMemoryCommand(command.args, session.cwd)
+          : saveMemoryShortcut(typed, session.cwd);
+      if (memory !== null) {
+        await this.sendMessage(params.sessionId, client, memory, 'agent');
+        return { stopReason: 'end_turn' };
+      }
+      if (
+        command?.kind !== 'prompt' &&
+        (await this.handleSlashCommand(session, params, client, controller.signal))
+      ) {
         return { stopReason: 'end_turn' };
       }
 
-      const promptText = await promptBlocksToText(params.prompt, session);
+      let promptText = command?.kind === 'prompt' ? command.prompt : typed;
       if (!promptText.trim()) {
         await this.sendMessage(params.sessionId, client, 'Please provide a text prompt.', 'agent');
         return { stopReason: 'end_turn' };
       }
 
+      // The user's UserPromptSubmit hooks see the message, and may refuse it or add to it.
+      const prepared = await runUserPromptHooks(
+        promptText,
+        loadToolGuards(session.cwd, params.sessionId),
+        controller.signal,
+        typed,
+      );
+      if (prepared.blockedReason) {
+        await this.sendMessage(params.sessionId, client, prepared.blockedReason, 'agent');
+        return { stopReason: 'end_turn' };
+      }
+      promptText = prepared.prompt;
+
       session.promptCount += 1;
+      session.latestPrompt = promptText;
       session.input.push({
         role: 'user',
         content: await this.buildUserPrompt(promptText, session),
@@ -315,6 +464,15 @@ export class FlixaAgent {
         session.modeId === 'chat'
           ? await this.runChatTurn(session, params.sessionId, client, controller.signal)
           : await this.runAgentTurn(session, params.sessionId, client, controller.signal);
+
+      // What the user's Stop hooks say is shown after the reply.
+      const notices = await runStopHooks(
+        loadToolGuards(session.cwd, params.sessionId),
+        controller.signal,
+      );
+      if (notices.length > 0) {
+        await this.sendMessage(params.sessionId, client, notices.join('\n'), 'agent');
+      }
 
       return {
         stopReason: 'end_turn',
@@ -339,6 +497,18 @@ export class FlixaAgent {
     this.sessions.get(params.sessionId)?.pendingPrompt?.abort();
   }
 
+  /**
+   * A system prompt with the project's context after it, as every Flixa client gives it:
+   * the instruction files of the folder hierarchy, a git snapshot, and commit guidance
+   * for a message that asks for a commit.
+   */
+  private async systemPrompt(base: string, session: SessionState): Promise<string> {
+    const context = await buildProjectContext(session.cwd, {
+      latestUserPrompt: session.latestPrompt,
+    });
+    return context ? `${base}\n\n${context}` : base;
+  }
+
   private async runChatTurn(
     session: SessionState,
     sessionId: string,
@@ -348,7 +518,7 @@ export class FlixaAgent {
     const result = await runAgentLoop({
       client: await getResponsesClient(),
       model: session.model,
-      instructions: CHAT_SYSTEM_PROMPT,
+      instructions: await this.systemPrompt(CHAT_SYSTEM_PROMPT, session),
       input: session.input,
       tools: [],
       host: this.createHost(session),
@@ -374,35 +544,53 @@ export class FlixaAgent {
   ): Promise<ResponseUsage | undefined> {
     const config = getConfig();
     const responsesClient = await getResponsesClient();
-    const result = await runAgentLoop({
-      client: responsesClient,
-      model: session.model,
-      instructions: AGENT_SYSTEM_PROMPT,
-      input: session.input,
-      tools: CORE_TOOLS,
-      host: this.createHost(session),
-      approval: session.approvalMode,
+    // What the user set up for the agent in this workspace, as in every Flixa client:
+    // skills, permission rules, and hooks.
+    const features = loadAgentFeatures(session.cwd, {
+      sessionId,
       requestApproval: (request) => this.requestToolPermission(session, sessionId, client, request),
-      reviewToolCall: (request) =>
-        reviewCommandSafety({
+    });
+    // With sub-agents: the Task tool, and the built-in and the user's own definitions.
+    const result = await runAgentLoop(
+      withSubagents(
+        {
           client: responsesClient,
           model: session.model,
-          command: typeof request.call.input.command === 'string' ? request.call.input.command : '',
-          reason: request.modelReason,
-          reasoningEffort: getAvailableReasoningEfforts(
-            session.model,
-            this.getModelDefinition(session.model)?.reasoningEfforts,
-          ).includes('low')
-            ? 'low'
-            : undefined,
+          instructions: [
+            await this.systemPrompt(AGENT_SYSTEM_PROMPT, session),
+            ...features.promptBlocks,
+          ].join('\n\n'),
+          input: session.input,
+          tools: [...CORE_TOOLS, ...features.tools],
+          host: this.createHost(session),
+          approval: session.approvalMode,
+          beforeToolCall: features.beforeToolCall,
+          afterToolCall: features.afterToolCall,
+          requestApproval: features.requestApproval,
+          reviewToolCall: (request) =>
+            reviewCommandSafety({
+              client: responsesClient,
+              model: session.model,
+              command:
+                typeof request.call.input.command === 'string' ? request.call.input.command : '',
+              reason: request.modelReason,
+              reasoningEffort: getAvailableReasoningEfforts(
+                session.model,
+                this.getModelDefinition(session.model)?.reasoningEfforts,
+              ).includes('low')
+                ? 'low'
+                : undefined,
+              signal,
+            }),
+          reasoningEffort: session.reasoningEffort,
           signal,
-        }),
-      reasoningEffort: session.reasoningEffort,
-      signal,
-      maxSteps: config.maxAgentIterations,
-      compaction: { thresholdTokens: config.compactTokenThreshold },
-      onEvent: (event) => this.handleAgentEvent(session, sessionId, client, event),
-    });
+          maxSteps: config.maxAgentIterations,
+          compaction: { thresholdTokens: config.compactTokenThreshold },
+          onEvent: (event) => this.handleAgentEvent(session, sessionId, client, event),
+        },
+        session.cwd,
+      ),
+    );
     session.input = result.items;
 
     if (result.stopReason === 'max_steps') {
@@ -567,7 +755,13 @@ export class FlixaAgent {
         await this.handleApprovalCommand(session, parsed.args, params.sessionId, client);
         return true;
       case 'compact':
-        await this.handleCompactCommand(session, params.sessionId, client, signal);
+        await this.handleCompactCommand(
+          session,
+          params.sessionId,
+          client,
+          signal,
+          parsed.args.join(' '),
+        );
         return true;
       default:
         await this.sendMessage(
@@ -653,19 +847,21 @@ export class FlixaAgent {
     sessionId: string,
     client: acp.AgentContext,
     signal: AbortSignal,
+    instructions: string,
   ): Promise<void> {
     if (session.input.length === 0) {
       await this.sendMessage(sessionId, client, 'Nothing to compact.', 'agent');
       return;
     }
     const before = estimateTokens(session.input);
-    const compacted = await compactConversation({
+    const compacted = await compactOnRequest({
       items: session.input,
       generate: createResponsesSummarizer({
         client: await getResponsesClient(),
         model: session.model,
         signal,
       }),
+      instructions,
     });
     if (signal.aborted) {
       return;

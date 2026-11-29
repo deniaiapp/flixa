@@ -66,8 +66,12 @@ test('loads and resumes a persisted session', async () => {
 
     expect(loaded.modes?.currentModeId).toBe('agent');
     expect(resumed.modes?.currentModeId).toBe('agent');
-    expect(updates).toHaveLength(1);
-    expect(updates[0]?.update.sessionUpdate).toBe('agent_message_chunk');
+    // The saved history is replayed; the session's commands follow, and are not history.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(updates.map((entry) => entry.update.sessionUpdate)).toEqual([
+      'agent_message_chunk',
+      'available_commands_update',
+    ]);
   } finally {
     globalThis.fetch = originalFetch;
     await rm(directory, { recursive: true, force: true });

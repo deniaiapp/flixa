@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, expect, test } from 'vitest';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type * as acp from '@agentclientprotocol/sdk/unstable';
-import { FlixaAgent, toAcpToolCall } from './agent.js';
+import { availableCommands, FlixaAgent, toAcpToolCall } from './agent.js';
 import { SessionStore, type PersistedSession } from './sessionStore.js';
 
 type Item = Record<string, unknown>;
@@ -14,11 +14,16 @@ const previousKey = process.env.FLIXA_API_KEY;
 
 beforeEach(async () => {
   directory = await mkdtemp(path.join(os.tmpdir(), 'flixa-zed-e2e-'));
+  // A home folder of the test's own: the rules, hooks and skills of the person running the
+  // tests are not the agent's here.
+  vi.stubEnv('HOME', path.join(directory, 'home'));
+  vi.stubEnv('USERPROFILE', path.join(directory, 'home'));
   originalFetch = globalThis.fetch;
   process.env.FLIXA_API_KEY = 'zed-test-key';
 });
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   globalThis.fetch = originalFetch;
   if (previousKey === undefined) {
     delete process.env.FLIXA_API_KEY;
@@ -153,11 +158,146 @@ test('runs one tool-using prompt through the ACP agent', async () => {
     'Glob',
     'LS',
     'Delete',
+    'Task',
   ]);
   const followUp = (requests[1]!.input as Item[]).filter(
     (item) => item.type === 'function_call_output',
   );
   expect(JSON.parse(String(followUp[1]!.output))).toMatchObject({ exit_code: 0 });
+});
+
+test('sends the prompt a slash command stands for, and answers its own commands itself', async () => {
+  await mkdir(path.join(directory, '.flixa', 'commands'), { recursive: true });
+  await writeFile(
+    path.join(directory, '.flixa', 'commands', 'greet.md'),
+    '---\ndescription: Greet\n---\nSay hello to $1.\n',
+  );
+  // A file cannot take the name of one of the agent's own commands.
+  await writeFile(path.join(directory, '.flixa', 'commands', 'help.md'), 'Not the help.');
+  const requests = mockFetch([
+    () => sseResponse([message('Hello, Zed.')], 'Hello, Zed.'),
+    () => sseResponse([message('No findings.')], 'No findings.'),
+  ]);
+  const agent = new FlixaAgent(new SessionStore(path.join(directory, 'sessions.json')));
+  const { client, updates } = createClient('allow');
+  const { sessionId } = await agent.newSession({ cwd: directory, mcpServers: [] });
+  const send = (text: string) =>
+    agent.prompt({ sessionId, prompt: [{ type: 'text', text }] }, client);
+
+  await writeFile(path.join(directory, 'AGENTS.md'), 'ZED-RULE: use tabs.');
+  await send('/greet Zed');
+  // The project's instruction file follows the agent's own prompt.
+  expect(String(requests[0]!.instructions)).toContain('You are Flixa');
+  expect(String(requests[0]!.instructions)).toContain('ZED-RULE: use tabs.');
+  expect(JSON.stringify(requests[0]!.input)).toContain('Say hello to Zed.');
+  // The workspace listing names the file; the message as typed is not sent.
+  expect(JSON.stringify(requests[0]!.input)).not.toContain('/greet Zed');
+
+  await send('/review only the tests');
+  const review = JSON.stringify(requests[1]!.input);
+  expect(review).toContain('Review the uncommitted changes in this workspace.');
+  expect(review).toContain('ARGUMENTS: only the tests');
+
+  // What the context holds is answered without a request.
+  await send('/context');
+  expect(requests).toHaveLength(2);
+  const report = String(((updates.at(-1) as Item).content as Item).text);
+  expect(report).toContain('| Part | Tokens | Share |');
+  expect(report).toContain('| Tool definitions |');
+  expect(report).toContain('| Your messages |');
+
+  // A quick note is saved to the project's instruction file; /memory shows it.
+  await send('# always use tabs');
+  expect(await readFile(path.join(directory, 'AGENTS.md'), 'utf8')).toContain('- always use tabs');
+  await send('/memory');
+  expect(String(((updates.at(-1) as Item).content as Item).text)).toContain('- always use tabs');
+  expect(requests).toHaveLength(2);
+
+  await send('/help');
+  expect(requests).toHaveLength(2);
+  const last = updates.at(-1) as Item;
+  expect(String((last.content as Item).text)).toContain('Available commands:');
+});
+
+test("applies the workspace's permission rules and offers its skills", async () => {
+  await mkdir(path.join(directory, '.flixa', 'skills', 'release'), { recursive: true });
+  await writeFile(
+    path.join(directory, '.flixa', 'settings.json'),
+    JSON.stringify({ permissions: { deny: ['Bash(rm:*)'] } }),
+  );
+  await writeFile(
+    path.join(directory, '.flixa', 'skills', 'release', 'SKILL.md'),
+    '---\ndescription: Cut a release\n---\nTag it.',
+  );
+  const requests = mockFetch([
+    () =>
+      sseResponse([
+        {
+          type: 'function_call',
+          call_id: 'call_rm',
+          name: 'Bash',
+          arguments: JSON.stringify({ command: 'rm -rf dist', reason: 'cleanup' }),
+        },
+      ]),
+    () => sseResponse([message('Left it.')], 'Left it.'),
+  ]);
+  const agent = new FlixaAgent(new SessionStore(path.join(directory, 'sessions.json')));
+  const { client, permissions } = createClient('allow');
+  const { sessionId } = await agent.newSession({ cwd: directory, mcpServers: [] });
+  await agent.prompt({ sessionId, prompt: [{ type: 'text', text: 'Clean up.' }] }, client);
+
+  // The rule stops the command before anyone is asked.
+  expect(permissions).toHaveLength(0);
+  expect(JSON.stringify(requests[1]!.input)).toContain('Denied by permission rule Bash(rm:*)');
+  expect(String(requests[0]!.instructions)).toContain('- release: Cut a release');
+  expect((requests[0]!.tools as Item[]).map((tool) => tool.name)).toContain('Skill');
+  // Sub-agents: the Task tool, and the definitions there are.
+  expect((requests[0]!.tools as Item[]).map((tool) => tool.name)).toContain('Task');
+  expect(String(requests[0]!.instructions)).toContain('- general-purpose:');
+});
+
+test("tells the editor a session's slash commands, its own and the agent's", async () => {
+  await mkdir(path.join(directory, '.flixa', 'commands'), { recursive: true });
+  await writeFile(
+    path.join(directory, '.flixa', 'commands', 'deploy.md'),
+    '---\ndescription: Deploy\nargument-hint: <env>\n---\nDeploy to $1.',
+  );
+  const commands = availableCommands(directory, {
+    home: path.join(directory, 'home'),
+    stopAt: directory,
+  });
+  expect(commands.map((command) => command.name)).toEqual([
+    'help',
+    'clear',
+    'new',
+    'stop',
+    'agent',
+    'chat',
+    'model',
+    'approval',
+    'compact',
+    'context',
+    'memory',
+    'init',
+    'review',
+    'deploy',
+  ]);
+  expect(commands.at(-1)).toEqual({
+    name: 'deploy',
+    description: 'Deploy',
+    input: { hint: '<env>' },
+  });
+  expect(commands[0]).toEqual({ name: 'help', description: 'Show available slash commands' });
+
+  // The list reaches the editor once the session is known to it.
+  const agent = new FlixaAgent(new SessionStore(path.join(directory, 'sessions.json')));
+  const { client, updates } = createClient('allow');
+  await agent.newSession({ cwd: directory, mcpServers: [] }, client);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const announced = updates.find((update) => update.sessionUpdate === 'available_commands_update');
+  expect(
+    ((announced as Item).availableCommands as Item[]).map((command) => command.name),
+  ).toContain('deploy');
 });
 
 test('a rejected permission reaches the model as a denied tool result', async () => {

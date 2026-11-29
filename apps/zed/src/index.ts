@@ -11,10 +11,10 @@ const agent = new FlixaAgent();
 acp
   .agent({ name: 'flixa' })
   .onRequest('initialize', (context) => agent.initialize(context.params))
-  .onRequest('session/new', (context) => agent.newSession(context.params))
+  .onRequest('session/new', (context) => agent.newSession(context.params, context.client))
   .onRequest('session/load', (context) => agent.loadSession(context.params, context.client))
   .onRequest('session/list', (context) => agent.listSessions(context.params))
-  .onRequest('session/resume', (context) => agent.resumeSession(context.params))
+  .onRequest('session/resume', (context) => agent.resumeSession(context.params, context.client))
   .onRequest('authenticate', (context) => agent.authenticate(context.params))
   .onRequest('logout', (context) => agent.logout(context.params))
   .onRequest('session/set_mode', (context) => agent.setSessionMode(context.params))
