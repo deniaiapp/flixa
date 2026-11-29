@@ -6,18 +6,18 @@ vitest, esbuild.
 
 ## Layout
 
-| Path                     | Package                              | Notes                                                                             |
-| ------------------------ | ------------------------------------ | --------------------------------------------------------------------------------- |
-| `apps/cli`               | `@deniai/flixa` (npm)                | Ink/commander CLI. See `apps/cli/AGENTS.md`.                                      |
-| `apps/vscode`            | `flixa` (Marketplace / Open VSX)     | Extension (CommonJS esbuild bundle). See `apps/vscode/AGENTS.md`.                 |
-| `apps/vscode/webview-ui` | `flixa-webview-ui` (private)         | React 19 + Vite + Tailwind 4 chat UI, built into `webview-ui/build` for the VSIX. |
-| `apps/zed`               | `@deniai/flixa-zed` (npm)            | ACP agent for Zed. ACP Registry metadata lives in `apps/zed/acp-registry/`.       |
-| `apps/openclaw-flixa`    | `@deniai/openclaw-flixa` (npm)       | OpenClaw CLI backend; its version follows `apps/cli/package.json`.                |
-| `apps/backend`           | `@deniai/flixa-backend` (private)    | Hono API at `flixa-api.deniai.app` (Docker image). See `apps/backend/AGENTS.md`.  |
-| `apps/app`               | `@deniai/flixa-app` (private)        | Flixa App (Electron): Flixa, Codex, Claude Code, API keys, ACP. No telemetry.     |
-| `packages/api-client`    | `@deniai/flixa-api-client` (private) | Shared API client. Consumed as TypeScript source and bundled into each app.       |
-| `packages/core`          | `@deniai/flixa-core` (private)       | Shared agent tools, tool hosts, approval policy, and agent loop. Bundled too.     |
-| `skills/flixa-ship`      | ClawHub skill                        | Published together with the CLI.                                                  |
+| Path                     | Package                              | Notes                                                                                      |
+| ------------------------ | ------------------------------------ | ------------------------------------------------------------------------------------------ |
+| `apps/cli`               | `@deniai/flixa` (npm)                | Ink/commander CLI. See `apps/cli/AGENTS.md`.                                               |
+| `apps/vscode`            | `flixa` (Marketplace / Open VSX)     | Extension (CommonJS esbuild bundle). See `apps/vscode/AGENTS.md`.                          |
+| `apps/vscode/webview-ui` | `flixa-webview-ui` (private)         | React 19 + Vite + Tailwind 4 chat UI, built into `webview-ui/build` for the VSIX.          |
+| `apps/zed`               | `@deniai/flixa-zed` (npm)            | ACP agent for Zed. ACP Registry metadata lives in `apps/zed/acp-registry/`.                |
+| `apps/openclaw-flixa`    | `@deniai/openclaw-flixa` (npm)       | OpenClaw CLI backend; its version follows `apps/cli/package.json`.                         |
+| `apps/backend`           | `@deniai/flixa-backend` (private)    | Hono API at `flixa-api.deniai.app` (Docker image). See `apps/backend/AGENTS.md`.           |
+| `apps/app`               | `@deniai/flixa-app` (private)        | Flixa App (Electron): Flixa, Codex, Claude Code, Antigravity, API keys, ACP. No telemetry. |
+| `packages/api-client`    | `@deniai/flixa-api-client` (private) | Shared API client. Consumed as TypeScript source and bundled into each app.                |
+| `packages/core`          | `@deniai/flixa-core` (private)       | Shared agent tools, tool hosts, approval policy, and agent loop. Bundled too.              |
+| `skills/flixa-ship`      | ClawHub skill                        | Published together with the CLI.                                                           |
 
 The webview UI stays nested under `apps/vscode` because the extension loads
 `webview-ui/build` relative to its own root and `vsce` packages only that directory.
@@ -84,6 +84,48 @@ from the repository root: `docker build -f apps/backend/Dockerfile .`
   AI SDK loop with the same tools.
 - Saved sessions with the old Cursor-style names are mapped by `migrateLegacyResponseItems`
   / `mapLegacyToolArguments` when replayed.
+- Slash commands of the Flixa agent are the same in every client. `commands.ts` has the
+  built-in ones (`/compact`, `/context`, `/init`, `/review`) and what a message does
+  (`resolveAgentCommand`: a prompt to send in its place, or `compact` / `context` for the
+  client to run); `node/commands.ts` reads the user's prompt templates
+  (`loadCustomCommands`: `.claude/commands` and `.flixa/commands` of the home folder and
+  of every folder down to the working one). A client keeps its own commands (`/model`,
+  `/help`) by passing their names as `reserved`. The app, the CLI, the extension and Zed
+  all resolve through it; none has a loader of its own.
+- The rest of what every client shares is in the same package:
+  - `compactOnRequest` (`compact.ts`): what `/compact` does, the last request included.
+  - `node/instructions.ts`: the project's context after a client's own system prompt
+    (`buildProjectContext`: `~/.flixa/AGENTS.md`, then `CLAUDE.md`, `AGENTS.md` and
+    `.claude/CLAUDE.md` of every folder down to the working one, a git snapshot, and commit
+    guidance for a message that asks for a commit).
+  - `context.ts`: what a conversation's context holds, by kind of content
+    (`responsesContextParts`), for `/context` and the app's context meter.
+  - `node/skills.ts`, `node/subagents.ts`, `node/hooks.ts`, `node/permissions.ts`,
+    `node/memory.ts`: the user's skills, sub-agent definitions, lifecycle hooks, permission
+    rules and memory notes, read from `.flixa` and `.claude` folders and settings (a
+    project's allow rules and hooks only with `FLIXA_TRUST_PROJECT_SETTINGS` /
+    `FLIXA_TRUST_PROJECT_HOOKS`).
+  - `node/features.ts`: `loadAgentFeatures(workspaceRoot)` gives a turn of `runAgentLoop`
+    all of it at once: `promptBlocks` and `tools` (the skills and the `Skill` tool),
+    `beforeToolCall` (deny rules, `PreToolUse` hooks, ask rules), `afterToolCall`
+    (`PostToolUse`), `requestApproval` (allow rules), `preparePrompt` (`UserPromptSubmit`)
+    and `finishTurn` (`Stop`). The app (Flixa and the API-key providers), the extension and Zed
+    use it; the CLI composes the same pieces with its own modes.
+  - `node/task.ts`: sub-agents. `withSubagents(loopOptions, workspaceRoot)` adds the `Task`
+    tool and names the definitions there are; a task runs as a `runAgentLoop` of its own
+    with the parent's client, host, mode and guards (`createSubagentRunner`), and the
+    client sees its tool calls but not its text. Used wherever a turn is one
+    `runAgentLoop` (the app's Flixa provider, the extension, Zed). The CLI and the app's
+    API-key providers run the same `Task` tool (`createTaskTool`) on their own loops.
+  - `node/memory.ts`: `/memory` (`runMemoryCommand`) and the one-line `# note`
+    (`saveMemoryShortcut`), which every client answers itself.
+  - Messages sent during a turn: `AgentLoopOptions.pendingInput`. The app, the CLI and
+    the extension feed it; Zed does not (a new prompt there replaces the running one).
+  - Loaders take a `SearchScope` (`home`, `stopAt`) so tests read nothing of the machine
+    they run on. A test of a client sets `HOME` and `USERPROFILE` to a folder of its own.
+- **Features of the Flixa agent live here, not in a client.** A client is the interface:
+  it lists, shows and asks. Before adding agent behavior to an app, add it to this package
+  with its tests, and call it from every client that can offer it.
 - Add vitest coverage in `packages/core/src/*.test.ts` for changes.
 
 ## Releases and CI
