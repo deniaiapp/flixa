@@ -1,6 +1,6 @@
 {
   "name": "@deniai/flixa-zed",
-  "version": "0.8.4",
+  "version": "0.10.0",
   "description": "Flixa ACP agent for Zed",
   "homepage": "https://deniai.app",
   "license": "MIT",
