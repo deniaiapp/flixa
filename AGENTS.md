@@ -142,7 +142,8 @@ from the repository root: `docker build -f apps/backend/Dockerfile .`
   `VSCE_PAT`; Open VSX through trusted publishing, no secret).
 - Push release tags one at a time: GitHub starts no workflow when more than three tags are
   pushed at once.
-- `release-zed.yml` — `zed-v*` tags (npm trusted publishing).
+- `release-zed.yml` — `zed-v*` tags or a manual run. Staged on npm like the CLI: live only
+  after `npm stage approve <stage-id>`.
 - Never publish from a local machine, and never run `vsce publish`, `ovsx publish`, or
   `npm publish` by hand.
 

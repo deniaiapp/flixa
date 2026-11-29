@@ -37,6 +37,6 @@ Tools, approval modes, and the agent loop come from `@deniai/flixa-core` (`packa
 
 ## Publish
 
-The ACP Registry entry is prepared in `acp-registry/flixa/` (inside `apps/zed`). Releases are published by the `Release Zed agent` workflow when a `zed-v*` tag is pushed.
+The ACP Registry entry is prepared in `acp-registry/flixa/` (inside `apps/zed`). Releases are staged on npm by the `Release Zed agent` workflow when a `zed-v*` tag is pushed, and go live when a maintainer approves them (`npm stage approve`).
 
 The registry submission uses the published package version and is ready to copy into the ACP Registry repository.
