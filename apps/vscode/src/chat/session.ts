@@ -19,6 +19,11 @@ export interface ChatMessage {
   activeSelection?: string;
   activeFilePath?: string;
   activeSelectionLabel?: string;
+  /**
+   * What the model gets in place of `content`, when the message is a slash command that
+   * stands for a prompt: the chat shows `/review`, the model reads the prompt.
+   */
+  prompt?: string;
   mentionedFiles?: ReferencedContextFile[];
 }
 
@@ -189,11 +194,14 @@ export class SessionManager {
             m.role === 'assistant' ||
             m.role === 'result' ||
             m.role === 'tool') &&
-          !(m.role === 'user' && isSlashCommandMessage(m.content)),
+          // The extension's own commands are not part of the conversation; one that
+          // stands for a prompt is.
+          !(m.role === 'user' && !m.prompt && isSlashCommandMessage(m.content)),
       )
       .map((m) => ({
         role: m.role as 'user' | 'assistant' | 'result' | 'tool',
         content: m.content,
+        prompt: m.prompt,
         results: m.results,
         tool_calls: m.tool_calls,
         toolResults: m.toolResults,

@@ -1,13 +1,16 @@
 import type { ModelMessage } from 'ai';
 import {
-  compactConversation,
+  compactOnRequest,
   createResponsesSummarizer,
+  DEFAULT_COMPACT_TOKEN_THRESHOLD,
+  estimateTokens,
   migrateLegacyResponseItems,
   type ResponsesClientConfig,
 } from '@deniai/flixa-core';
 import { log } from '../logger';
 
-export const DEFAULT_COMPACT_TOKEN_THRESHOLD = 200_000;
+// One size and one estimate for every Flixa client.
+export { DEFAULT_COMPACT_TOKEN_THRESHOLD, estimateTokens as estimateTokenCount };
 
 export function getCompactTokenThreshold(): number {
   try {
@@ -21,21 +24,6 @@ export function getCompactTokenThreshold(): number {
     // VS Code API unavailable (unit tests)
   }
   return DEFAULT_COMPACT_TOKEN_THRESHOLD;
-}
-
-/**
- * Rough token estimate: ~4 chars per token for mixed code/text.
- */
-export function estimateTokenCount(value: unknown): number {
-  try {
-    const serialized = typeof value === 'string' ? value : JSON.stringify(value ?? '');
-    if (!serialized) {
-      return 0;
-    }
-    return Math.ceil(serialized.length / 4);
-  } catch {
-    return 0;
-  }
 }
 
 function extractTextContent(content: unknown): string {
@@ -253,15 +241,18 @@ export async function compactInputWindow(options: {
   model: string;
   client: ResponsesClientConfig;
   signal?: AbortSignal;
+  /** What follows the command: `/compact keep the test names`. */
+  instructions?: string;
 }): Promise<{ input: unknown[]; tokensBefore: number; tokensAfter: number }> {
   log('[Flixa] compacting context locally', { items: options.input.length });
-  const result = await compactConversation({
+  const result = await compactOnRequest({
     items: options.input,
     generate: createResponsesSummarizer({
       client: options.client,
       model: options.model,
       signal: options.signal,
     }),
+    instructions: options.instructions,
   });
   return {
     input: result.items,

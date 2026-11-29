@@ -7,6 +7,11 @@ import type * as vscode from 'vscode';
 // Agent mode end to end: the panel drives the shared core loop against a mocked
 // /v1/agent/responses stream, with the core Node host standing in for the VS Code host.
 const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'flixa-vscode-agent-'));
+// A home folder of the test's own: the rules, hooks and skills of the person running the
+// tests are not the agent's here.
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'flixa-vscode-home-'));
+vi.stubEnv('HOME', home);
+vi.stubEnv('USERPROFILE', home);
 const disposable = { dispose() {} };
 const quickPicks: string[] = [];
 
@@ -97,6 +102,8 @@ beforeAll(async () => {
 afterAll(() => {
   globalThis.fetch = originalFetch;
   fs.rmSync(workspace, { recursive: true, force: true });
+  fs.rmSync(home, { recursive: true, force: true });
+  vi.unstubAllEnvs();
 });
 
 describe('agent mode on the shared loop', () => {
@@ -200,5 +207,182 @@ describe('agent mode on the shared loop', () => {
     ]);
     expect((messages[2]!.results as Item[]).every((result) => result.success === true)).toBe(true);
     expect(messages[3]!.content).toBe('Done.');
+  });
+  it("gives the agent the workspace's instructions, skills and permission rules", async () => {
+    fs.mkdirSync(path.join(workspace, '.flixa', 'skills', 'release'), { recursive: true });
+    fs.writeFileSync(path.join(workspace, 'AGENTS.md'), 'VSCODE-RULE: use tabs.');
+    fs.writeFileSync(
+      path.join(workspace, '.flixa', 'settings.json'),
+      JSON.stringify({ permissions: { deny: ['Bash(rm:*)'] } }),
+    );
+    fs.writeFileSync(
+      path.join(workspace, '.flixa', 'skills', 'release', 'SKILL.md'),
+      '---\ndescription: Cut a release\n---\nTag it.',
+    );
+    const state = new Map<string, unknown>();
+    const provider = new ChatViewProvider(
+      { fsPath: workspace } as vscode.Uri,
+      {
+        subscriptions: [],
+        globalState: {
+          get: (key: string) => state.get(key),
+          update: async (key: string, value: unknown) => void state.set(key, value),
+        },
+      } as unknown as vscode.ExtensionContext,
+      () => {},
+    );
+    const first = requests.length;
+    const asked = quickPicks.length;
+    replies.push(
+      streamed([
+        {
+          type: 'function_call',
+          call_id: 'call_rm',
+          name: 'Bash',
+          arguments: JSON.stringify({ command: 'rm -rf dist', reason: 'cleanup' }),
+        },
+      ]),
+      streamed(
+        [
+          {
+            type: 'message',
+            role: 'assistant',
+            content: [{ type: 'output_text', text: 'Left it.' }],
+          },
+        ],
+        'Left it.',
+      ),
+    );
+
+    await (
+      provider as unknown as { _handleUserMessage: (message: string) => Promise<void> }
+    )._handleUserMessage('Clean up');
+
+    const instructions = String(requests[first]!.instructions);
+    expect(instructions).toContain('VSCODE-RULE: use tabs.');
+    expect(instructions).toContain('- release: Cut a release');
+    expect((requests[first]!.tools as Item[]).map((tool) => tool.name)).toContain('Skill');
+    // The rule stops the command before the user is asked, in a mode that asks for everything.
+    expect(quickPicks).toHaveLength(asked);
+    expect(JSON.stringify(requests[first + 1]!.input)).toContain(
+      'Denied by permission rule Bash(rm:*)',
+    );
+  });
+  it('takes a message sent during a turn into that turn', async () => {
+    const state = new Map<string, unknown>();
+    const provider = new ChatViewProvider(
+      { fsPath: workspace } as vscode.Uri,
+      {
+        subscriptions: [],
+        globalState: {
+          get: (key: string) => state.get(key),
+          update: async (key: string, value: unknown) => void state.set(key, value),
+        },
+      } as unknown as vscode.ExtensionContext,
+      () => {},
+    );
+    const internals = provider as unknown as {
+      _handleUserMessage: (message: string) => Promise<void>;
+      _steers: string[];
+    };
+    const first = requests.length;
+    // The message is waiting when the model stops calling tools: the turn goes on with it.
+    internals._steers.push('Also say goodbye.');
+    replies.push(
+      streamed(
+        [
+          {
+            type: 'message',
+            role: 'assistant',
+            content: [{ type: 'output_text', text: 'Hello.' }],
+          },
+        ],
+        'Hello.',
+      ),
+      streamed(
+        [
+          {
+            type: 'message',
+            role: 'assistant',
+            content: [{ type: 'output_text', text: 'Goodbye.' }],
+          },
+        ],
+        'Goodbye.',
+      ),
+    );
+
+    await internals._handleUserMessage('Say hello');
+
+    expect(requests).toHaveLength(first + 2);
+    expect(JSON.stringify(requests[first + 1]!.input)).toContain('Also say goodbye.');
+    expect(internals._steers).toEqual([]);
+    const sessions = state.get('chatSessions') as Array<{ messages: Item[] }>;
+    const texts = sessions[0]!.messages
+      .filter((message) => message.role === 'user' || message.role === 'assistant')
+      .map((message) => `${String(message.role)}: ${String(message.content)}`);
+    expect(texts).toEqual([
+      'user: Say hello',
+      'assistant: Hello.',
+      'user: Also say goodbye.',
+      'assistant: Goodbye.',
+    ]);
+  });
+  it('shows a prompt command as typed, sends its prompt, and adds what a hook says to it', async () => {
+    fs.mkdirSync(path.join(home, '.flixa'), { recursive: true });
+    fs.writeFileSync(
+      path.join(home, '.flixa', 'settings.json'),
+      JSON.stringify({
+        hooks: {
+          UserPromptSubmit: [
+            { hooks: [{ type: 'command', command: 'node -e "console.log(\'today is friday\')"' }] },
+          ],
+        },
+      }),
+    );
+    fs.mkdirSync(path.join(workspace, '.flixa', 'commands'), { recursive: true });
+    fs.writeFileSync(path.join(workspace, '.flixa', 'commands', 'greet.md'), 'Say hello to $1.');
+    const state = new Map<string, unknown>();
+    const provider = new ChatViewProvider(
+      { fsPath: workspace } as vscode.Uri,
+      {
+        subscriptions: [],
+        globalState: {
+          get: (key: string) => state.get(key),
+          update: async (key: string, value: unknown) => void state.set(key, value),
+        },
+      } as unknown as vscode.ExtensionContext,
+      () => {},
+    );
+    const first = requests.length;
+    const reply = (text: string) =>
+      streamed(
+        [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }],
+        text,
+      );
+    replies.push(reply('Hello, Ada.'), reply('Again.'));
+    const send = (message: string) =>
+      (
+        provider as unknown as { _handleUserMessage: (message: string) => Promise<void> }
+      )._handleUserMessage(message);
+
+    await send('/greet Ada');
+    const sent = JSON.stringify(requests[first]!.input);
+    expect(sent).toContain('Say hello to Ada.');
+    expect(sent).not.toContain('/greet Ada');
+    // What the user's UserPromptSubmit hook printed goes with the message.
+    expect(sent).toContain('[UserPromptSubmit hook context]');
+    expect(sent).toContain('today is friday');
+
+    // The chat keeps the command as typed, and the next turn still sends its prompt.
+    const sessions = state.get('chatSessions') as Array<{ messages: Item[] }>;
+    expect(sessions[0]!.messages[0]).toMatchObject({
+      role: 'user',
+      content: '/greet Ada',
+      prompt: 'Say hello to Ada.',
+    });
+    await send('And again');
+    expect(JSON.stringify(requests[first + 1]!.input)).toContain('Say hello to Ada.');
+
+    fs.rmSync(path.join(home, '.flixa'), { recursive: true, force: true });
   });
 });

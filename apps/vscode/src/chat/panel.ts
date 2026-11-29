@@ -1,14 +1,30 @@
 import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
-import type { AgentEvent, FinishedToolCall, ToolApprovalRequest } from '@deniai/flixa-core';
+import {
+  contextReport,
+  CORE_TOOLS,
+  responsesContextParts,
+  toFunctionToolDefinition,
+  type AgentEvent,
+  type FinishedToolCall,
+  type ToolApprovalRequest,
+} from '@deniai/flixa-core';
 import { requestIndividualApproval } from '../agent/approval';
 import { getAgentResponsesClient, runExtensionAgentTurn } from '../agent/loop';
+import { buildAgentSystemPrompt } from '../agent/systemPrompt';
+import { runMemoryCommand, saveMemoryShortcut } from '@deniai/flixa-core/node';
 import { checkShellCommandSafety } from '../agent/safetyChecker';
 import { showDiffPreview } from '../diff/preview';
 import { applyDiffToContent, validateDiff } from '../diff/validator';
 import { callLLMForChat, generateSessionTitle, resolveLlmApiError } from '../llm/stub';
-import { buildResponsesInputWindow, compactInputWindow, estimateTokenCount } from '../llm/compact';
+import {
+  buildResponsesInputWindow,
+  compactInputWindow,
+  estimateTokenCount,
+  getCompactTokenThreshold,
+} from '../llm/compact';
+import { AGENT_SYSTEM_PROMPT } from '../llm/prompts';
 import { buildAgentMessages } from '../llm/messages';
 import {
   getAvailableModels,
@@ -35,7 +51,9 @@ import {
   formatApprovalModeLabel,
   formatSlashHelp,
   parseApprovalModeArg,
+  listSlashCommands,
   parseSlashCommand,
+  resolvePromptCommand,
 } from './slashCommands';
 import { getWebviewHtml } from './webview';
 import { showQuotaExceededDialog, type UsageService } from '../usage/service';
@@ -194,6 +212,19 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         }
         this._sendApprovals();
       } else if (data.type === 'sendMessage') {
+        // A message sent while the agent works joins its turn: the agent reads it after
+        // the step in progress. Commands and notes wait for the turn to end, as before.
+        if (
+          data.queued === true &&
+          this._isAgentRunning &&
+          this._agentMode &&
+          typeof data.message === 'string' &&
+          !/^\s*[/#]/.test(data.message)
+        ) {
+          this._steers.push(data.message);
+          void this._pendingRequest?.then(() => this._sendLeftSteers());
+          return;
+        }
         if (data.queued === true) {
           while (this._pendingRequest) {
             await this._pendingRequest;
@@ -438,10 +469,29 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     message: string,
     excludedActiveFilePath?: string,
   ): Promise<void> {
+    // A quick note (`# use pnpm here`): saved to the project's instruction file, not sent.
+    const root = this._workspaceRoot();
+    const note = root ? saveMemoryShortcut(message, root) : null;
+    if (note !== null) {
+      this._pushSlashEcho(message);
+      this._pushSystemReply(note);
+      return;
+    }
+
+    /** The command as typed, when `message` becomes the prompt it stands for. */
+    let typed: string | undefined;
     const slash = parseSlashCommand(message);
     if (slash) {
-      await this._handleSlashCommand(slash.name, slash.args, slash.raw);
-      return;
+      // A command of the agent's that stands for a prompt (/init, /review, the user's own)
+      // is sent as that prompt; the extension's own are answered here.
+      const prompt = resolvePromptCommand(message, this._workspaceRoot());
+      if (prompt === null) {
+        await this._handleSlashCommand(slash.name, slash.args, slash.raw);
+        return;
+      }
+      // The chat shows the command as typed; the model reads the prompt.
+      typed = message;
+      message = prompt;
     }
 
     const currentSession = this._sessionManager.getCurrentSession();
@@ -475,7 +525,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
     this._sessionManager.pushMessage({
       role: 'user',
-      content: message,
+      content: typed ?? message,
+      ...(typed === undefined ? {} : { prompt: message }),
       activeSelection,
       activeFilePath: includedActiveFilePath,
       activeSelectionLabel,
@@ -513,6 +564,21 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     }
   }
 
+  /** Messages sent while an agent turn runs, until the turn takes them. */
+  private readonly _steers: string[] = [];
+
+  /** A turn ended (or failed) before it took a message: it is sent as the next one. */
+  private async _sendLeftSteers(): Promise<void> {
+    while (this._steers.length > 0 && !this._pendingRequest) {
+      await this._handleUserMessage(this._steers.shift() as string);
+    }
+  }
+
+  /** The first workspace folder: where the agent works, and whose commands it has. */
+  private _workspaceRoot(): string | undefined {
+    return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  }
+
   private _pushSlashEcho(raw: string): void {
     this._sessionManager.pushMessage({
       role: 'user',
@@ -533,7 +599,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     switch (name) {
       case 'help':
         this._pushSlashEcho(raw);
-        this._pushSystemReply(formatSlashHelp());
+        this._pushSystemReply(formatSlashHelp(listSlashCommands(this._workspaceRoot())));
         return;
       case 'new':
         await this.newChat();
@@ -546,6 +612,17 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         return;
       case 'compact':
         await this._handleCompactCommand(raw);
+        return;
+      case 'context':
+        await this._handleContextCommand(raw);
+        return;
+      case 'memory':
+        this._pushSlashEcho(raw);
+        this._pushSystemReply(
+          this._workspaceRoot()
+            ? runMemoryCommand(args.join(' '), this._workspaceRoot() as string)
+            : 'Open a folder to keep memory notes.',
+        );
         return;
       case 'stop':
         this._pushSlashEcho(raw);
@@ -577,7 +654,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         return;
       default:
         this._pushSlashEcho(raw);
-        this._pushSystemReply(`Unknown command: /${name}\n\n${formatSlashHelp()}`);
+        this._pushSystemReply(
+          `Unknown command: /${name}\n\n${formatSlashHelp(listSlashCommands(this._workspaceRoot()))}`,
+        );
     }
   }
 
@@ -630,6 +709,28 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     this._pushSystemReply(`Approval mode set to ${formatApprovalModeLabel(mode)}.`);
   }
 
+  /** `/context`: what the next agent request would hold, by kind of content. Nothing is sent. */
+  private async _handleContextCommand(raw: string): Promise<void> {
+    this._pushSlashEcho(raw);
+    const context = await gatherChatContext(
+      '/context',
+      () => this._sessionManager.getMessages(),
+      () => this._sessionManager.getSessionMessages(),
+    );
+    const input = this._buildAgentInput(context);
+    const root = this._workspaceRoot();
+    this._pushSystemReply(
+      contextReport(
+        responsesContextParts({
+          items: input,
+          instructions: root ? await buildAgentSystemPrompt(root, input) : AGENT_SYSTEM_PROMPT,
+          tools: CORE_TOOLS.map(toFunctionToolDefinition),
+        }),
+        getCompactTokenThreshold(),
+      ),
+    );
+  }
+
   private async _handleCompactCommand(raw: string = '/compact'): Promise<void> {
     this._pushSlashEcho(raw);
 
@@ -657,6 +758,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         input,
         model: getModel(),
         client: getAgentResponsesClient(),
+        // `/compact keep the test names`: what the summary should hold on to.
+        instructions: raw.replace(/^\/\S+\s*/, ''),
       });
 
       this._sessionManager.setCompactedInput(result.input, sessionMessages.length);
@@ -902,6 +1005,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         let streamingText = '';
         let stepResults: FinishedToolCall[] = [];
         let pendingToolCalls: ChatCompletionToolCall[] = [];
+        let unsavedAnswer = '';
         this._setLoading(true);
 
         const onEvent = (event: AgentEvent): void => {
@@ -931,6 +1035,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
                 });
                 this._updateMessages();
               }
+              // An answer without tool calls is the turn's last, unless a message the
+              // user sent meanwhile makes the turn go on (see `input_added`).
+              unsavedAnswer = pendingToolCalls.length > 0 ? '' : event.text;
               return;
             case 'tool_call_started': {
               const target = event.call.input.file_path;
@@ -962,6 +1069,20 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
               }
               return;
             }
+            case 'input_added':
+              // Messages sent during the turn: the agent has them from here. The answer it
+              // had just given is no longer the turn's last, and is recorded before them.
+              if (unsavedAnswer) {
+                this._sessionManager.pushMessage({ role: 'assistant', content: unsavedAnswer });
+                unsavedAnswer = '';
+              }
+              for (const item of event.items) {
+                if (item['role'] === 'user' && typeof item['content'] === 'string') {
+                  this._sessionManager.pushMessage({ role: 'user', content: item['content'] });
+                }
+              }
+              this._updateMessages();
+              return;
             case 'step_finished': {
               this._sessionManager.filterMessages((message) => message.role !== 'executing');
               const toolResults: SerializedToolResult[] = stepResults.map((finished) => ({
@@ -998,6 +1119,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
             approvalMode: this._approvalMode,
             signal: controller.signal,
             onEvent,
+            onNotices: (lines) => this._pushSystemReply(lines.join('\n')),
+            pendingInput: () => this._steers.splice(0),
             requestApproval: async (request: ToolApprovalRequest) =>
               (await this._requestApprovalInChat(
                 describeToolCall(request.call.name, request.call.input),
@@ -1197,6 +1320,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         modelDefinitions,
         isLoggedIn,
         workspaceFiles: this._workspaceFiles,
+        slashCommands: listSlashCommands(this._workspaceRoot()).map((command) => ({
+          name: command.name,
+          description: command.usage
+            ? `${command.description} (${command.usage})`
+            : command.description,
+        })),
       });
     } catch {}
   }

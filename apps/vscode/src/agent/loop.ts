@@ -10,7 +10,8 @@ import {
 } from '@deniai/flixa-core';
 import { getFlixaClientHeaders } from '../api/flixaClientHeaders';
 import { getCompactTokenThreshold } from '../llm/compact';
-import { AGENT_SYSTEM_PROMPT } from '../llm/prompts';
+import { loadAgentFeatures, withSubagents } from '@deniai/flixa-core/node';
+import { buildAgentSystemPrompt, latestUserText, withLatestUserText } from './systemPrompt';
 import { getApiKey, getModel, getReasoningEffort } from '../llm/provider';
 import { createVscodeToolHost } from './host';
 
@@ -23,6 +24,13 @@ export interface ExtensionAgentTurnOptions {
   onEvent: (event: AgentEvent) => void | Promise<void>;
   requestApproval: (request: ToolApprovalRequest) => Promise<boolean>;
   reviewToolCall: (request: ToolApprovalRequest) => Promise<SafetyReviewResult>;
+  /**
+   * Messages the user sent while the turn runs; asked after each step. What it returns
+   * joins the conversation, and a turn that was about to end goes on with it.
+   */
+  pendingInput?: () => string[];
+  /** Lines for the user that are not the model's: what the user's Stop hooks said. */
+  onNotices?: (lines: string[]) => void;
 }
 
 export function getAgentResponsesClient(): ResponsesClientConfig {
@@ -30,26 +38,63 @@ export function getAgentResponsesClient(): ResponsesClientConfig {
 }
 
 /** One agent-mode turn on the shared core loop with the extension's VS Code tool host. */
-export function runExtensionAgentTurn(
+export async function runExtensionAgentTurn(
   options: ExtensionAgentTurnOptions,
 ): Promise<AgentLoopResult> {
-  return runAgentLoop({
-    client: getAgentResponsesClient(),
-    model: getModel(),
-    instructions: AGENT_SYSTEM_PROMPT,
-    input: options.input,
-    tools: CORE_TOOLS,
-    host: createVscodeToolHost({
-      workspaceRoot: options.workspaceRoot,
-      getApprovalMode: () => options.approvalMode,
-    }),
-    approval: options.approvalMode,
+  // What the user set up for the agent in this workspace, as in every Flixa client:
+  // skills, permission rules, and hooks.
+  const features = loadAgentFeatures(options.workspaceRoot, {
     requestApproval: options.requestApproval,
-    reviewToolCall: options.reviewToolCall,
-    reasoningEffort: getReasoningEffort(),
-    signal: options.signal,
-    maxSteps: Number.POSITIVE_INFINITY,
-    compaction: { thresholdTokens: getCompactTokenThreshold() },
-    onEvent: options.onEvent,
   });
+  // A UserPromptSubmit hook may refuse the message, or add context that goes with it.
+  let input: readonly unknown[] = options.input;
+  const typed = latestUserText(options.input);
+  if (typed !== undefined) {
+    const prepared = await features.preparePrompt(typed, options.signal);
+    if (prepared.blockedReason) {
+      throw new Error(prepared.blockedReason);
+    }
+    // What a hook adds goes to the model with the message.
+    input = withLatestUserText(options.input, prepared.prompt);
+  }
+  // With sub-agents: the Task tool, and the built-in and the user's own definitions.
+  const result = await runAgentLoop(
+    withSubagents(
+      {
+        client: getAgentResponsesClient(),
+        model: getModel(),
+        instructions: [
+          await buildAgentSystemPrompt(options.workspaceRoot, options.input),
+          ...features.promptBlocks,
+        ].join('\n\n'),
+        input,
+        tools: [...CORE_TOOLS, ...features.tools],
+        host: createVscodeToolHost({
+          workspaceRoot: options.workspaceRoot,
+          getApprovalMode: () => options.approvalMode,
+        }),
+        approval: options.approvalMode,
+        beforeToolCall: features.beforeToolCall,
+        afterToolCall: features.afterToolCall,
+        requestApproval: features.requestApproval,
+        reviewToolCall: options.reviewToolCall,
+        reasoningEffort: getReasoningEffort(),
+        signal: options.signal,
+        maxSteps: Number.POSITIVE_INFINITY,
+        compaction: { thresholdTokens: getCompactTokenThreshold() },
+        pendingInput: options.pendingInput
+          ? () => (options.pendingInput?.() ?? []).map((content) => ({ role: 'user', content }))
+          : undefined,
+        onEvent: options.onEvent,
+      },
+      options.workspaceRoot,
+    ),
+  );
+  if (result.stopReason === 'completed') {
+    const notices = await features.finishTurn(options.signal);
+    if (notices.length > 0) {
+      options.onNotices?.(notices);
+    }
+  }
+  return result;
 }

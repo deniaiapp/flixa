@@ -103,6 +103,8 @@ interface InputAreaProps {
 	excludedActiveFilePath: string | null;
 	onExcludeActiveFile: () => void;
 	availableModels: string[];
+	/** The chat's slash commands, as the extension lists them. */
+	slashCommands?: Array<{ name: string; description: string }>;
 	modelDefinitions: ModelDefinition[];
 	isLoading: boolean;
 	agentRunning: boolean;
@@ -279,6 +281,7 @@ export function InputArea({
 	excludedActiveFilePath,
 	onExcludeActiveFile,
 	availableModels,
+	slashCommands: sentSlashCommands,
 	modelDefinitions,
 	isLoading,
 	agentRunning,
@@ -366,21 +369,26 @@ export function InputArea({
 		new Set((text.match(/@([A-Za-z0-9_./-]+)/g) ?? []).map((match) => match.slice(1))),
 	);
 
-	const slashCommands = [
-		{ name: 'help', description: 'Show available slash commands' },
-		{ name: 'new', description: 'Start a new chat' },
-		{ name: 'clear', description: 'Clear messages in the current chat' },
-		{ name: 'compact', description: 'Compact the context window for this chat' },
-		{ name: 'stop', description: 'Stop the running agent' },
-		{ name: 'agent', description: 'Switch to agent mode' },
-		{ name: 'chat', description: 'Switch to chat mode' },
-		{ name: 'model', description: 'Show or set the model (/model [id])' },
-		{
-			name: 'approval',
-			description: 'Show or set approval mode (/approval auto|safe|manual|all)',
-		},
-	];
-	const commandMatch = text.match(/^\/([a-zA-Z0-9_-]*)$/);
+	// The extension sends the list (its own commands and the agent's); until it has, these.
+	const slashCommands = sentSlashCommands?.length
+		? sentSlashCommands
+		: [
+				{ name: 'help', description: 'Show available slash commands' },
+				{ name: 'new', description: 'Start a new chat' },
+				{ name: 'clear', description: 'Clear messages in the current chat' },
+				{ name: 'compact', description: 'Compact the context window for this chat' },
+				{ name: 'context', description: "Show what the conversation's context holds" },
+				{ name: 'memory', description: 'Show or add memory notes (/memory [project|user <note>])' },
+				{ name: 'stop', description: 'Stop the running agent' },
+				{ name: 'agent', description: 'Switch to agent mode' },
+				{ name: 'chat', description: 'Switch to chat mode' },
+				{ name: 'model', description: 'Show or set the model (/model [id])' },
+				{
+					name: 'approval',
+					description: 'Show or set approval mode (/approval auto|safe|manual|all)',
+				},
+			];
+	const commandMatch = text.match(/^\/([\w:.-]*)$/);
 	const commandQuery = commandMatch?.[1] ?? '';
 	const commandSuggestions = commandMatch
 		? slashCommands.filter((command) =>

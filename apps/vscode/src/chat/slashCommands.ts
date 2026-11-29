@@ -1,3 +1,5 @@
+import { listAgentCommands, resolveAgentCommand } from '@deniai/flixa-core';
+import { loadCustomCommands, type LoadCustomCommandsOptions } from '@deniai/flixa-core/node';
 import type { ApprovalMode } from '../types';
 
 export interface SlashCommandDefinition {
@@ -22,6 +24,15 @@ export const SLASH_COMMANDS: SlashCommandDefinition[] = [
   {
     name: 'compact',
     description: 'Compact the context window for this chat',
+  },
+  {
+    name: 'context',
+    description: "Show what the conversation's context holds",
+  },
+  {
+    name: 'memory',
+    description: 'Show or add memory notes',
+    usage: '/memory [project|user <note>]',
   },
   {
     name: 'stop',
@@ -76,9 +87,58 @@ export function parseSlashCommand(message: string): {
   };
 }
 
-export function formatSlashHelp(): string {
+/**
+ * The agent's commands that stand for a prompt, shared with the other Flixa clients:
+ * `/init`, `/review`, and the user's own prompt templates for the workspace. The
+ * extension's own commands keep their names; `/compact` is the extension's.
+ */
+function promptCommands(workspaceRoot: string | undefined, options?: LoadCustomCommandsOptions) {
+  return loadCustomCommands(workspaceRoot, {
+    ...options,
+    reserved: SLASH_COMMANDS.map((command) => command.name),
+  });
+}
+
+/** Every command the chat offers: the extension's own, then the agent's. */
+export function listSlashCommands(
+  workspaceRoot: string | undefined,
+  options?: LoadCustomCommandsOptions,
+): SlashCommandDefinition[] {
+  const own = new Set(SLASH_COMMANDS.map((command) => command.name));
+  const agent = listAgentCommands(promptCommands(workspaceRoot, options), { compacts: false })
+    .filter((command) => !own.has(command.name))
+    .map((command) => ({
+      name: command.name,
+      description: command.description,
+      ...(command.argumentHint ? { usage: `/${command.name} ${command.argumentHint}` } : {}),
+    }));
+  return [...SLASH_COMMANDS, ...agent];
+}
+
+/**
+ * The prompt a message stands for when it is one of the agent's prompt commands; null for
+ * the extension's own commands and for any other message.
+ */
+export function resolvePromptCommand(
+  message: string,
+  workspaceRoot: string | undefined,
+  options?: LoadCustomCommandsOptions,
+): string | null {
+  const parsed = parseSlashCommand(message);
+  if (!parsed || SLASH_COMMANDS.some((command) => command.name === parsed.name)) {
+    return null;
+  }
+  const run = resolveAgentCommand(message, promptCommands(workspaceRoot, options), {
+    compacts: false,
+  });
+  return run?.kind === 'prompt' ? run.prompt : null;
+}
+
+export function formatSlashHelp(
+  commands: readonly SlashCommandDefinition[] = SLASH_COMMANDS,
+): string {
   const lines = ['Available commands:', ''];
-  for (const command of SLASH_COMMANDS) {
+  for (const command of commands) {
     const usage = command.usage ?? `/${command.name}`;
     lines.push(`${usage} — ${command.description}`);
   }

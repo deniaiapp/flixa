@@ -20,6 +20,7 @@ export interface UseMessagesReturn {
 	selectedReasoningEffort: ReasoningEffort | null;
 	autoContextEnabled: boolean;
 	availableModels: string[];
+	slashCommands: Array<{ name: string; description: string }>;
 	modelDefinitions: ModelDefinition[];
 	isLoading: boolean;
 	agentRunning: boolean;
@@ -51,6 +52,9 @@ export function useMessages(): UseMessagesReturn {
 	);
 	const [autoContextEnabled, setAutoContextEnabled] = useState(true);
 	const [availableModels, setAvailableModels] = useState<string[]>([DEFAULT_MODEL]);
+	const [slashCommands, setSlashCommands] = useState<Array<{ name: string; description: string }>>(
+		[],
+	);
 	const [modelDefinitions, setModelDefinitions] = useState<ModelDefinition[]>([
 		{
 			id: DEFAULT_MODEL,
@@ -93,6 +97,9 @@ export function useMessages(): UseMessagesReturn {
 					}
 					if (data.availableModels) {
 						setAvailableModels(data.availableModels);
+					}
+					if (Array.isArray(data.slashCommands)) {
+						setSlashCommands(data.slashCommands);
 					}
 					if (data.modelDefinitions) {
 						setModelDefinitions(data.modelDefinitions);
@@ -149,6 +156,7 @@ export function useMessages(): UseMessagesReturn {
 		selectedReasoningEffort,
 		autoContextEnabled,
 		availableModels,
+		slashCommands,
 		modelDefinitions,
 		isLoading,
 		agentRunning,

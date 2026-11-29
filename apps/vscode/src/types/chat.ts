@@ -59,6 +59,11 @@ export interface SessionMessage {
   activeSelection?: string;
   activeFilePath?: string;
   activeSelectionLabel?: string;
+  /**
+   * What the model gets in place of `content`, when the message is a slash command that
+   * stands for a prompt: the chat shows `/review`, the model reads the prompt.
+   */
+  prompt?: string;
   mentionedFiles?: ReferencedContextFile[];
 }
 

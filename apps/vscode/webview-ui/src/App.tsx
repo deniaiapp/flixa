@@ -20,6 +20,7 @@ export default function App() {
 		selectedReasoningEffort,
 		autoContextEnabled,
 		availableModels,
+		slashCommands,
 		modelDefinitions,
 		isLoading,
 		agentRunning,
@@ -198,6 +199,7 @@ export default function App() {
 					}
 				}}
 				availableModels={availableModels}
+				slashCommands={slashCommands}
 				modelDefinitions={modelDefinitions}
 				isLoading={isLoading}
 				agentRunning={agentRunning}

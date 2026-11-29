@@ -63,7 +63,7 @@ export function buildChatMessages(
     if (msg.role === 'user') {
       if (isFirstUserMessage) {
         isFirstUserMessage = false;
-        let content = `User message: ${msg.content}\n\n`;
+        let content = `User message: ${msg.prompt ?? msg.content}\n\n`;
 
         const autoContextText = formatAutoContext(context.autoContext);
         if (autoContextText) {
@@ -91,7 +91,7 @@ export function buildChatMessages(
       } else {
         messages.push({
           role: 'user',
-          content: `${msg.content}\n\n${buildUserContextText(msg)}`.trim(),
+          content: `${msg.prompt ?? msg.content}\n\n${buildUserContextText(msg)}`.trim(),
         });
       }
     } else if (msg.role === 'assistant') {
@@ -113,7 +113,7 @@ export function buildAgentMessages(context: ChatContext): ModelMessage[] {
     if (msg.role === 'user') {
       if (isFirstUserMessage) {
         isFirstUserMessage = false;
-        let content = `User request: ${msg.content}\n\n`;
+        let content = `User request: ${msg.prompt ?? msg.content}\n\n`;
 
         const autoContextText = formatAutoContext(context.autoContext);
         if (autoContextText) {
@@ -135,7 +135,7 @@ export function buildAgentMessages(context: ChatContext): ModelMessage[] {
       } else {
         messages.push({
           role: 'user',
-          content: `${msg.content}\n\n${buildUserContextText(msg)}`.trim(),
+          content: `${msg.prompt ?? msg.content}\n\n${buildUserContextText(msg)}`.trim(),
         });
       }
     } else if (msg.role === 'assistant') {
