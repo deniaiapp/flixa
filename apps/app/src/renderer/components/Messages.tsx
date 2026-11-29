@@ -11,6 +11,8 @@ import type {
 import { api } from "../lib/api";
 import { formatTokens } from "../lib/format";
 import { MARKDOWN_PLUGINS } from "../lib/markdown";
+import { runActivity } from "../lib/run-status";
+import { formatElapsed } from "../lib/time";
 import { usePresence } from "../lib/use-presence";
 import { SettingsContext, useProviderLabel } from "../lib/settings";
 import { CopyButton } from "./CopyButton";
@@ -382,6 +384,28 @@ function replyText(message: AssistantMessage): string {
     .join("\n\n");
 }
 
+/**
+ * The line under a reply in progress: a spinner, what the agent is doing, and how long the
+ * turn has been going.
+ */
+function RunStatus({ message }: { message: AssistantMessage }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <div role="status" className="flex items-center gap-2 self-start text-[13px]">
+      <SpinnerIcon className="h-3.5 w-3.5 text-accent" />
+      <span className="shimmer">{runActivity(message)}</span>
+      {/* Not read out each second. */}
+      <span aria-hidden="true" className="text-[12px] text-faint tabular-nums">
+        {formatElapsed(now - message.createdAt)}
+      </span>
+    </div>
+  );
+}
+
 function AssistantBlock({ threadId, message }: { threadId: string; message: AssistantMessage }) {
   const live = message.status === "running";
   const lastIndex = message.parts.length - 1;
@@ -430,12 +454,8 @@ function AssistantBlock({ threadId, message }: { threadId: string; message: Assi
           return <Compaction key={block.index} part={block.part} />;
         }
         if (block.part.type === "reasoning" && !settings.showReasoning) {
-          // While the model is only thinking, there would otherwise be nothing to see.
-          return live && block.index === lastIndex ? (
-            <span key={block.index} className="shimmer self-start text-[13px]">
-              Thinking…
-            </span>
-          ) : null;
+          // The line under a running reply says that the model is thinking.
+          return null;
         }
         return block.part.type === "text" ? (
           <div key={block.index} className="markdown">
@@ -451,9 +471,7 @@ function AssistantBlock({ threadId, message }: { threadId: string; message: Assi
           />
         );
       })}
-      {live && message.parts.length === 0 ? (
-        <span className="shimmer self-start text-[13px]">Working…</span>
-      ) : null}
+      {live ? <RunStatus message={message} /> : null}
       {message.status === "failed" ? (
         <div className="flex gap-2.5 rounded-xl border border-red-500/30 bg-red-500/8 px-3.5 py-2.5 text-[13px] text-red-600 dark:text-red-400">
           <AlertIcon className="mt-0.5 h-4 w-4" />

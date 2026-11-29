@@ -15,6 +15,8 @@ export const KEY_ACTIONS = [
   { id: "toggleSidebar", label: "Show or hide the sidebar", default: "Mod+B" },
   { id: "toggleDiff", label: "Show or hide the changes panel", default: "Mod+D" },
   { id: "openProject", label: "Open the project in the editor", default: "Mod+O" },
+  { id: "toggleTerminal", label: "Show or hide the terminal", default: "Mod+J" },
+  { id: "openTerminal", label: "Open the system's terminal in the project", default: "Mod+T" },
   { id: "openSettings", label: "Open Settings", default: "Mod+Comma" },
   { id: "previousThread", label: "Go to the previous thread", default: "Mod+Shift+BracketLeft" },
   { id: "nextThread", label: "Go to the next thread", default: "Mod+Shift+BracketRight" },

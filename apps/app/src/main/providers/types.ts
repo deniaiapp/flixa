@@ -1,4 +1,5 @@
 import type {
+  AgentCommand,
   AgentUsage,
   BackgroundTask,
   ModelOption,
@@ -81,6 +82,8 @@ export interface Provider {
   status(): Promise<ProviderStatus>;
   /** projectPath: the project the list is shown for, for providers with per-project settings. */
   listModels(context?: { projectPath?: string }): Promise<ModelOption[]>;
+  /** The agent's own slash commands, for the project in view; sent to it as messages. */
+  listCommands?(context?: { projectPath?: string }): Promise<AgentCommand[]>;
   /** Run one turn. Throws on failure; the run manager reports the error. */
   run(context: RunContext): Promise<RunOutcome>;
   /** Given once, before any run. */

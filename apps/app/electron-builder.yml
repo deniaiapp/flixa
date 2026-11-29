@@ -9,9 +9,24 @@ files:
   - dist/**
   - package.json
   - "!**/*.map"
-# The Claude Agent SDK stays a real dependency (it spawns Claude Code from its folder).
+  # The copy of Claude Code that comes with the Agent SDK (about 390 MB, half of an
+  # installer): the app starts the user's own Claude Code, like it does Codex.
+  - "!node_modules/@anthropic-ai/claude-agent-sdk-*/**"
+  # Debug symbols of the prebuilt pseudoterminal library: 10 MB that nothing reads.
+  - "!**/*.pdb"
+# Chromium's own texts (its text-box menus and dialogs) in the languages the app is documented
+# in; the other fifty-odd locale files are 47 MB unpacked.
+electronLanguages:
+  - en-US
+  - ja
+# The Claude Agent SDK stays a real dependency, outside of the bundle and of the archive,
+# and so does the terminal's pseudoterminal library: its prebuilt binary and the helper programs
+# beside it are loaded and started from disk.
 asarUnpack:
   - node_modules/@anthropic-ai/claude-agent-sdk*/**
+  - node_modules/@lydell/node-pty*/**
+# Nothing is compiled: every native module comes prebuilt for its platform.
+npmRebuild: false
 # No auto-update feed and no publish target: updates are manual downloads.
 publish: null
 # One file name per platform and CPU, the same in every release, so INSTALL.md can name them.

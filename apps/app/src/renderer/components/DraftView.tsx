@@ -10,6 +10,7 @@ import {
   type Settings,
 } from "../../shared/types";
 import { api } from "../lib/api";
+import { useSlashCommands } from "../lib/slash-commands";
 import { Composer } from "./Composer";
 import { ApprovalSelect, ProviderModelPicker, useModels } from "./Controls";
 import { EffortSelect } from "./EffortSelect";
@@ -17,7 +18,9 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { useContextMenu } from "./ContextMenu";
 import { AlertIcon, FolderIcon, PlusIcon, XIcon } from "./Icons";
 import { GitControls } from "./GitControls";
+import { InstallAgent } from "./InstallAgent";
 import { OpenInMenu } from "./OpenInMenu";
+import { TerminalButton } from "./TerminalPanel";
 import { TopBar } from "./TopBar";
 import { AgentUsageMeter, UsageMeter, useAgentUsage, useFlixaUsage } from "./UsageMeter";
 
@@ -111,6 +114,7 @@ export function DraftView({
     };
   }, [provider, providersVersion]);
 
+  const commands = useSlashCommands(provider, project.id, providersVersion);
   const providerStatus = status?.provider === provider ? status.status : null;
   const blocked = providerStatus !== null && providerStatus.state !== "ready";
 
@@ -133,10 +137,10 @@ export function DraftView({
         >
           <span className="block font-mono text-[12px] break-all">{newMain}</span>
           <span className="mt-2 block">
-            Agents start in this folder from now on, and git, @ mentions and “Open in editor” use
-            it. In this project's existing threads, Codex, Claude Code and ACP agents start a new
-            session there and get the conversation as text, and the changes of earlier turns can no
-            longer be shown or restored. No files are touched.
+            Agents start in this folder from now on, and git and @ mentions use it. In this
+            project's existing threads, Codex, Claude Code and ACP agents start a new session there
+            and get the conversation as text (Antigravity starts one without it), and the changes of
+            earlier turns can no longer be shown or restored. No files are touched.
           </span>
         </ConfirmDialog>
       ) : null}
@@ -146,7 +150,8 @@ export function DraftView({
             <UsageMeter usage={usage} />
             <AgentUsageMeter usage={agentUsage} label={providerLabel} />
             <GitControls />
-            <OpenInMenu projectId={project.id} onError={onError} />
+            <TerminalButton />
+            <OpenInMenu project={project} onError={onError} />
           </>
         }
       >
@@ -238,6 +243,13 @@ export function DraftView({
               <span className="min-w-0 flex-1">
                 {providerStatus.detail ?? `${providerLabel} is not ready.`}
               </span>
+              <InstallAgent
+                compact
+                provider={provider}
+                label={providerLabel}
+                status={providerStatus}
+                onError={onError}
+              />
               <button
                 type="button"
                 onClick={onOpenSettings}
@@ -256,6 +268,7 @@ export function DraftView({
           draftKey={`project:${project.id}`}
           placeholder={`Describe a task for ${providerLabel}…`}
           projectId={project.id}
+          commands={commands}
           onSend={async (text, images) => {
             try {
               const thread = await api.createThread({

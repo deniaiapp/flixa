@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { flixaCompactThreshold, migrateSettings, SETTINGS_VERSION } from "./types";
+import {
+  flixaCompactThreshold,
+  migrateSettings,
+  NO_PROJECT,
+  pickProjectFolder,
+  SETTINGS_VERSION,
+} from "./types";
 
 describe("migrateSettings", () => {
   const OLLAMA = "http://localhost:11434/v1";
@@ -48,5 +54,30 @@ describe("flixaCompactThreshold", () => {
 
   it("is the chosen size when the window is not known", () => {
     expect(flixaCompactThreshold(400_000, undefined)).toBe(400_000);
+  });
+});
+
+describe("pickProjectFolder", () => {
+  const project = {
+    id: "p",
+    name: "app",
+    path: "/work/app",
+    extraPaths: ["/work/api"],
+    createdAt: 0,
+  };
+
+  it("takes a folder of the project, and the main one when none is named", () => {
+    expect(pickProjectFolder(project, "/work/api")).toBe("/work/api");
+    expect(pickProjectFolder(project)).toBe("/work/app");
+    expect(pickProjectFolder(project, null)).toBe("/work/app");
+  });
+
+  it("refuses a folder that is not the project's", () => {
+    expect(pickProjectFolder(project, "/etc")).toBeNull();
+  });
+
+  it("takes the empty path the window has for threads without a project as none named", () => {
+    const scratch = { ...NO_PROJECT, path: "/data/scratch" };
+    expect(pickProjectFolder(scratch, NO_PROJECT.path)).toBe("/data/scratch");
   });
 });

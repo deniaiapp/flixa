@@ -10,6 +10,8 @@ interface RewindDialogProps {
   canRestoreFiles: boolean;
   providerLabel: string;
   providerKind: ProviderKind;
+  /** An agent's new session gets the remaining conversation as text (not Antigravity's). */
+  carriesConversation: boolean;
   /** It is playing its way out: shown, but taking no input. */
   closing?: boolean;
   onCancel: () => void;
@@ -64,9 +66,9 @@ export function RewindDialog(props: RewindDialogProps) {
         </p>
         {props.providerKind === "agent" ? (
           <p className="leading-relaxed text-dim">
-            {props.providerLabel} cannot go back inside its own session, so the next message starts
-            a new one and brings the remaining conversation along as text. Its earlier tool calls
-            and their results are not carried over.
+            {props.carriesConversation
+              ? `${props.providerLabel} cannot go back inside its own session, so the next message starts a new one and brings the remaining conversation along as text. Its earlier tool calls and their results are not carried over.`
+              : `${props.providerLabel} cannot go back inside its own session, so the next message starts a new one that knows nothing of this thread. The remaining messages stay here for you to read; say what it needs to know in your next message.`}
           </p>
         ) : null}
         {props.canRestoreFiles ? (

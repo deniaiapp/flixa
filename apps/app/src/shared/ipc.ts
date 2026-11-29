@@ -1,4 +1,5 @@
 import type {
+  AgentCommand,
   ApiProviderId,
   ExtraProviderId,
   ProviderEnv,
@@ -16,6 +17,8 @@ import type {
   ModelOption,
   NewImage,
   Project,
+  TerminalEvent,
+  TerminalInfo,
   ProviderId,
   ProviderInfo,
   ProviderStatus,
@@ -83,10 +86,14 @@ export interface AppApi {
    * never checks by itself, and nothing is downloaded or installed.
    */
   checkForUpdate(): Promise<UpdateCheck>;
-  /** The file manager plus the editors found on PATH. */
+  /** The file manager, the terminal, and the editors found on PATH. */
   listEditors(): Promise<EditorInfo[]>;
-  /** Open a project folder in the file manager (`file-manager`) or an editor. */
-  openProjectIn(projectId: string, editorId: string): Promise<void>;
+  /**
+   * Open one of a project's folders (its main one unless `folder` is given) in the file
+   * manager, the terminal, or an editor: an id from `listEditors`. An editor or the file
+   * manager becomes the one opened next time (`Settings.preferredEditor`).
+   */
+  openProjectIn(projectId: string, editorId: string, folder?: string): Promise<void>;
 
   getSettings(): Promise<Settings>;
   updateSettings(patch: Partial<Settings>): Promise<Settings>;
@@ -103,6 +110,8 @@ export interface AppApi {
    * snapshots of earlier turns are dropped.
    */
   setProjectFolders(projectId: string, folders: string[]): Promise<Project>;
+  /** Give a project another name (1 to 80 characters). Its folders keep theirs. */
+  renameProject(projectId: string, name: string): Promise<Project>;
   removeProject(projectId: string): Promise<void>;
 
   listThreads(): Promise<ThreadSummary[]>;
@@ -149,10 +158,31 @@ export interface AppApi {
   /** Stage everything and commit. Resolves to the new commit's short id and subject. */
   gitCommit(projectId: string, message: string): Promise<string>;
 
+  /** The terminal panel's shells that are running, of every project. */
+  listTerminals(): Promise<TerminalInfo[]>;
+  /** Start the user's shell in a folder of the project (its main one unless given). */
+  openTerminal(
+    projectId: string,
+    size: { cols: number; rows: number },
+    folder?: string,
+  ): Promise<TerminalInfo>;
+  /** The end of what a terminal's shell has written so far, and where that ends. */
+  readTerminal(id: string): Promise<{ data: string; end: number }>;
+  /** Send keys or pasted text to a terminal's shell. */
+  writeTerminal(id: string, data: string): Promise<void>;
+  resizeTerminal(id: string, cols: number, rows: number): Promise<void>;
+  /** End a terminal's shell and what runs in it. */
+  closeTerminal(id: string): Promise<void>;
+
   listProviders(): Promise<ProviderInfo[]>;
   providerStatus(provider: ProviderId): Promise<ProviderStatus>;
   /** projectId: the project the list is shown for (Claude Code reads its settings). */
   listModels(provider: ProviderId, projectId?: string): Promise<ModelOption[]>;
+  /**
+   * The slash commands of a provider's agent, for the project in view. Empty for a
+   * provider whose agent has none (Flixa, the API-key providers) or cannot say.
+   */
+  listCommands(provider: ProviderId, projectId?: string): Promise<AgentCommand[]>;
   startFlixaLogin(): Promise<void>;
   cancelFlixaLogin(): Promise<void>;
   signOutFlixa(): Promise<void>;
@@ -169,6 +199,16 @@ export interface AppApi {
    */
   startCodexLogin(provider: ProviderId): Promise<{ ok: boolean; error: string | null }>;
   signOutCodex(provider: ProviderId): Promise<void>;
+  /**
+   * Runs the own sign-in of an agent that speaks ACP (Antigravity: a Google account, in
+   * the browser); resolves when it finishes. The app sees none of what the agent gets.
+   */
+  startAgentLogin(provider: ProviderId): Promise<{ ok: boolean; error: string | null }>;
+  /**
+   * Run the own installer of an agent that is not installed (Claude Code: Anthropic's,
+   * from claude.ai); resolves when it ends. Only on the user's click.
+   */
+  installAgent(provider: ProviderId): Promise<{ ok: boolean; error: string | null }>;
   /** A built-in API-key provider, or one added again: each has its own key. */
   setApiKey(provider: ApiProviderId | ExtraProviderId, key: string): Promise<void>;
   clearApiKey(provider: ApiProviderId | ExtraProviderId): Promise<void>;
@@ -184,6 +224,7 @@ export interface AppApi {
   onProvidersChanged(listener: () => void): () => void;
   /** Settings were saved, by this window or by the main process; read them again. */
   onSettingsChanged(listener: () => void): () => void;
+  onTerminalEvent(listener: (event: TerminalEvent) => void): () => void;
 }
 
 /** Push channels from the main process to the renderer. */
@@ -193,6 +234,7 @@ export const PUSH_CHANNELS = {
   flixaLogin: "flixa:flixa-login",
   providersChanged: "flixa:providers-changed",
   settingsChanged: "flixa:settings-changed",
+  terminalEvent: "flixa:terminal-event",
 } as const;
 
 /** Request/response methods; each is invoked on the channel `flixa:<method>`. */
@@ -212,6 +254,7 @@ export const INVOKE_METHODS = [
   "addProject",
   "addProjectFolders",
   "setProjectFolders",
+  "renameProject",
   "removeProject",
   "listThreads",
   "getThread",
@@ -235,9 +278,16 @@ export const INVOKE_METHODS = [
   "listPullRequests",
   "getPullRequest",
   "gitCommit",
+  "listTerminals",
+  "openTerminal",
+  "readTerminal",
+  "writeTerminal",
+  "resizeTerminal",
+  "closeTerminal",
   "listProviders",
   "providerStatus",
   "listModels",
+  "listCommands",
   "startFlixaLogin",
   "cancelFlixaLogin",
   "signOutFlixa",
@@ -245,6 +295,8 @@ export const INVOKE_METHODS = [
   "agentUsage",
   "startCodexLogin",
   "signOutCodex",
+  "startAgentLogin",
+  "installAgent",
   "setApiKey",
   "clearApiKey",
   "getProviderEnv",

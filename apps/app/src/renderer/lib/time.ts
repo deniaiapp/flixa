@@ -17,3 +17,17 @@ export function formatRelativeTime(timestamp: number, now: number = Date.now()):
   }
   return new Date(timestamp).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
+
+/** How long a run has been going: `8s`, `1m 05s`, `1h 02m`. */
+export function formatElapsed(milliseconds: number): string {
+  const seconds = Math.floor(Math.max(0, milliseconds) / 1000);
+  const two = (value: number) => String(value).padStart(2, "0");
+  if (seconds < 60) {
+    return `${seconds}s`;
+  }
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) {
+    return `${minutes}m ${two(seconds % 60)}s`;
+  }
+  return `${Math.floor(minutes / 60)}h ${two(minutes % 60)}m`;
+}

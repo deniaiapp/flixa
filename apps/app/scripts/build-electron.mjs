@@ -2,8 +2,9 @@ import { build, context } from "esbuild";
 
 /**
  * Bundle the main process (ESM) and the preload script (CommonJS, required by sandboxed
- * preloads). Workspace packages and the AI SDK are bundled; Electron and the Claude
- * Agent SDK (which spawns Claude Code from its own package folder) stay external.
+ * preloads). Workspace packages and the AI SDK are bundled; Electron, the Claude Agent
+ * SDK (kept as the package it is published as), and the pseudoterminal
+ * library (a native module with a prebuilt binary per platform) stay external.
  */
 const shared = {
   bundle: true,
@@ -11,7 +12,7 @@ const shared = {
   target: "node22",
   sourcemap: "linked",
   logLevel: "info",
-  external: ["electron", "@anthropic-ai/claude-agent-sdk"],
+  external: ["electron", "@anthropic-ai/claude-agent-sdk", "@lydell/node-pty"],
 };
 
 const configs = [

@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { delimiter, dirname, join, normalize } from "node:path";
 
 /** How to start a command-line program: the executable plus arguments placed before ours. */
@@ -9,10 +10,55 @@ export interface Launch {
   env?: Record<string, string>;
 }
 
+/** The value of `name` in `env`; Windows reads names in any case. */
+function envValue(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  platform: NodeJS.Platform,
+): string | undefined {
+  if (platform !== "win32") {
+    return env[name];
+  }
+  const upper = name.toUpperCase();
+  const key = Object.keys(env).find((existing) => existing.toUpperCase() === upper);
+  return key === undefined ? undefined : env[key];
+}
+
+/**
+ * A value the user typed, as a shell would have passed it: a leading `~` is the home
+ * folder, and on Windows `%NAME%` is that variable (left as typed when it is not set).
+ * Nothing else is touched, so `$` in a key or password stays as it is. Without this a
+ * program is given `%USERPROFILE%\.claude` as a folder relative to where it runs.
+ */
+export function expandEnvValue(
+  value: string,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  let expanded =
+    platform === "win32"
+      ? value.replace(
+          /%([^%=\s]+)%/g,
+          (whole, name: string) => envValue(env, name, platform) ?? whole,
+        )
+      : value;
+  if (
+    expanded === "~" ||
+    expanded.startsWith("~/") ||
+    (platform === "win32" && expanded.startsWith("~\\"))
+  ) {
+    const home =
+      envValue(env, platform === "win32" ? "USERPROFILE" : "HOME", platform) || homedir();
+    expanded = home + expanded.slice(1);
+  }
+  return expanded;
+}
+
 /**
  * `base` with each of `layers` set over it, the last one winning. Windows takes variable
  * names in any case, so there a name replaces the one spelled differently (`PATH` over
- * `Path`) instead of standing beside it.
+ * `Path`) instead of standing beside it. Values are expanded (`expandEnvValue`) against
+ * what is set before them.
  */
 export function mergeEnv(
   base: NodeJS.ProcessEnv,
@@ -30,7 +76,7 @@ export function mergeEnv(
           }
         }
       }
-      merged[name] = value;
+      merged[name] = value === undefined ? value : expandEnvValue(value, merged, platform);
     }
   }
   return merged;

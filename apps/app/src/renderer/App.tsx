@@ -25,7 +25,10 @@ import { DiffPanel } from "./components/DiffPanel";
 import { DraftView } from "./components/DraftView";
 import { GitContext, type GitUi } from "./components/GitControls";
 import { AlertIcon, FolderIcon, XIcon } from "./components/Icons";
-import { openProjectInPreferred } from "./components/OpenInMenu";
+import { openFolderOf, openProjectInPreferred, openProjectTerminal } from "./components/OpenInMenu";
+import { TerminalPanel } from "./components/TerminalPanel";
+import { ActionContext } from "./lib/slash-commands";
+import { hasTerminal, openTerminal } from "./lib/terminals";
 import { SettingsView } from "./components/SettingsView";
 import { Sidebar, type Selection } from "./components/Sidebar";
 import { clampSplitShare, DEFAULT_SPLIT_SHARE, SplitHandle } from "./components/SplitHandle";
@@ -62,6 +65,8 @@ export function App() {
   /** The saved projects and, ahead of them, the one of threads without a project. */
   const allProjects = useMemo(() => sidebarProjects(projects), [projects]);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
+  /** The project whose name is being typed in the sidebar. */
+  const [renamingProjectId, setRenamingProjectId] = useState<string | null>(null);
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [providersVersion, setProvidersVersion] = useState(0);
@@ -83,6 +88,8 @@ export function App() {
   const shownError = useLastValue(error);
   const [sidebarOpen, setSidebarOpen] = useState(() => localStorage.getItem(SIDEBAR_KEY) !== "0");
   const [paletteOpen, setPaletteOpen] = useState(false);
+  /** The terminal panel is shown. Not kept: a start of the app starts no shell. */
+  const [terminalOpen, setTerminalOpen] = useState(false);
   const palette = usePresence(paletteOpen);
   /** What the confirm dialog is asking about. */
   const [confirming, setConfirming] = useState<
@@ -109,8 +116,6 @@ export function App() {
       return !open;
     });
   }, []);
-  const layout = useMemo(() => ({ sidebarOpen, toggleSidebar }), [sidebarOpen, toggleSidebar]);
-
   useEffect(() => {
     document.documentElement.classList.add(`platform-${IS_MAC ? "darwin" : "other"}`);
     api.getSettings().then(setSettings, showError);
@@ -309,10 +314,46 @@ export function App() {
     [currentProjectId, currentGitStatus, showDiff, toggleDiff, selectedThreadId, showError],
   );
 
+  /** The project of the thread or draft in view, with its folders. */
+  const currentProject = allProjects.find((project) => project.id === currentProjectId);
+
   const openCurrentProject = () => {
-    if (currentProjectId) {
-      void openProjectInPreferred(currentProjectId).catch(showError);
+    if (currentProject) {
+      void openProjectInPreferred(currentProject).catch(showError);
     }
+  };
+
+  const openCurrentTerminal = () => {
+    if (currentProject) {
+      void openProjectTerminal(currentProject).catch(showError);
+    }
+  };
+
+  /** A new terminal in the project in view, in the folder "Open in" opens. */
+  const newTerminal = useCallback(() => {
+    if (currentProject) {
+      setTerminalOpen(true);
+      openTerminal(currentProject.id, openFolderOf(currentProject)).catch(showError);
+    }
+  }, [currentProject, showError]);
+  /** Show the terminal panel, with a terminal in it, or hide it; its shells keep running. */
+  const toggleTerminal = useCallback(() => {
+    if (terminalOpen || !currentProject || hasTerminal(currentProject.id)) {
+      setTerminalOpen(!terminalOpen);
+    } else {
+      newTerminal();
+    }
+  }, [terminalOpen, currentProject, newTerminal]);
+  const layout = useMemo(
+    () => ({ sidebarOpen, toggleSidebar, terminalOpen, toggleTerminal }),
+    [sidebarOpen, toggleSidebar, terminalOpen, toggleTerminal],
+  );
+
+  const renameProject = (project: Project, name: string) => {
+    void api
+      .renameProject(project.id, name)
+      .then(() => api.listProjects())
+      .then(setProjects, showError);
   };
 
   /** Move to the previous or next thread in sidebar order. */
@@ -353,6 +394,20 @@ export function App() {
         return true;
       case "openProject":
         openCurrentProject();
+        return true;
+      case "toggleTerminal":
+        // Without a project in view the keys stay with the page.
+        if (!currentProject) {
+          return false;
+        }
+        toggleTerminal();
+        return true;
+      case "openTerminal":
+        // Without a project in view the keys stay with the page.
+        if (!currentProject) {
+          return false;
+        }
+        openCurrentTerminal();
         return true;
       case "openSettings":
         setSelection({ kind: "settings" });
@@ -431,7 +486,6 @@ export function App() {
       return [];
     }
     const projectNames = new Map(allProjects.map((project) => [project.id, project.name]));
-    const currentProject = allProjects.find((project) => project.id === currentProjectId);
     const select = (next: Selection) => () => setSelection(next);
     return [
       {
@@ -471,7 +525,7 @@ export function App() {
             },
           ]
         : []),
-      ...(currentProjectId
+      ...(currentProject
         ? [
             {
               id: "open",
@@ -480,6 +534,44 @@ export function App() {
               hint: shortcut("openProject"),
               keywords: "file manager explorer finder vscode cursor zed",
               run: openCurrentProject,
+            },
+            {
+              id: "terminal-panel",
+              group: "Actions",
+              label: terminalOpen ? "Hide terminal" : "Show terminal",
+              hint: shortcut("toggleTerminal"),
+              keywords: "shell console powershell command prompt bash zsh panel",
+              run: toggleTerminal,
+            },
+            {
+              id: "terminal-new",
+              group: "Actions",
+              label: "New terminal",
+              keywords: "shell console powershell command prompt bash zsh tab",
+              run: newTerminal,
+            },
+            {
+              id: "terminal",
+              group: "Actions",
+              label: "Open the system's terminal in the project",
+              hint: shortcut("openTerminal"),
+              keywords: "shell console external window",
+              run: openCurrentTerminal,
+            },
+          ]
+        : []),
+      ...(currentProject && currentProject.id !== NO_PROJECT.id
+        ? [
+            {
+              id: "rename-project",
+              group: "Actions",
+              label: `Rename ${currentProject.name}`,
+              keywords: "project name",
+              run: () => {
+                // The name is typed in the project's row.
+                setSidebarOpen(true);
+                setRenamingProjectId(currentProject.id);
+              },
             },
           ]
         : []),
@@ -534,7 +626,16 @@ export function App() {
     ];
     // Built when the palette opens; the handlers it calls read current state when run.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [palette.mounted, projects, threads, sidebarOpen, currentProjectId, showDiff, bindings]);
+  }, [
+    palette.mounted,
+    projects,
+    threads,
+    sidebarOpen,
+    currentProjectId,
+    showDiff,
+    terminalOpen,
+    bindings,
+  ]);
 
   let content;
   if (view?.kind === "settings" && settings) {
@@ -629,148 +730,163 @@ export function App() {
       <LayoutContext value={layout}>
         <GitContext value={gitUi}>
           <SettingsContext value={settings ?? DEFAULT_SETTINGS}>
-            <div
-              className={`relative flex h-full ${showDiff ? "diff-open" : ""} ${split ? "split-open" : ""}`}
-              style={
-                {
-                  "--chat-width": CHAT_WIDTH_VALUES[settings?.chatWidth ?? "normal"],
-                } as React.CSSProperties
-              }
-            >
-              {sidebarOpen ? (
-                <Sidebar
-                  projects={projects}
-                  threads={threads}
-                  selection={selection}
-                  onSelect={setSelection}
-                  onNewThread={newThread}
-                  onAddProject={() => void addProject()}
-                  onRemoveProject={(project) => setConfirming({ kind: "project", project })}
-                  onAddProjectFolders={(project) =>
-                    void api
-                      .addProjectFolders(project.id)
-                      .then(() => api.listProjects())
-                      .then(setProjects, showError)
-                  }
-                  onOpenProject={(project) =>
-                    void openProjectInPreferred(project.id).catch(showError)
-                  }
-                  splitThreadId={splitId}
-                  onOpenSplit={(summary) => setSplitId(summary.id)}
-                  onDeleteThread={requestDeleteThread}
-                  onUpdateThread={updateThread}
-                  onOpenPalette={() => setPaletteOpen(true)}
-                />
-              ) : null}
-              <main className="relative flex min-w-0 flex-1">
-                <div
-                  className="pane-primary flex min-w-0 basis-0"
-                  style={{ flexGrow: split ? 100 - splitShare : 1 }}
-                >
-                  {content}
-                </div>
-                {split ? <SplitHandle share={splitShare} onChange={changeSplitShare} /> : null}
-                {split ? (
-                  <section
-                    aria-label={`${split.title}, to the side`}
-                    className="flex min-w-0 basis-0"
-                    style={{ flexGrow: splitShare }}
-                  >
-                    {/* The changes panel and the git controls follow the main pane. */}
-                    <GitContext
-                      value={{
-                        ...gitUi,
-                        projectId: split.projectId,
-                        status: null,
-                        turnChanges: false,
-                      }}
-                    >
-                      <ThreadView
-                        key={split.id}
-                        thread={split}
-                        project={allProjects.find((project) => project.id === split.projectId)}
-                        providers={providers}
-                        providersVersion={providersVersion}
-                        onThreadChange={setSplitThread}
-                        onError={showError}
-                        onCloseSplit={() => setSplitId(null)}
-                      />
-                    </GitContext>
-                  </section>
-                ) : null}
-                {errorNotice.mounted ? (
-                  <div
-                    role="alert"
-                    inert={errorNotice.closing}
-                    className={`${errorNotice.closing ? "pop-out" : "pop-in"} shadow-pop absolute top-14 right-4 left-4 z-40 mx-auto flex max-w-xl items-start gap-2.5 rounded-xl border border-red-500/30 bg-canvas py-2.5 pr-2 pl-3.5 text-[13px]`}
-                  >
-                    <AlertIcon className="mt-0.5 h-4 w-4 text-red-500" />
-                    <span className="min-w-0 flex-1 whitespace-pre-wrap text-red-600 dark:text-red-400">
-                      {shownError}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label="Dismiss"
-                      onClick={() => setError(null)}
-                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-dim hover:bg-hover hover:text-fg"
-                    >
-                      <XIcon className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ) : null}
-              </main>
-              {showDiff && currentProjectId ? (
-                <DiffPanel
-                  projectId={currentProjectId}
-                  thread={view?.kind === "thread" ? thread : null}
-                  source={diffSource}
-                  onSourceChange={setDiffSource}
-                  pullRequestsListed={pullRequestsListed}
-                  onPullRequestsListedChange={setPullRequestsListed}
-                  version={gitVersion}
-                  onClose={toggleDiff}
-                />
-              ) : null}
-              {palette.mounted ? (
-                <CommandPalette
-                  items={paletteItems}
-                  closing={palette.closing}
-                  onClose={() => setPaletteOpen(false)}
-                />
-              ) : null}
-              {confirming?.kind === "thread" ? (
-                <ConfirmDialog
-                  title={`Delete “${confirming.summary.title}”?`}
-                  confirmLabel="Delete thread"
-                  dontAskAgainLabel="Don't ask again"
-                  onClose={() => setConfirming(null)}
-                  onConfirm={async (dontAskAgain) => {
-                    if (dontAskAgain) {
-                      await api
-                        .updateSettings({ confirmDelete: false })
-                        .then(setSettings, showError);
+            <ActionContext value={runAction}>
+              <div
+                className={`relative flex h-full ${showDiff ? "diff-open" : ""} ${split ? "split-open" : ""}`}
+                style={
+                  {
+                    "--chat-width": CHAT_WIDTH_VALUES[settings?.chatWidth ?? "normal"],
+                  } as React.CSSProperties
+                }
+              >
+                {sidebarOpen ? (
+                  <Sidebar
+                    projects={projects}
+                    threads={threads}
+                    selection={selection}
+                    onSelect={setSelection}
+                    onNewThread={newThread}
+                    onAddProject={() => void addProject()}
+                    onRemoveProject={(project) => setConfirming({ kind: "project", project })}
+                    onAddProjectFolders={(project) =>
+                      void api
+                        .addProjectFolders(project.id)
+                        .then(() => api.listProjects())
+                        .then(setProjects, showError)
                     }
-                    await deleteThread(confirming.summary);
-                  }}
-                >
-                  {confirming.summary.running
-                    ? "The thread is still running. It is stopped, and its messages are deleted. "
-                    : "The thread's messages are deleted. "}
-                  This cannot be undone. Files in the project are not touched.
-                </ConfirmDialog>
-              ) : null}
-              {confirming?.kind === "project" ? (
-                <ConfirmDialog
-                  title={`Remove ${confirming.project.name}?`}
-                  confirmLabel="Remove project"
-                  onClose={() => setConfirming(null)}
-                  onConfirm={() => removeProject(confirming.project)}
-                >
-                  The project and all of its threads are removed from Flixa App. This cannot be
-                  undone. Files on disk are not touched.
-                </ConfirmDialog>
-              ) : null}
-            </div>
+                    renamingProjectId={renamingProjectId}
+                    onRenamingProject={setRenamingProjectId}
+                    onRenameProject={renameProject}
+                    onOpenProject={(project) =>
+                      void openProjectInPreferred(project).catch(showError)
+                    }
+                    onOpenTerminal={(project) => void openProjectTerminal(project).catch(showError)}
+                    splitThreadId={splitId}
+                    onOpenSplit={(summary) => setSplitId(summary.id)}
+                    onDeleteThread={requestDeleteThread}
+                    onUpdateThread={updateThread}
+                    onOpenPalette={() => setPaletteOpen(true)}
+                  />
+                ) : null}
+                <main className="relative flex min-w-0 flex-1 flex-col">
+                  <div className="flex min-h-0 min-w-0 flex-1">
+                    <div
+                      className="pane-primary flex min-w-0 basis-0"
+                      style={{ flexGrow: split ? 100 - splitShare : 1 }}
+                    >
+                      {content}
+                    </div>
+                    {split ? <SplitHandle share={splitShare} onChange={changeSplitShare} /> : null}
+                    {split ? (
+                      <section
+                        aria-label={`${split.title}, to the side`}
+                        className="flex min-w-0 basis-0"
+                        style={{ flexGrow: splitShare }}
+                      >
+                        {/* The changes panel and the git controls follow the main pane. */}
+                        <GitContext
+                          value={{
+                            ...gitUi,
+                            projectId: split.projectId,
+                            status: null,
+                            turnChanges: false,
+                          }}
+                        >
+                          <ThreadView
+                            key={split.id}
+                            thread={split}
+                            project={allProjects.find((project) => project.id === split.projectId)}
+                            providers={providers}
+                            providersVersion={providersVersion}
+                            onThreadChange={setSplitThread}
+                            onError={showError}
+                            onCloseSplit={() => setSplitId(null)}
+                          />
+                        </GitContext>
+                      </section>
+                    ) : null}
+                  </div>
+                  {terminalOpen && currentProject ? (
+                    <TerminalPanel
+                      project={currentProject}
+                      onClose={() => setTerminalOpen(false)}
+                      onError={showError}
+                    />
+                  ) : null}
+                  {errorNotice.mounted ? (
+                    <div
+                      role="alert"
+                      inert={errorNotice.closing}
+                      className={`${errorNotice.closing ? "pop-out" : "pop-in"} shadow-pop absolute top-14 right-4 left-4 z-40 mx-auto flex max-w-xl items-start gap-2.5 rounded-xl border border-red-500/30 bg-canvas py-2.5 pr-2 pl-3.5 text-[13px]`}
+                    >
+                      <AlertIcon className="mt-0.5 h-4 w-4 text-red-500" />
+                      <span className="min-w-0 flex-1 whitespace-pre-wrap text-red-600 dark:text-red-400">
+                        {shownError}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Dismiss"
+                        onClick={() => setError(null)}
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-dim hover:bg-hover hover:text-fg"
+                      >
+                        <XIcon className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ) : null}
+                </main>
+                {showDiff && currentProjectId ? (
+                  <DiffPanel
+                    projectId={currentProjectId}
+                    thread={view?.kind === "thread" ? thread : null}
+                    source={diffSource}
+                    onSourceChange={setDiffSource}
+                    pullRequestsListed={pullRequestsListed}
+                    onPullRequestsListedChange={setPullRequestsListed}
+                    version={gitVersion}
+                    onClose={toggleDiff}
+                  />
+                ) : null}
+                {palette.mounted ? (
+                  <CommandPalette
+                    items={paletteItems}
+                    closing={palette.closing}
+                    onClose={() => setPaletteOpen(false)}
+                  />
+                ) : null}
+                {confirming?.kind === "thread" ? (
+                  <ConfirmDialog
+                    title={`Delete “${confirming.summary.title}”?`}
+                    confirmLabel="Delete thread"
+                    dontAskAgainLabel="Don't ask again"
+                    onClose={() => setConfirming(null)}
+                    onConfirm={async (dontAskAgain) => {
+                      if (dontAskAgain) {
+                        await api
+                          .updateSettings({ confirmDelete: false })
+                          .then(setSettings, showError);
+                      }
+                      await deleteThread(confirming.summary);
+                    }}
+                  >
+                    {confirming.summary.running
+                      ? "The thread is still running. It is stopped, and its messages are deleted. "
+                      : "The thread's messages are deleted. "}
+                    This cannot be undone. Files in the project are not touched.
+                  </ConfirmDialog>
+                ) : null}
+                {confirming?.kind === "project" ? (
+                  <ConfirmDialog
+                    title={`Remove ${confirming.project.name}?`}
+                    confirmLabel="Remove project"
+                    onClose={() => setConfirming(null)}
+                    onConfirm={() => removeProject(confirming.project)}
+                  >
+                    The project and all of its threads are removed from Flixa App. This cannot be
+                    undone. Files on disk are not touched.
+                  </ConfirmDialog>
+                ) : null}
+              </div>
+            </ActionContext>
           </SettingsContext>
         </GitContext>
       </LayoutContext>

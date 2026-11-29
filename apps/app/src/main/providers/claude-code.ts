@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { readFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 import type {
@@ -8,11 +9,16 @@ import type {
   Query,
   SDKMessage,
   SDKUserMessage,
+  SettingSource,
+  SlashCommand as ClaudeSlashCommand,
 } from "@anthropic-ai/claude-agent-sdk";
-import { completeStringArguments } from "@deniai/flixa-core";
+import { completeStringArguments, CORE_TOOLS } from "@deniai/flixa-core";
+import { createNodeToolHost } from "@deniai/flixa-core/node";
 import { claudeContextParts } from "./context-parts";
-import { claudeUsage, currentUsage, mergeUsage } from "./usage";
+import { claudePlanUsage, claudeUsage, currentUsage, mergeUsage } from "./usage";
 import type {
+  AgentCommand,
+  ClaudeCodeHarness,
   AgentUsage,
   ApprovalLevel,
   BackgroundTask,
@@ -22,6 +28,20 @@ import type {
 } from "../../shared/types";
 import type { RunImage } from "../attachments";
 import { mergeEnv } from "../executables";
+import { buildAgentInstructions } from "../prompts";
+import { FLIXA_APPROVAL_MODES } from "./approval";
+import {
+  createFlixaToolServer,
+  FLIXA_MCP_SERVER,
+  FLIXA_TOOL_PREFIX,
+  flixaToolName,
+} from "./claude-flixa-tools";
+import {
+  claudeInstaller,
+  runInstaller,
+  type InstallerLaunch,
+  type InstallResult,
+} from "../install";
 import { cleanTitle, TITLE_INSTRUCTIONS, titleRequest } from "../titles";
 import {
   errorMessage,
@@ -97,6 +117,46 @@ const FALLBACK_MODELS: ModelOption[] = [
 const MODEL_LIST_TIMEOUT_MS = 15_000;
 /** A list older than this is read again in the background the next time it is shown. */
 const MODEL_LIST_MAX_AGE_MS = 10 * 60_000;
+
+/**
+ * Commands of Claude Code's that act on its own terminal interface, or on what this app
+ * has a control for (the model, the effort, the thread's name): left out of the menu.
+ */
+const TERMINAL_ONLY_COMMANDS = new Set([
+  "clear",
+  "color",
+  "config",
+  "effort",
+  "fast",
+  "focus",
+  "heapdump",
+  "model",
+  "output-style",
+  "rename",
+]);
+
+/** Claude Code's command list as the message box shows it. */
+export function claudeCommands(listed: readonly ClaudeSlashCommand[]): AgentCommand[] {
+  const seen = new Set<string>();
+  const commands: AgentCommand[] = [];
+  for (const command of listed) {
+    // Two rows can share a name (a user's command and Claude Code's own): one is shown.
+    if (
+      command.name.startsWith("_") ||
+      TERMINAL_ONLY_COMMANDS.has(command.name) ||
+      seen.has(command.name)
+    ) {
+      continue;
+    }
+    seen.add(command.name);
+    commands.push({
+      name: command.name,
+      description: command.description,
+      ...(command.argumentHint ? { argumentHint: command.argumentHint } : {}),
+    });
+  }
+  return commands;
+}
 
 /**
  * Claude Code's own model list as picker rows, named in full: `Claude Opus 5.5`, not
@@ -205,21 +265,41 @@ export function resolveConfiguredEffort(
   return cap && EFFORTS.indexOf(configured) > EFFORTS.indexOf(cap) ? cap : configured;
 }
 
-/** The `claude` executable on PATH. `.cmd` shims cannot be spawned directly, so skip them. */
-export function findClaudeOnPath(env: NodeJS.ProcessEnv = process.env): string | null {
-  const names = process.platform === "win32" ? ["claude.exe"] : ["claude"];
-  for (const dir of (env["PATH"] ?? env["Path"] ?? "").split(delimiter)) {
-    if (!dir) {
-      continue;
+/** What the provider says when the user has no Claude Code: the app does not ship one. */
+export const CLAUDE_NOT_FOUND =
+  "Claude Code was not found. Install it (npm i -g @anthropic-ai/claude-code, or the installer at claude.com/claude-code) or set its path in Settings.";
+
+/**
+ * The user's Claude Code: `claude` on PATH, else where its installers put it. Its own
+ * installer uses `~/.local/bin`, which is not always on PATH (and never on the PATH of an
+ * app started from the macOS Dock, like Homebrew's folders). On Windows npm puts a `.cmd`
+ * shim on PATH, which cannot be started without a shell; the program is in the package
+ * beside it.
+ */
+export function findClaude(
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  const windows = platform === "win32";
+  const name = windows ? "claude.exe" : "claude";
+  const dirs = (env["PATH"] ?? env["Path"] ?? "").split(delimiter).filter(Boolean);
+  for (const dir of dirs) {
+    if (existsSync(join(dir, name))) {
+      return join(dir, name);
     }
-    for (const name of names) {
-      const candidate = join(dir, name);
-      if (existsSync(candidate)) {
-        return candidate;
+    if (windows && existsSync(join(dir, "claude.cmd"))) {
+      const packaged = join(dir, "node_modules", "@anthropic-ai", "claude-code", "bin", name);
+      if (existsSync(packaged)) {
+        return packaged;
       }
     }
   }
-  return null;
+  const known = [
+    join(home, ".local", "bin"),
+    ...(platform === "darwin" ? ["/opt/homebrew/bin", "/usr/local/bin"] : []),
+  ];
+  return known.map((dir) => join(dir, name)).find((candidate) => existsSync(candidate)) ?? null;
 }
 
 /**
@@ -251,12 +331,30 @@ export class ClaudeCodeProvider implements Provider {
     private readonly loadQuery: () => Promise<StartQuery> = async () =>
       (await import("@anthropic-ai/claude-agent-sdk")).query,
     /** Which provider this is (Claude Code can be added again), and the user's variables for it. */
-    identity: { id?: ProviderId; label?: string; env?: EnvSource } = {},
+    identity: {
+      id?: ProviderId;
+      label?: string;
+      env?: EnvSource;
+      /** Whose tools and rules a session runs with; Claude Code's own unless set. */
+      harness?: () => Promise<ClaudeCodeHarness>;
+      /** Looks for the user's Claude Code; tests give their own. */
+      find?: (env: NodeJS.ProcessEnv) => string | null;
+      /** Runs Claude Code's installer; tests give their own. */
+      runInstaller?: (launch: InstallerLaunch) => Promise<InstallResult>;
+    } = {},
   ) {
     this.id = identity.id ?? "claude-code";
     this.label = identity.label ?? "Claude Code";
     this.userEnv = identity.env ?? NO_ENV;
+    this.find = identity.find ?? findClaude;
+    this.harness = identity.harness ?? (async () => "claude-code");
+    this.runInstaller = identity.runInstaller ?? runInstaller;
   }
+
+  private readonly runInstaller: (launch: InstallerLaunch) => Promise<InstallResult>;
+
+  private readonly find: (env: NodeJS.ProcessEnv) => string | null;
+  private readonly harness: () => Promise<ClaudeCodeHarness>;
 
   private readonly userEnv: EnvSource;
 
@@ -275,17 +373,48 @@ export class ClaudeCodeProvider implements Provider {
     return JSON.stringify([
       await this.allowTelemetry(),
       await this.userEnv(),
-      (await this.executable()) ?? null,
+      await this.findExecutable(),
     ]);
   }
 
-  private async executable(): Promise<string | undefined> {
+  /** The path set in Settings, else the user's Claude Code where it is found; null without one. */
+  private async findExecutable(): Promise<string | null> {
     const configured = (await this.configuredPath()).trim();
-    if (configured) {
-      return configured;
-    }
-    return findClaudeOnPath(await this.baseEnv()) ?? undefined;
+    return configured || this.find(await this.baseEnv());
   }
+
+  /**
+   * The Claude Code to start. The app ships none (the Agent SDK's own copy is left out of
+   * the installers, and never used from the source tree either), so without one it fails.
+   */
+  private async executable(): Promise<string> {
+    const found = await this.findExecutable();
+    if (!found) {
+      throw new Error(CLAUDE_NOT_FOUND);
+    }
+    return found;
+  }
+
+  /**
+   * Install Claude Code with Anthropic's own installer, on the user's click. The app only
+   * starts it: what is downloaded, and from where, is the installer's.
+   */
+  async install(): Promise<InstallResult> {
+    this.installing ??= this.runInstaller(claudeInstaller()).finally(() => {
+      this.installing = null;
+    });
+    const result = await this.installing;
+    if (result.ok && !(await this.findExecutable())) {
+      return {
+        ok: false,
+        error: "The installer finished, but Claude Code was not found. Set its path in Settings.",
+      };
+    }
+    this.restart();
+    return result;
+  }
+
+  private installing: Promise<InstallResult> | null = null;
 
   restart(): void {
     this.models = null;
@@ -294,9 +423,9 @@ export class ClaudeCodeProvider implements Provider {
   }
 
   /**
-   * The claude.ai plan's limits as Claude Code last reported them: it sends them with its
-   * replies, so there are none before the first turn since the app started, and none at all
-   * with an API key. Nothing is requested for this.
+   * The claude.ai plan's limits as Claude Code last reported them: with its replies, and
+   * in its usage answer at the end of each turn (`readPlanUsage`). There are none before
+   * the first turn since the app started, and none at all with an API key.
    */
   async planUsage(): Promise<AgentUsage | null> {
     return currentUsage(this.rateLimits);
@@ -313,10 +442,13 @@ export class ClaudeCodeProvider implements Provider {
     if (configured && !existsSync(configured)) {
       return { state: "unavailable", detail: `Claude Code was not found at ${configured}.` };
     }
-    const path = await this.executable();
+    const path = await this.findExecutable();
+    if (!path) {
+      return { state: "unavailable", detail: CLAUDE_NOT_FOUND, install: claudeInstaller().shown };
+    }
     return {
       state: "ready",
-      detail: `${path ? `Using ${path}.` : "Using the Claude Code bundled with the Agent SDK."} If you have not signed in, run "claude" in a terminal and use /login.`,
+      detail: `Using ${path}. If you have not signed in, run "claude" in a terminal and use /login.`,
     };
   }
 
@@ -365,6 +497,58 @@ export class ClaudeCodeProvider implements Provider {
     }
   }
 
+  /**
+   * Claude Code's slash commands and skills in a project, as a session there has them.
+   * Asked of a process that gets no prompt, so no tokens are spent, and kept for a while.
+   */
+  async listCommands(context?: { projectPath?: string }): Promise<AgentCommand[]> {
+    const flixa = (await this.harness()) === "flixa";
+    const key = JSON.stringify([context?.projectPath ?? null, flixa, await this.startedWith()]);
+    const known = this.commands.get(key);
+    if (known && Date.now() - known.readAt < MODEL_LIST_MAX_AGE_MS) {
+      return known.commands;
+    }
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const { query } = await import("@anthropic-ai/claude-agent-sdk");
+      const session = query({
+        prompt: noPrompt(),
+        options: {
+          ...(context?.projectPath ? { cwd: context.projectPath } : {}),
+          pathToClaudeCodeExecutable: await this.executable(),
+          // What a session of the thread loads: the project's commands only with Claude
+          // Code's own tools and rules.
+          settingSources: flixa ? ["user"] : ["user", "project", "local"],
+          env: await this.processEnv(),
+        },
+      });
+      try {
+        const listed = await Promise.race([
+          session.supportedCommands(),
+          new Promise<null>((resolve) => {
+            timer = setTimeout(() => resolve(null), MODEL_LIST_TIMEOUT_MS);
+          }),
+        ]);
+        if (!listed) {
+          return known?.commands ?? [];
+        }
+        const commands = claudeCommands(listed);
+        this.commands.set(key, { commands, readAt: Date.now() });
+        return commands;
+      } finally {
+        session.close();
+      }
+    } catch {
+      // Not installed, or it did not start: the menu has the app's own commands.
+      return known?.commands ?? [];
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Command lists read so far, by what they were read with. */
+  private readonly commands = new Map<string, { commands: AgentCommand[]; readAt: number }>();
+
   /** Ask a Claude Code process for its models. It gets no prompt, so no tokens are spent. */
   private readModels(): Promise<ModelOption[]> {
     this.modelsRead ??= (async () => {
@@ -375,7 +559,7 @@ export class ClaudeCodeProvider implements Provider {
         const session = query({
           prompt: noPrompt(),
           options: {
-            ...(pathToClaudeCodeExecutable ? { pathToClaudeCodeExecutable } : {}),
+            pathToClaudeCodeExecutable,
             settingSources: ["user"],
             env: await this.processEnv(),
           },
@@ -406,7 +590,10 @@ export class ClaudeCodeProvider implements Provider {
       // The SDK looks for the user's settings in this app's own environment. A provider
       // pointed at another configuration folder has them there, so they are read from that
       // folder here, and the SDK adds what goes over them: the project's and the managed ones.
-      const configDir = (await this.userEnv())["CLAUDE_CONFIG_DIR"]?.trim();
+      const configDir =
+        "CLAUDE_CONFIG_DIR" in (await this.userEnv())
+          ? (await this.baseEnv())["CLAUDE_CONFIG_DIR"]?.trim()
+          : undefined;
       const resolved = await resolveSettings({
         ...(projectPath ? { cwd: projectPath } : {}),
         settingSources: [
@@ -450,7 +637,7 @@ export class ClaudeCodeProvider implements Provider {
           thinking: { type: "disabled" },
           persistSession: false,
           abortController,
-          ...(pathToClaudeCodeExecutable ? { pathToClaudeCodeExecutable } : {}),
+          pathToClaudeCodeExecutable,
           // The user's settings carry how Claude Code signs in; project ones add nothing here.
           settingSources: ["user"],
           env: await this.processEnv(),
@@ -557,7 +744,8 @@ export class ClaudeCodeProvider implements Provider {
       thread.model,
       thread.effort ?? null,
       thread.approval,
-      (await this.executable()) ?? null,
+      await this.harness(),
+      await this.findExecutable(),
       await this.allowTelemetry(),
       await this.userEnv(),
     ]);
@@ -569,6 +757,9 @@ export class ClaudeCodeProvider implements Provider {
     const permissionMode = PERMISSION_MODES[thread.approval];
     const pathToClaudeCodeExecutable = await this.executable();
     const session = new LiveSession(thread.id, key, context.state.claudeSessionId);
+    const flixa = (await this.harness()) === "flixa";
+    /** The run a tool call of the session belongs to. */
+    const currentTurn = async () => session.turn ?? (await this.waitForTurn(session));
     session.query = query({
       prompt: session.input,
       options: {
@@ -577,15 +768,54 @@ export class ClaudeCodeProvider implements Provider {
         resume: session.sessionId,
         model: thread.model === "default" ? undefined : thread.model,
         ...(isEffort(thread.effort) ? { effort: thread.effort } : {}),
-        permissionMode,
-        allowDangerouslySkipPermissions: permissionMode === "bypassPermissions",
         includePartialMessages: true,
         abortController: session.abortController,
-        ...(pathToClaudeCodeExecutable ? { pathToClaudeCodeExecutable } : {}),
-        settingSources: ["user", "project", "local"],
-        systemPrompt: { type: "preset", preset: "claude_code" },
-        // Questions need their own UI; until then Claude asks in plain text.
-        disallowedTools: ["AskUserQuestion"],
+        pathToClaudeCodeExecutable,
+        ...(flixa
+          ? {
+              // Flixa's tools, instructions and approval rules; Claude Code's sign-in,
+              // models and loop. Its own tools are off, and so is every MCP server but
+              // this one. The user's settings stay (their model and effort), the
+              // project's do not: Flixa's instructions read AGENTS.md themselves.
+              tools: [],
+              mcpServers: {
+                [FLIXA_MCP_SERVER]: createFlixaToolServer({
+                  tools: CORE_TOOLS,
+                  host: createNodeToolHost({
+                    workspaceRoot: project.path,
+                    additionalRoots: project.extraPaths,
+                    // Claude Code's own background tasks are off with its tools.
+                    background: false,
+                  }),
+                  mode: FLIXA_APPROVAL_MODES[thread.approval],
+                  turn: async () => {
+                    const turn = await currentTurn();
+                    return turn
+                      ? {
+                          signal: turn.context.signal,
+                          emit: (event) => turn.context.emit(event),
+                          requestApproval: (callId, note) =>
+                            turn.context.requestApproval(callId, note),
+                          denied: (callId) => turn.deniedCalls.add(callId),
+                        }
+                      : null;
+                  },
+                }),
+              },
+              strictMcpConfig: true,
+              settingSources: ["user"] as SettingSource[],
+              systemPrompt: await buildAgentInstructions(project.path, project.extraPaths),
+              // Every call reaches Flixa's rules, which decide in the tool server.
+              permissionMode: "default" as const,
+            }
+          : {
+              permissionMode,
+              allowDangerouslySkipPermissions: permissionMode === "bypassPermissions",
+              settingSources: ["user", "project", "local"] as SettingSource[],
+              systemPrompt: { type: "preset" as const, preset: "claude_code" as const },
+              // Questions need their own UI; until then Claude asks in plain text.
+              disallowedTools: ["AskUserQuestion"],
+            }),
         // Claude Code repeats each message when it takes it: how a steer is known to have arrived.
         extraArgs: { "replay-user-messages": null },
         env: await this.processEnv(),
@@ -596,8 +826,12 @@ export class ClaudeCodeProvider implements Provider {
           }
         },
         canUseTool: async (toolName, input, options) => {
+          // Flixa's rules decide where its tools run (`callFlixaTool`), and ask there.
+          if (flixa && toolName.startsWith(FLIXA_TOOL_PREFIX)) {
+            return { behavior: "allow", updatedInput: input };
+          }
           // A turn Claude Code began itself may ask before its run is shown.
-          const turn = session.turn ?? (await this.waitForTurn(session));
+          const turn = await currentTurn();
           if (!turn) {
             return { behavior: "deny", message: "The session was closed." };
           }
@@ -678,7 +912,7 @@ export class ClaudeCodeProvider implements Provider {
         if (message.type !== "result") {
           continue;
         }
-        await this.reportContext(session, turn);
+        await Promise.all([this.reportContext(session, turn), this.readPlanUsage(session)]);
         // A steer that came too late for this turn runs as a turn of its own, right after.
         if (session.steers.size > 0) {
           continue;
@@ -722,6 +956,32 @@ export class ClaudeCodeProvider implements Provider {
       }
     } catch {
       // The size from the turn's requests stands; only the breakdown is missing.
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Ask Claude Code for the plan's usage as a turn ends: the data behind its `/usage`,
+   * which has what the rate limit events leave out, the weekly limit of a model with one
+   * of its own (Fable). Claude Code reads it from Anthropic with its own sign-in. The call
+   * is experimental in the SDK: without an answer, what the events said stands.
+   */
+  private async readPlanUsage(session: LiveSession): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const usage = await Promise.race([
+        session.query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({
+          // Only the limits: the rest is a scan of a week of transcripts.
+          skipBehaviors: true,
+        }),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), PLAN_USAGE_TIMEOUT_MS);
+        }),
+      ]);
+      this.rateLimits = mergeUsage(this.rateLimits, claudePlanUsage(usage));
+    } catch {
+      // An older Claude Code, or no answer from Anthropic.
     } finally {
       clearTimeout(timer);
     }
@@ -817,6 +1077,8 @@ export class ClaudeCodeProvider implements Provider {
 
 /** How long a turn's end waits for Claude Code's count of its context. */
 const CONTEXT_USAGE_TIMEOUT_MS = 2_000;
+/** How long a turn's end waits for the plan's usage, which Claude Code asks Anthropic for. */
+const PLAN_USAGE_TIMEOUT_MS = 3_000;
 
 /** How long a process with no turn and no background task left is kept. */
 const IDLE_SESSION_MS = 60_000;
@@ -1028,7 +1290,12 @@ export interface SeenMessages {
   /** The model request in progress: its model and what its prompt takes, cache included. */
   request?: { model: string; promptTokens: number };
   /** Compactions of the turn so far, and whether the last one is still under way. */
-  compaction?: { count: number; running: boolean };
+  compaction?: {
+    count: number;
+    running: boolean;
+    /** The last one was said to have ended, with no boundary yet: one may still follow. */
+    ended?: boolean;
+  };
 }
 
 /** The tokens of a request's prompt: what was read from and written to the cache counts too. */
@@ -1105,7 +1372,8 @@ export function handleMessage(
       }
       // The model has begun to write a tool call; its input follows piece by piece.
       if (event.type === "content_block_start" && event.content_block.type === "tool_use") {
-        const { id, name } = event.content_block;
+        const { id } = event.content_block;
+        const name = flixaToolName(event.content_block.name);
         writing.set(event.index, { id, name, json: "", title: name });
         context.emit({ type: "tool_started", callId: id, name, title: name, writing: true });
         return { currentMessageId };
@@ -1166,11 +1434,12 @@ export function handleMessage(
           }
         } else if (block.type === "tool_use") {
           const input = isRecord(block.input) ? block.input : {};
+          const name = flixaToolName(block.name);
           context.emit({
             type: "tool_started",
             callId: block.id,
-            name: block.name,
-            title: describeClaudeTool(block.name, input),
+            name,
+            title: describeClaudeTool(name, input),
           });
         }
       }
@@ -1232,11 +1501,14 @@ export function handleMessage(
           if (!compaction.running) {
             compaction.count += 1;
             compaction.running = true;
+            compaction.ended = false;
             context.emit({ type: "compaction", id: id(), status: "running" });
           }
         } else if (compaction.running && message.compact_result) {
-          // How it ended, when no boundary said so.
+          // How it ended, when no boundary said so. After `/compact` the boundary comes
+          // next, and adds its numbers to the same compaction.
           compaction.running = false;
+          compaction.ended = true;
           context.emit({
             type: "compaction",
             id: id(),
@@ -1248,10 +1520,11 @@ export function handleMessage(
       }
       // Claude Code summarized the conversation: the context is smaller from here.
       if (message.subtype === "compact_boundary") {
-        if (!compaction.running) {
+        if (!compaction.running && !compaction.ended) {
           compaction.count += 1;
         }
         compaction.running = false;
+        compaction.ended = false;
         const { pre_tokens: before, post_tokens: after } = message.compact_metadata ?? {};
         context.emit({
           type: "compaction",

@@ -5,16 +5,32 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import {
   CORE_TOOLS,
   DEFAULT_MAX_AGENT_STEPS,
+  contextReport,
   createDeniedToolResult,
+  listAgentCommands,
   needsApproval,
+  resolveAgentCommand,
   runTool,
   summarizeToolCall,
   type AgentTool,
+  type AgentToolCall,
   type ApprovalMode,
   type ToolHost,
   type ToolResult,
 } from "@deniai/flixa-core";
-import { createNodeToolHost } from "@deniai/flixa-core/node";
+import {
+  createNodeToolHost,
+  createTaskTool,
+  findSubagent,
+  formatSubagentListForPrompt,
+  loadAgentFeatures,
+  loadCustomCommands,
+  loadSubagents,
+  resolveSubagentTools,
+  runMemoryCommand,
+  saveMemoryShortcut,
+  type AgentFeatures,
+} from "@deniai/flixa-core/node";
 import {
   generateText,
   jsonSchema,
@@ -26,6 +42,7 @@ import {
 import {
   BUILTIN_PROVIDER_LABELS,
   effortKey,
+  type AgentCommand,
   type ApiProviderId,
   type ExtraProviderId,
   type ModelOption,
@@ -344,6 +361,11 @@ export class ApiProvider implements Provider {
    * then the provider's list or the model's id. A model nothing is known about gets none,
    * since a model without reasoning may reject an effort.
    */
+  /** The commands of Flixa's agent, and the user's own prompt templates for the project. */
+  async listCommands(context?: { projectPath?: string }): Promise<AgentCommand[]> {
+    return listAgentCommands(loadCustomCommands(context?.projectPath), { compacts: false });
+  }
+
   async listModels(): Promise<ModelOption[]> {
     const overrides = await this.reasoningOverrides();
     const efforts = [...this.spec.efforts];
@@ -436,9 +458,52 @@ export class ApiProvider implements Provider {
       additionalRoots: project.extraPaths,
       background: this.shells.manager(thread.id),
     });
-    const system = await buildAgentInstructions(project.path, project.extraPaths);
+    // What the user set up for the agent in this workspace, as in every Flixa client:
+    // skills, permission rules, and hooks.
+    const features = loadAgentFeatures(project.path, {
+      sessionId: thread.id,
+      requestApproval: (request) =>
+        context.requestApproval(request.call.callId, request.modelReason ?? request.reason),
+    });
     const mode = FLIXA_APPROVAL_MODES[thread.approval];
-    const agentTools = [...CORE_TOOLS, ...this.shells.tools(thread.id)];
+    const ownTools = [...CORE_TOOLS, ...this.shells.tools(thread.id), ...features.tools];
+    const subagents = loadSubagents(project.path);
+    const system = [
+      await buildAgentInstructions(project.path, project.extraPaths, context.prompt),
+      ...features.promptBlocks,
+      formatSubagentListForPrompt(subagents),
+    ].join("\n\n");
+    // Sub-agents: a task runs as a model loop of its own, with the tools its definition
+    // allows, the same rules and approvals, and only its report comes back.
+    const agentTools: AgentTool[] = [
+      ...ownTools,
+      createTaskTool(async (request, taskSignal) => {
+        const definition = findSubagent(subagents, request.subagentType);
+        if (!definition) {
+          throw new Error(
+            `Unknown subagent type "${request.subagentType}". Available: ${subagents
+              .map((candidate) => candidate.name)
+              .join(", ")}`,
+          );
+        }
+        const allowed = new Set(
+          resolveSubagentTools(
+            definition,
+            ownTools.map((tool) => tool.name),
+          ),
+        );
+        return runSubagent({
+          model,
+          system: [definition.systemPrompt, system].join("\n\n"),
+          prompt: request.prompt,
+          tools: ownTools.filter((tool) => allowed.has(tool.name)),
+          effort: thread.effort,
+          signal: taskSignal ?? signal,
+          execute: (call, input, tools) =>
+            executeTool(call, input, { mode, context, host, tools, features }),
+        });
+      }),
+    ];
     const tools = aiTools(agentTools);
 
     // Saved messages hold references to attached images; the API gets them inline.
@@ -446,7 +511,46 @@ export class ApiProvider implements Provider {
       (context.state.apiMessages ?? []) as ModelMessage[],
       "base64",
     );
-    let messages: ModelMessage[] = [...history, userMessage(context.prompt, context.images)];
+    // A slash command: the app answers it, or the model gets the prompt it stands for.
+    // These providers do not summarize a conversation, so there is no `/compact`.
+    const command = resolveAgentCommand(context.prompt, loadCustomCommands(project.path), {
+      compacts: false,
+    });
+    if (command?.kind === "context") {
+      const parts = modelMessagesContextParts({
+        messages: history,
+        system,
+        tools: agentTools.map(({ name, description, parameters }) => ({
+          name,
+          description,
+          parameters,
+        })),
+      });
+      context.emit({ type: "text_delta", delta: contextReport(parts) });
+      // Neither the question nor the answer becomes part of the conversation.
+      return { state: context.state, status: "completed" };
+    }
+    // A quick note (`# use pnpm here`) or `/memory`: saved or shown, and nothing is sent.
+    const memory =
+      command?.kind === "memory"
+        ? runMemoryCommand(command.args, project.path)
+        : saveMemoryShortcut(context.prompt, project.path);
+    if (memory !== null) {
+      context.emit({ type: "text_delta", delta: memory });
+      return { state: context.state, status: "completed" };
+    }
+    const prepared = await features.preparePrompt(
+      command?.kind === "prompt" ? command.prompt : context.prompt,
+      signal,
+      context.prompt,
+    );
+    if (prepared.blockedReason) {
+      // A UserPromptSubmit hook refused the message: it is not sent.
+      context.emit({ type: "text_delta", delta: prepared.blockedReason });
+      return { state: context.state, status: "completed" };
+    }
+    const prompt = prepared.prompt;
+    let messages: ModelMessage[] = [...history, userMessage(prompt, context.images)];
     const outcome = (status: RunOutcome["status"]): RunOutcome => {
       // What the conversation holds now, by kind of content: for the context meter.
       context.emit({
@@ -553,6 +657,11 @@ export class ApiProvider implements Provider {
         if (takeSteers()) {
           continue;
         }
+        // What the user's Stop hooks say is shown under the reply.
+        const notices = await features.finishTurn(signal);
+        if (notices.length > 0) {
+          context.emit({ type: "text_delta", delta: `\n\n${notices.join("\n")}` });
+        }
         return outcome("completed");
       }
 
@@ -560,7 +669,13 @@ export class ApiProvider implements Provider {
         const input = isRecord(call.input) ? call.input : {};
         const result = signal.aborted
           ? createDeniedToolResult(call.toolName, "", "The run was stopped.")
-          : await executeTool(call, input, { mode, context, host, tools: agentTools });
+          : await executeTool(call, input, {
+              mode,
+              context,
+              host,
+              tools: agentTools,
+              features,
+            });
         messages = [
           ...messages,
           {
@@ -603,6 +718,72 @@ export class ApiProvider implements Provider {
   }
 }
 
+/**
+ * A sub-agent's turn: a conversation that holds only its task, run to its last answer.
+ * Its tool calls go through `execute` (and so show in the thread, under the user's rules
+ * and approvals); its text is the report, and is not shown.
+ */
+async function runSubagent(options: {
+  model: LanguageModel;
+  system: string;
+  prompt: string;
+  tools: readonly AgentTool[];
+  effort: string | undefined;
+  signal: AbortSignal;
+  execute: (
+    call: { toolCallId: string; toolName: string },
+    input: Record<string, unknown>,
+    tools: readonly AgentTool[],
+  ) => Promise<ToolResult>;
+}): Promise<string> {
+  let messages: ModelMessage[] = [{ role: "user", content: options.prompt }];
+  let report = "";
+  for (let step = 0; step < DEFAULT_MAX_AGENT_STEPS; step += 1) {
+    if (options.signal.aborted) {
+      throw new Error("The run was stopped.");
+    }
+    const result = streamText({
+      model: options.model,
+      system: options.system,
+      messages,
+      tools: aiTools(options.tools),
+      toolChoice: "auto",
+      maxOutputTokens: MAX_OUTPUT_TOKENS,
+      ...(isReasoningEffort(options.effort) ? { reasoning: options.effort } : {}),
+      abortSignal: options.signal,
+      maxRetries: 2,
+    });
+    report = await result.text;
+    const calls = await result.toolCalls;
+    messages = [...messages, ...((await result.response).messages as ModelMessage[])];
+    if (calls.length === 0) {
+      return report;
+    }
+    for (const call of calls) {
+      const output = await options.execute(
+        call,
+        isRecord(call.input) ? call.input : {},
+        options.tools,
+      );
+      messages = [
+        ...messages,
+        {
+          role: "tool",
+          content: [
+            {
+              type: "tool-result",
+              toolCallId: call.toolCallId,
+              toolName: call.toolName,
+              output: { type: "text", value: output.output },
+            },
+          ],
+        },
+      ];
+    }
+  }
+  return report;
+}
+
 async function executeTool(
   call: { toolCallId: string; toolName: string },
   input: Record<string, unknown>,
@@ -611,7 +792,14 @@ async function executeTool(
     context,
     host,
     tools,
-  }: { mode: ApprovalMode; context: RunContext; host: ToolHost; tools: readonly AgentTool[] },
+    features,
+  }: {
+    mode: ApprovalMode;
+    context: RunContext;
+    host: ToolHost;
+    tools: readonly AgentTool[];
+    features: AgentFeatures;
+  },
 ): Promise<ToolResult> {
   const { toolCallId: callId, toolName: name } = call;
   const coreTool = tools.find((candidate) => candidate.name === name);
@@ -635,6 +823,22 @@ async function executeTool(
     return finish(createDeniedToolResult(name, summary, reason), true, reason);
   }
 
+  // The call as the user's rules and hooks see it, in the shape core's loop gives them.
+  const agentCall: AgentToolCall = {
+    callId,
+    name,
+    argumentsText: JSON.stringify(input),
+    input,
+    tool: coreTool,
+    category: coreTool.category,
+    summary,
+    title,
+  };
+  const stopped = await features.beforeToolCall(agentCall, context.signal);
+  if (stopped) {
+    return finish(createDeniedToolResult(name, summary, stopped), true, stopped);
+  }
+
   const decision = needsApproval(coreTool, input, mode);
   if (decision.action === "deny") {
     return finish(createDeniedToolResult(name, summary, decision.reason), true, decision.reason);
@@ -642,7 +846,11 @@ async function executeTool(
   // No AI reviewer here: a "review" decision asks the user instead.
   if (decision.action === "ask" || decision.action === "review") {
     const modelReason = typeof input["reason"] === "string" ? input["reason"] : undefined;
-    const approved = await context.requestApproval(callId, modelReason ?? decision.reason);
+    const approved = await features.requestApproval({
+      call: agentCall,
+      reason: decision.reason,
+      modelReason,
+    });
     if (!approved) {
       const reason = "The user denied this tool call.";
       return finish(createDeniedToolResult(name, summary, reason), true, reason);
@@ -660,7 +868,9 @@ async function executeTool(
       },
       summary,
     );
-    return finish(result, false);
+    // What the user's PostToolUse hooks say goes to the model with the tool's output.
+    const feedback = await features.afterToolCall(agentCall, result, context.signal);
+    return finish(feedback ? { ...result, output: `${result.output}${feedback}` } : result, false);
   } catch (error) {
     const reason = context.signal.aborted ? "The run was stopped." : errorMessage(error);
     return finish(createDeniedToolResult(name, summary, reason), true, reason);

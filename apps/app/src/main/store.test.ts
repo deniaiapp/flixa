@@ -92,6 +92,16 @@ describe("projects with more than one folder", () => {
     await expect(store.setProjectFolders(project.id, [])).rejects.toThrow("needs a folder");
   });
 
+  it("renames a project and leaves its folders alone", async () => {
+    const store = new Store(dir);
+    await store.init();
+    const project = await store.addProject(at("named"), "named", [at("named-extra")]);
+    const renamed = await store.renameProject(project.id, "Storefront");
+    expect(renamed).toEqual({ ...project, name: "Storefront" });
+    expect(await store.getProject(project.id)).toEqual(renamed);
+    await expect(store.renameProject(NO_PROJECT_ID, "Chats")).rejects.toThrow("not found");
+  });
+
   it("takes the folders in the order given: the first is the main one", async () => {
     const store = new Store(dir);
     await store.init();

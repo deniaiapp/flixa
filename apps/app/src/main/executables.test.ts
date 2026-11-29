@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { findOnPath, mergeEnv, readCmdShim, resolveCli } from "./executables";
+import { expandEnvValue, findOnPath, mergeEnv, readCmdShim, resolveCli } from "./executables";
 
 function tempDir(): string {
   return mkdtempSync(join(tmpdir(), "flixa-exe-"));
@@ -23,6 +23,36 @@ describe("mergeEnv", () => {
     });
     expect(mergeEnv(base, [{ PATH: "C:\\tools" }], "win32")).toEqual({ PATH: "C:\\tools" });
     expect(base).toEqual({ Path: "C:\\Windows" });
+  });
+
+  it("expands what the user typed against the variables set before it", () => {
+    expect(
+      mergeEnv(
+        { UserProfile: "C:\\Users\\me" },
+        [{ CLAUDE_CONFIG_DIR: "%USERPROFILE%\\.claude-max2" }],
+        "win32",
+      ),
+    ).toEqual({ UserProfile: "C:\\Users\\me", CLAUDE_CONFIG_DIR: "C:\\Users\\me\\.claude-max2" });
+  });
+});
+
+describe("expandEnvValue", () => {
+  it("expands %NAME% on Windows only, leaving unknown names as typed", () => {
+    const env = { USERPROFILE: "C:\\Users\\me" };
+    expect(expandEnvValue("%userprofile%\\x;%NOPE%", env, "win32")).toBe("C:\\Users\\me\\x;%NOPE%");
+    expect(expandEnvValue("%USERPROFILE%", env, "linux")).toBe("%USERPROFILE%");
+  });
+
+  it("expands a leading ~ to the home folder", () => {
+    expect(expandEnvValue("~/.claude", { HOME: "/home/me" }, "linux")).toBe("/home/me/.claude");
+    expect(expandEnvValue("~\\.claude", { USERPROFILE: "C:\\Users\\me" }, "win32")).toBe(
+      "C:\\Users\\me\\.claude",
+    );
+    expect(expandEnvValue("a~b", { HOME: "/home/me" }, "linux")).toBe("a~b");
+  });
+
+  it("leaves $ alone", () => {
+    expect(expandEnvValue("sk-$HOME$1", { HOME: "/home/me" }, "linux")).toBe("sk-$HOME$1");
   });
 });
 

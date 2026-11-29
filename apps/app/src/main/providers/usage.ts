@@ -18,8 +18,18 @@ function resetTime(seconds: unknown): string | null {
   return value === undefined || value <= 0 ? null : new Date(value * 1000).toISOString();
 }
 
+/** Shortest first; a model's own limit after the plan's limit of the same length. */
 function byLength(windows: UsageWindow[]): UsageWindow[] {
-  return windows.toSorted((a, b) => (a.minutes ?? Infinity) - (b.minutes ?? Infinity));
+  return windows.toSorted(
+    (a, b) =>
+      (a.minutes ?? Infinity) - (b.minutes ?? Infinity) ||
+      Number(a.label !== undefined) - Number(b.label !== undefined),
+  );
+}
+
+/** Whether two windows are the same limit, read at different times. */
+function sameLimit(a: UsageWindow, b: UsageWindow): boolean {
+  return a.minutes === b.minutes && a.label === b.label;
 }
 
 /** The windows of Claude's plan limits this app shows, in minutes. */
@@ -60,6 +70,53 @@ export function claudeUsage(info: unknown, now: number = Date.now()): AgentUsage
   return windows.length === 0 ? null : { windows: byLength(windows), readAt: now };
 }
 
+/** A window of Claude Code's usage answer: the share used out of 100, the reset as ISO time. */
+function claudePlanWindow(minutes: number, value: unknown, label?: string): UsageWindow | null {
+  const used = isRecord(value) ? finite(value["utilization"]) : undefined;
+  if (!isRecord(value) || used === undefined) {
+    return null;
+  }
+  const reset = value["resets_at"];
+  const resetsAt =
+    typeof reset === "string" && !Number.isNaN(Date.parse(reset))
+      ? new Date(reset).toISOString()
+      : null;
+  return { minutes, ...(label ? { label } : {}), usedPercent: percent(used), resetsAt };
+}
+
+/**
+ * Plan usage from Claude Code's usage answer (the data behind its `/usage`): the two
+ * windows of the plan, and the weekly limit of each model that has one of its own
+ * (`model_scoped`, for example Fable). Null when the plan has no limits (an API key) or
+ * the answer has none.
+ */
+export function claudePlanUsage(response: unknown, now: number = Date.now()): AgentUsage | null {
+  const limits = isRecord(response) ? response["rate_limits"] : undefined;
+  if (!isRecord(response) || !isRecord(limits)) {
+    return null;
+  }
+  const scoped = Array.isArray(limits["model_scoped"]) ? limits["model_scoped"] : [];
+  const windows = [
+    claudePlanWindow(CLAUDE_WINDOWS["five_hour"] ?? 0, limits["five_hour"]),
+    claudePlanWindow(CLAUDE_WINDOWS["seven_day"] ?? 0, limits["seven_day"]),
+    ...scoped.map((entry: unknown) => {
+      const name = isRecord(entry) ? entry["display_name"] : undefined;
+      return typeof name === "string" && name.trim()
+        ? claudePlanWindow(CLAUDE_WINDOWS["seven_day"] ?? 0, entry, name.trim())
+        : null;
+    }),
+  ].flatMap((window) => window ?? []);
+  if (windows.length === 0) {
+    return null;
+  }
+  const plan = response["subscription_type"];
+  return {
+    ...(typeof plan === "string" && plan ? { plan } : {}),
+    windows: byLength(windows),
+    readAt: now,
+  };
+}
+
 function codexWindow(value: unknown): UsageWindow | null {
   const used = isRecord(value) ? finite(value["usedPercent"]) : undefined;
   if (!isRecord(value) || used === undefined) {
@@ -93,14 +150,15 @@ export function codexUsage(snapshot: unknown, now: number = Date.now()): AgentUs
 
 /**
  * What is known after a newer report: a report may leave windows or the plan out (Codex's
- * rolling updates, a Claude Code event with one window), and those keep their last values.
+ * rolling updates, a Claude Code event with one window or without a model's own limit),
+ * and those keep their last values.
  */
 export function mergeUsage(known: AgentUsage | null, next: AgentUsage | null): AgentUsage | null {
   if (!known || !next) {
     return next ?? known;
   }
   const kept = known.windows.filter(
-    (window) => !next.windows.some((other) => other.minutes === window.minutes),
+    (window) => !next.windows.some((other) => sameLimit(other, window)),
   );
   return {
     ...(next.plan || known.plan ? { plan: next.plan ?? known.plan } : {}),

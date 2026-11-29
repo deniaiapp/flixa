@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
@@ -12,7 +12,9 @@ import {
   claudeCodeEnv,
   claudeModelOptions,
   describeClaudeTool,
-  findClaudeOnPath,
+  CLAUDE_NOT_FOUND,
+  claudeCommands,
+  findClaude,
   handleMessage,
   mergeEffortSettings,
   readEffortSettings,
@@ -35,17 +37,124 @@ describe("describeClaudeTool", () => {
   });
 });
 
-describe("findClaudeOnPath", () => {
+describe("claudeCommands", () => {
+  it("lists commands and skills once each, without the terminal's own and the internal ones", () => {
+    expect(
+      claudeCommands([
+        {
+          name: "compact",
+          description: "Summarize",
+          argumentHint: "[instructions]",
+          builtin: true,
+        },
+        { name: "model", description: "Pick a model", argumentHint: "", builtin: true },
+        { name: "__remote-workflow", description: "Internal", argumentHint: "" },
+        { name: "deploy", description: "The project's own", argumentHint: "" },
+        { name: "deploy", description: "A second row of that name", argumentHint: "" },
+      ]),
+    ).toEqual([
+      { name: "compact", description: "Summarize", argumentHint: "[instructions]" },
+      { name: "deploy", description: "The project's own" },
+    ]);
+  });
+});
+
+describe("findClaude", () => {
+  const name = process.platform === "win32" ? "claude.exe" : "claude";
+  const emptyDir = () => mkdtempSync(join(tmpdir(), "flixa-empty-"));
+
   it("finds the executable in PATH", () => {
     const dir = mkdtempSync(join(tmpdir(), "flixa-claude-"));
-    const name = process.platform === "win32" ? "claude.exe" : "claude";
     writeFileSync(join(dir, name), "");
-    expect(findClaudeOnPath({ PATH: dir })).toBe(join(dir, name));
+    expect(findClaude({ PATH: dir }, emptyDir())).toBe(join(dir, name));
+  });
+
+  it("finds the one its installer put in ~/.local/bin, which may not be on PATH", () => {
+    const home = mkdtempSync(join(tmpdir(), "flixa-home-"));
+    mkdirSync(join(home, ".local", "bin"), { recursive: true });
+    writeFileSync(join(home, ".local", "bin", name), "");
+    expect(findClaude({ PATH: emptyDir() }, home)).toBe(join(home, ".local", "bin", name));
+  });
+
+  it("follows an npm shim on Windows to the program in its package", () => {
+    const dir = mkdtempSync(join(tmpdir(), "flixa-npm-"));
+    const bin = join(dir, "node_modules", "@anthropic-ai", "claude-code", "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(dir, "claude.cmd"), "");
+    writeFileSync(join(bin, "claude.exe"), "");
+    expect(findClaude({ PATH: dir }, emptyDir(), "win32")).toBe(join(bin, "claude.exe"));
   });
 
   it("returns null when it is missing", () => {
-    const dir = mkdtempSync(join(tmpdir(), "flixa-empty-"));
-    expect(findClaudeOnPath({ PATH: dir })).toBeNull();
+    expect(findClaude({ PATH: emptyDir() }, emptyDir())).toBeNull();
+  });
+});
+
+describe("without a Claude Code installed", () => {
+  const provider = (find: () => string | null) =>
+    new ClaudeCodeProvider(
+      async () => "",
+      async () => false,
+      async () => {
+        throw new Error("No session may start without a Claude Code.");
+      },
+      { find },
+    );
+
+  it("says how to get one instead of starting a copy of its own", async () => {
+    expect(await provider(() => null).status()).toMatchObject({
+      state: "unavailable",
+      detail: CLAUDE_NOT_FOUND,
+    });
+    expect(CLAUDE_NOT_FOUND).toContain("npm i -g @anthropic-ai/claude-code");
+  });
+
+  it("offers Anthropic's installer, and is ready once that has put one in place", async () => {
+    let installed: string | null = null;
+    const runs: string[] = [];
+    const claude = new ClaudeCodeProvider(
+      async () => "",
+      async () => false,
+      undefined,
+      {
+        find: () => installed,
+        runInstaller: async (launch) => {
+          runs.push(launch.shown);
+          installed = "/home/me/.local/bin/claude";
+          return { ok: true, error: null };
+        },
+      },
+    );
+    const before = await claude.status();
+    expect(before.state === "unavailable" && before.install).toContain(
+      "https://claude.ai/install.",
+    );
+    // Two clicks are one installation.
+    expect(await Promise.all([claude.install(), claude.install()])).toEqual([
+      { ok: true, error: null },
+      { ok: true, error: null },
+    ]);
+    expect(runs).toHaveLength(1);
+    expect((await claude.status()).state).toBe("ready");
+  });
+
+  it("says so when the installer ends without a Claude Code to find", async () => {
+    const claude = new ClaudeCodeProvider(
+      async () => "",
+      async () => false,
+      undefined,
+      { find: () => null, runInstaller: async () => ({ ok: true, error: null }) },
+    );
+    expect(await claude.install()).toEqual({
+      ok: false,
+      error: "The installer finished, but Claude Code was not found. Set its path in Settings.",
+    });
+  });
+
+  it("is ready with the one it finds", async () => {
+    const status = await provider(() => "/home/me/.local/bin/claude").status();
+    expect(status.state).toBe("ready");
+    expect(status.detail).toContain("Using /home/me/.local/bin/claude.");
   });
 });
 
@@ -253,6 +362,41 @@ describe("a tool call Claude is still writing", () => {
 });
 
 describe("the context Claude Code reports", () => {
+  it("shows one compaction for /compact, whose boundary comes after it is said to have ended", () => {
+    const events: RunEvent[] = [];
+    const context = { emit: (event: RunEvent) => events.push(event) } as unknown as RunContext;
+    const seen = {
+      streamed: new Set<string>(),
+      deniedCalls: new Set<string>(),
+      writing: new Map(),
+      subagentSteps: new Map<string, string[]>(),
+    };
+    const handle = (message: unknown) =>
+      handleMessage(message as SDKMessage, context, seen, "msg_1");
+    handle({ type: "system", subtype: "status", status: "compacting" });
+    handle({ type: "system", subtype: "status", status: null, compact_result: "success" });
+    handle({
+      type: "system",
+      subtype: "compact_boundary",
+      compact_metadata: { trigger: "manual", pre_tokens: 23_000, post_tokens: 5_000 },
+    });
+    // The next one of the turn is another.
+    handle({ type: "system", subtype: "status", status: "compacting" });
+
+    expect(events.filter((event) => event.type === "compaction")).toEqual([
+      { type: "compaction", id: "compaction-1", status: "running" },
+      { type: "compaction", id: "compaction-1", status: "done" },
+      {
+        type: "compaction",
+        id: "compaction-1",
+        status: "done",
+        tokensBefore: 23_000,
+        tokensAfter: 5_000,
+      },
+      { type: "compaction", id: "compaction-2", status: "running" },
+    ]);
+  });
+
   it("follows each model request, a compaction, and the model's window", () => {
     const events: RunEvent[] = [];
     const context = { emit: (event: RunEvent) => events.push(event) } as unknown as RunContext;
@@ -471,7 +615,8 @@ function claudeProvider() {
   const reported: BackgroundTask[][] = [];
   const woken: string[] = [];
   const provider = new ClaudeCodeProvider(
-    async () => "",
+    // A path of the user's own: the tests' machine may have no Claude Code.
+    async () => "/test/claude",
     async () => false,
     async () => claude.query,
   );

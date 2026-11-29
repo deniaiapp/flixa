@@ -1,4 +1,5 @@
 import {
+  carriesConversation,
   isApiProvider,
   type ChatMessage,
   type ProviderId,
@@ -152,7 +153,7 @@ export function stateForNewProvider(
   if (isApiProvider(provider)) {
     return { apiMessages: transcriptTurns(messages) };
   }
-  return { carryOver: renderCarryOver(messages, reason) };
+  return carriesConversation(provider) ? { carryOver: renderCarryOver(messages, reason) } : {};
 }
 
 /**
@@ -190,6 +191,8 @@ export interface RewindResult {
  *   it was compacted since, it is rebuilt from the kept messages' text.
  * - Agents (Codex, Claude Code, ACP) keep the conversation themselves and cannot go back, so
  *   their session is dropped and the next message carries the kept conversation as text.
+ *   Antigravity's session is dropped too, but it gets no text (`carriesConversation`): its
+ *   next message begins a session that knows nothing of the thread.
  */
 export function rewindStoredThread(stored: StoredThread, messageId: string): RewindResult {
   const { thread } = stored;
@@ -219,7 +222,7 @@ export function rewindStoredThread(stored: StoredThread, messageId: string): Rew
           cutAtMark(stored.state.apiMessages, checkpoint?.stateMark, target.text) ??
           transcriptTurns(kept),
       };
-    } else {
+    } else if (carriesConversation(thread.provider)) {
       state = { carryOver: renderCarryOver(kept) };
     }
   }

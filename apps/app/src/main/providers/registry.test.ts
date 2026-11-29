@@ -70,6 +70,7 @@ describe("providers added again", () => {
       "codex",
       "claude-code",
       "claude-code:2",
+      "antigravity",
       "anthropic",
       "openai",
       "openai:2",

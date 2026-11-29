@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ProviderLogo } from "./ProviderLogo";
 import {
+  MAX_PROJECT_NAME,
   NO_PROJECT_ID,
   projectFolders,
   type Project,
@@ -44,8 +45,14 @@ interface SidebarProps {
   onRemoveProject: (project: Project) => void;
   /** Pick more folders for a project's agents to work in. */
   onAddProjectFolders: (project: Project) => void;
-  /** Open a project's main folder in the editor used last. */
+  /** The project whose name is being edited, if any. */
+  renamingProjectId: string | null;
+  onRenamingProject: (projectId: string | null) => void;
+  onRenameProject: (project: Project, name: string) => void;
+  /** Open a project in the editor used last. */
   onOpenProject: (project: Project) => void;
+  /** Open the system's terminal in a project. */
+  onOpenTerminal: (project: Project) => void;
   /** The thread shown beside the main pane, if any. */
   splitThreadId: string | null;
   /** Show a thread beside the one in view. */
@@ -87,6 +94,54 @@ interface ThreadRowProps {
  * One thread: click to open, double-click to rename, hover for pin, archive, and delete.
  * A right-click offers the same, by name.
  */
+/** The text box a project's row becomes while it is renamed. */
+function ProjectNameInput({
+  project,
+  open,
+  onRename,
+  onDone,
+}: {
+  project: Project;
+  open: boolean;
+  onRename: (name: string) => void;
+  onDone: () => void;
+}) {
+  const [name, setName] = useState(project.name);
+  const commit = () => {
+    const next = name.trim();
+    if (next && next !== project.name) {
+      onRename(next);
+    }
+    onDone();
+  };
+  return (
+    <div className="flex h-8 items-center gap-1.5 rounded-md bg-hover pr-1 pl-1.5">
+      <ChevronRightIcon className={`h-3.5 w-3.5 shrink-0 text-faint ${open ? "rotate-90" : ""}`} />
+      <FolderIcon className="h-3.5 w-3.5 shrink-0 text-dim" />
+      <input
+        autoFocus
+        value={name}
+        aria-label="Project name"
+        maxLength={MAX_PROJECT_NAME}
+        onFocus={(event) => event.currentTarget.select()}
+        onChange={(event) => setName(event.target.value)}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) {
+            return;
+          }
+          if (event.key === "Enter") {
+            commit();
+          } else if (event.key === "Escape") {
+            onDone();
+          }
+        }}
+        className="h-6 min-w-0 flex-1 rounded border border-line-strong bg-canvas px-1.5 text-[13px] font-medium"
+      />
+    </div>
+  );
+}
+
 function ThreadRow({
   thread,
   active,
@@ -319,84 +374,108 @@ export function Sidebar(props: SidebarProps) {
           const listed = projectThreads(threads, project.id);
           const draftSelected = selection?.kind === "draft" && selection.projectId === project.id;
           const open = !collapsed.includes(project.id);
+          const rename = () => props.onRenamingProject(project.id);
           return (
             <section key={project.id} className="mb-1">
-              <div
-                className="group/project relative"
-                onContextMenu={(event) =>
-                  openMenu(event, [
-                    {
-                      label: "New thread",
-                      onSelect: () => props.onSelect({ kind: "draft", projectId: project.id }),
-                    },
-                    ...(builtIn
-                      ? []
-                      : [
-                          {
-                            label: "Add folders…",
-                            onSelect: () => props.onAddProjectFolders(project),
-                          },
-                        ]),
-                    { label: "Open in editor", onSelect: () => props.onOpenProject(project) },
-                    ...(builtIn
-                      ? []
-                      : [
-                          {
-                            label: "Remove project",
-                            danger: true,
-                            separated: true,
-                            onSelect: () => props.onRemoveProject(project),
-                          },
-                        ]),
-                  ])
-                }
-              >
-                <button
-                  type="button"
-                  onClick={() => toggleProject(project.id)}
-                  aria-expanded={open}
-                  data-tooltip={
-                    builtIn
-                      ? "Threads that are not tied to a project folder"
-                      : projectFolders(project).join("\n")
+              {props.renamingProjectId === project.id && !builtIn ? (
+                <ProjectNameInput
+                  project={project}
+                  open={open}
+                  onRename={(name) => props.onRenameProject(project, name)}
+                  onDone={() => props.onRenamingProject(null)}
+                />
+              ) : (
+                <div
+                  className="group/project relative"
+                  onContextMenu={(event) =>
+                    openMenu(event, [
+                      {
+                        label: "New thread",
+                        onSelect: () => props.onSelect({ kind: "draft", projectId: project.id }),
+                      },
+                      ...(builtIn
+                        ? []
+                        : [
+                            { label: "Rename", onSelect: rename },
+                            {
+                              label: "Add folders…",
+                              onSelect: () => props.onAddProjectFolders(project),
+                            },
+                          ]),
+                      { label: "Open in editor", onSelect: () => props.onOpenProject(project) },
+                      { label: "Open in terminal", onSelect: () => props.onOpenTerminal(project) },
+                      ...(builtIn
+                        ? []
+                        : [
+                            {
+                              label: "Remove project",
+                              danger: true,
+                              separated: true,
+                              onSelect: () => props.onRemoveProject(project),
+                            },
+                          ]),
+                    ])
                   }
-                  className="flex h-8 w-full items-center gap-1.5 rounded-md pr-14 pl-1.5 text-left text-[13px] font-medium hover:bg-hover"
                 >
-                  <ChevronRightIcon
-                    className={`h-3.5 w-3.5 text-faint transition-transform ${open ? "rotate-90" : ""}`}
-                  />
-                  {builtIn ? (
-                    <ChatIcon className="h-3.5 w-3.5 text-dim" />
-                  ) : (
-                    <FolderIcon className="h-3.5 w-3.5 text-dim" />
-                  )}
-                  <span className="min-w-0 flex-1 truncate">{project.name}</span>
-                </button>
-                <div className="absolute top-1 right-1 flex opacity-0 group-focus-within/project:opacity-100 group-hover/project:opacity-100">
-                  {builtIn ? null : (
-                    <button
-                      type="button"
-                      data-tooltip="Remove project"
-                      aria-label={`Remove ${project.name}`}
-                      onClick={() => props.onRemoveProject(project)}
-                      className={rowActionClass}
-                    >
-                      <XIcon className="h-3.5 w-3.5" />
-                    </button>
-                  )}
                   <button
                     type="button"
-                    data-tooltip="New thread"
-                    aria-label={
-                      builtIn ? "New thread without a project" : `New thread in ${project.name}`
+                    onClick={(event) => {
+                      // The second click of a double-click renames; it does not toggle again.
+                      if (event.detail < 2 || builtIn) {
+                        toggleProject(project.id);
+                      }
+                    }}
+                    onDoubleClick={() => {
+                      if (!builtIn) {
+                        // Undo what the first click did.
+                        toggleProject(project.id);
+                        rename();
+                      }
+                    }}
+                    aria-expanded={open}
+                    data-tooltip={
+                      builtIn
+                        ? "Threads that are not tied to a project folder"
+                        : `${projectFolders(project).join("\n")}\nDouble-click to rename; right-click for more`
                     }
-                    onClick={() => props.onSelect({ kind: "draft", projectId: project.id })}
-                    className={rowActionClass}
+                    className="flex h-8 w-full items-center gap-1.5 rounded-md pr-14 pl-1.5 text-left text-[13px] font-medium hover:bg-hover"
                   >
-                    <PlusIcon className="h-3.5 w-3.5" />
+                    <ChevronRightIcon
+                      className={`h-3.5 w-3.5 text-faint transition-transform ${open ? "rotate-90" : ""}`}
+                    />
+                    {builtIn ? (
+                      <ChatIcon className="h-3.5 w-3.5 text-dim" />
+                    ) : (
+                      <FolderIcon className="h-3.5 w-3.5 text-dim" />
+                    )}
+                    <span className="min-w-0 flex-1 truncate">{project.name}</span>
                   </button>
+                  <div className="absolute top-1 right-1 flex opacity-0 group-focus-within/project:opacity-100 group-hover/project:opacity-100">
+                    {builtIn ? null : (
+                      <button
+                        type="button"
+                        data-tooltip="Remove project"
+                        aria-label={`Remove ${project.name}`}
+                        onClick={() => props.onRemoveProject(project)}
+                        className={rowActionClass}
+                      >
+                        <XIcon className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      data-tooltip="New thread"
+                      aria-label={
+                        builtIn ? "New thread without a project" : `New thread in ${project.name}`
+                      }
+                      onClick={() => props.onSelect({ kind: "draft", projectId: project.id })}
+                      className={rowActionClass}
+                    >
+                      <PlusIcon className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
               {open ? (
                 <ul className="mt-px flex flex-col gap-px">
                   {draftSelected ? (

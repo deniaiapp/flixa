@@ -28,9 +28,11 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
   `GET /v1/deni/usage` (`apps/backend` `splitPoolUsage`; absent from older servers).
 - Plan usage of agents: `Provider.planUsage` (`AgentUsage`, IPC `agentUsage`), shown by
   `AgentUsageMeter` beside Flixa's `UsageMeter`. Codex answers from
-  `account/rateLimits/read` and its `account/rateLimits/updated` notices; Claude Code only
-  from the `rate_limit_event` messages of its turns (`unifiedWindows` is not in the SDK's
-  types; its on-demand usage call answered nothing when tried). `providers/usage.ts`
+  `account/rateLimits/read` and its `account/rateLimits/updated` notices; Claude Code from
+  the `rate_limit_event` messages of its turns (`unifiedWindows` is not in the SDK's types)
+  and, at the end of each turn, from the SDK's experimental usage call (`readPlanUsage`,
+  `claudePlanUsage`): only that has `model_scoped`, the weekly limit of a model with its
+  own (Fable), which becomes a `UsageWindow` with a `label`. `providers/usage.ts`
   reads both shapes.
 - Compaction: a provider reports one with `compaction` events (same `id` from `running` to
   `done` or `failed`), which become a `CompactionPart` in the reply. Flixa's come from
@@ -71,6 +73,18 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
 - Context menus: `useContextMenu()` (`components/ContextMenu.tsx`) opens the window's one
   menu at the pointer from `onContextMenu`. A menu repeats what the row's buttons do; it is
   never the only way to do something that cannot be found otherwise.
+- Slash commands: `src/renderer/lib/slash.ts` finds a `/name` typed as a message's first
+  word and matches commands; `useSlashCommands` (`lib/slash-commands.ts`) gives a message
+  box the app's own (`APP_COMMANDS`: a name and the `KeyActionId` it runs through
+  `ActionContext`, which `App` provides) and the agent's (`Provider.listCommands`, IPC
+  `listCommands`). An agent's command has no `run`: it is written into the box and sent as
+  the message. Claude Code's come from `supportedCommands()` of a process that gets no
+  prompt (`claudeCommands` leaves out the ones of its terminal interface). Flixa's and
+  the API-key providers' are the shared ones of `@deniai/flixa-core` (`commands.ts`,
+  `node/commands.ts`; see the root guide): the provider asks `resolveAgentCommand` in
+  `turn`, sends a prompt command's prompt in the message's place, and runs `/compact`
+  and `/context` itself, without a model turn. To add an app
+  command, add it to `APP_COMMANDS`; for another agent, implement `listCommands`.
 - Keyboard shortcuts: `src/shared/keybindings.ts` lists the actions (`KEY_ACTIONS`) with
   their defaults and reads a key press as a binding (`Mod+Shift+N`). `Settings.keybindings`
   holds only the user's changes. To add a shortcut, add it to `KEY_ACTIONS` and to
@@ -104,7 +118,23 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
   Claude Code image blocks in a streamed user message, Codex `localImage`, ACP `image`).
 - `src/main/files.ts` — the file list and ranking behind `@` mentions
   (`src/renderer/lib/mentions.ts` finds and replaces the mention in the text box).
-- `src/main/editors.ts` — "Open in editor": editors found on PATH and how they are started.
+- `src/main/editors.ts` — "Open in": the file manager, the system's terminal
+  (`terminalLaunch`; the folder is its working directory, never an argument on Windows),
+  and the editors found on PATH. `openProjectIn` takes any folder of the project; the
+  renderer remembers the one picked per project (`openFolderOf` in
+  `components/OpenInMenu.tsx`, `localStorage`).
+- Terminal panel: `src/main/terminals.ts` (`TerminalManager`) runs the user's shell in a
+  pseudoterminal per tab, through `@lydell/node-pty`: node-pty with a prebuilt binary per
+  platform as optional packages and no install script, so nothing is compiled with
+  node-gyp. It stays external in `scripts/build-electron.mjs`, is unpacked from the asar
+  (`electron-builder.yml`, with `npmRebuild: false`), and is imported when the first
+  terminal opens, so a build without the binary of its platform still starts. Output goes
+  to the window in batches (`terminalEvent`, each with its `offset`); the manager keeps the
+  end of it, which a window reads (`readTerminal`) before it follows the events. The
+  renderer keeps one xterm.js screen per terminal outside of React
+  (`src/renderer/lib/terminals.ts`) and `components/TerminalPanel.tsx` shows the ones of
+  the project in view; it draws in an element React must not reuse (keyed). Which key
+  presses stay the app's while a terminal has the keyboard is `setTerminalAppKeys`.
 - `src/main/providers/` — one class per provider behind the `Provider` interface, looked
   up through `registry.ts` (built-ins plus the ACP agents in Settings, ids `acp:<id>`):
   - `flixa.ts` — `runAgentLoop` from `@deniai/flixa-core`.
@@ -118,8 +148,32 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
   - `claude-code.ts` — Claude Agent SDK `query()` with `canUseTool`, fed a message stream;
     one process per thread (`LiveSession`) for a turn, or longer while it has background
     tasks (`BackgroundTaskList` follows its `task_*` messages).
+  - `claude-flixa-tools.ts` — Flixa's tools for a Claude Code session
+    (`Settings.claudeCodeHarness: "flixa"`): an in-process MCP server (`mcpServers`, with
+    `tools: []` and `strictMcpConfig`) that offers core's `CORE_TOOLS` with their JSON
+    Schema, and `callFlixaTool`, the only place they run: `needsApproval` decides there
+    and asks the user, on the row of Claude Code's own tool call (its id comes in the
+    request's `_meta["claudecode/toolUseId"]`). `canUseTool` lets these calls through, so
+    no permission setting of Claude Code's can skip the rules. The session gets
+    `buildAgentInstructions` as its system prompt and only the user's settings.
+    `flixaToolName` shows `mcp__flixa__Read` as `Read`.
   - `acp.ts` — Agent Client Protocol client (`@agentclientprotocol/sdk`), one agent process
-    per thread, file access limited to the project with core's `resolveGuardedPath`.
+    per thread, file access limited to the project with core's `resolveGuardedPath`. An
+    `AcpAgentSpec` says how the agent is started (`configuredAgent` for the ones in
+    Settings). The model menu comes from a session's config options (`modelsFromConfig`:
+    the `model` selector, and the `thought_level` selector as efforts with
+    `ModelOption.effortLabels`); `choose` sets the thread's with
+    `session/set_config_option` before each prompt. A saved session is reopened with
+    `session/resume`, else `session/load`.
+  - `antigravity.ts` — Google Antigravity: an `AcpProvider` on `agy acp
+    --disable-telemetry`. Its spec has `probe`, so the provider starts the agent once
+    outside of any thread (a `session/new` that gets no prompt) for its models and its
+    sign-in (`auth_required` gives `signed_out`), and `signIn` (IPC `startAgentLogin`)
+    runs the agent's own `authenticate`. Only use stable protocol methods. Antigravity
+    gets a person's messages and nothing else: no `carryOver` (`carriesConversation` in
+    `src/shared/types.ts`), no text of the app's own before or after a message, and no
+    turn the user did not send. Google suspends accounts whose sign-in drives `agy acp`
+    from a harness.
 - Provider names: `Settings.providerNames` (built-in providers), `ExtraProvider.name`, and
   `AcpAgentConfig.name`. `providerLabelOf` (`src/shared/types.ts`) gives the current one;
   the registry sets it as `Provider.label` (a rename does not rebuild a provider), and the
@@ -132,7 +186,7 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
   through `baseProviderId` / `isApiProvider` (`src/shared/types.ts`), not with a built-in
   id, wherever an added one must behave like the one it repeats. An added API-key provider
   has its own key (`apiKey:<id>`) and ignores the key in the app's environment.
-- Environment variables of agents (Codex, Claude Code, ACP; `getProviderEnv` /
+- Environment variables of agents (Codex, Claude Code, Antigravity, ACP; `getProviderEnv` /
   `setProviderEnv`): validated in `src/main/provider-settings.ts`, saved as the secret
   `env:<provider id>`, and read through an `EnvSource` each time a process starts. Merge
   them with `mergeEnv` (Windows variable names ignore case), the user's under whatever
@@ -164,17 +218,29 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
   home" code or packages; `scripts/check-no-telemetry.mjs` (part of `pnpm test`) enforces
   the obvious cases. New network calls must be ones the user asked for, and must be listed
   in the README privacy table. Agents the app starts get their documented telemetry
-  switches turned off (`CODEX_PRIVACY_CONFIG`, `CLAUDE_CODE_PRIVACY_ENV`). The one
+  switches turned off (`CODEX_PRIVACY_CONFIG`, `CLAUDE_CODE_PRIVACY_ENV`,
+  `ANTIGRAVITY_ARGS`). The one
   exception is the user's own opt-in to Claude Code's telemetry (`claudeCodeTelemetry`,
   off by default); never turn an agent's telemetry on without such a setting.
 - Agent providers never read, store, or forward the agent's own credentials; sign-in runs
   through the agent's own flow.
 - Keep the renderer sandboxed: no Node.js in `src/renderer`, everything through
   `window.flixa`. Validate every IPC argument in `src/main/ipc.ts`.
+- No dependency that compiles on install (node-gyp). A native module must come prebuilt
+  for every platform the app is built for, stay external in the build, and be listed in
+  `asarUnpack` and in `SHIPPED_UNBUNDLED` of `scripts/licenses.mjs`.
 - Flixa base URLs and client headers come from `@deniai/flixa-api-client`
   (`createClientHeaders({ kind: "app" })`); do not hand-write them.
-- Keep `@anthropic-ai/claude-agent-sdk` external in `scripts/build-electron.mjs`; it spawns
-  Claude Code from its own package folder. Everything else is bundled (devDependencies).
+- Keep `@anthropic-ai/claude-agent-sdk` external in `scripts/build-electron.mjs`. The app
+  ships no Claude Code: the SDK's own copy (`claude-agent-sdk-<platform>`, about 390 MB) is
+  left out of the installers in `electron-builder.yml`, and the provider always passes
+  `pathToClaudeCodeExecutable` (`findClaude`: Settings, PATH, `~/.local/bin`, the npm
+  package behind a Windows shim), so a run from the source tree does not use that copy
+  either. Without one the provider is `unavailable` (`CLAUDE_NOT_FOUND`) with
+  `install`, the command of Anthropic's installer, and `components/InstallAgent.tsx`
+  offers to run it (`installAgent` → `ClaudeCodeProvider.install`, `src/main/install.ts`:
+  a fixed command, started only by the user's click, never at startup). Everything else
+  is bundled (devDependencies), except the terminal's `@lydell/node-pty`.
 
 ## Checks
 

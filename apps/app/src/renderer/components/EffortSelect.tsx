@@ -74,7 +74,12 @@ export function EffortSelect(props: {
     };
   }, [open]);
 
-  const efforts = sortEfforts(props.model?.efforts ?? []);
+  // A provider that names its levels itself (an ACP agent) also gives them in its order.
+  const names = props.model?.effortLabels;
+  const efforts = names
+    ? [...new Set(props.model?.efforts ?? [])]
+    : sortEfforts(props.model?.efforts ?? []);
+  const nameOf = (effort: string) => names?.[effort] ?? effortLabel(effort);
   if (efforts.length === 0) {
     return null;
   }
@@ -83,7 +88,7 @@ export function EffortSelect(props: {
   // -1 while the level in use is unknown (no setting, and the provider names no default).
   const index = current === undefined ? -1 : efforts.indexOf(current);
   // No level set and no default known: the provider or model decides, and does not say which.
-  const label = current ? effortLabel(current) : "Model default";
+  const label = current ? nameOf(current) : "Model default";
 
   const pick = (position: number) => {
     const effort = efforts[position];

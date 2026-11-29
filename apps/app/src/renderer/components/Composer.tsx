@@ -3,6 +3,7 @@ import type { NewImage } from "../../shared/types";
 import { api } from "../lib/api";
 import { IMAGE_TYPES, MAX_IMAGES, readImages, type PendingImage } from "../lib/images";
 import { applyMention, findMention } from "../lib/mentions";
+import { applySlash, findSlash, matchCommands, slashName, type SlashCommand } from "../lib/slash";
 import { useLastValue, usePresence } from "../lib/use-presence";
 import { IS_MAC, MOD_KEY } from "../lib/platform";
 import { NO_HISTORY, stepHistory } from "../lib/prompt-history";
@@ -24,6 +25,8 @@ interface ComposerProps {
   queueWhileRunning?: boolean;
   /** The project whose files `@` searches. Without it, `@` is plain text. */
   projectId?: string;
+  /** What a `/` at the start of the message offers. Without them, it is plain text. */
+  commands?: readonly SlashCommand[];
   /** Shown above the text box (queued follow-ups). */
   above?: ReactNode;
   /** Controls shown under the text box (model, approval). */
@@ -89,6 +92,8 @@ export function Composer(props: ComposerProps) {
   const [dragging, setDragging] = useState(false);
   /** Position of the `@` whose menu was closed with Escape. */
   const [dismissed, setDismissed] = useState<number | null>(null);
+  /** The command menu was closed with Escape; typing opens it again. */
+  const [slashDismissed, setSlashDismissed] = useState(false);
   const [active, setActive] = useState(0);
   const textRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -109,7 +114,15 @@ export function Composer(props: ComposerProps) {
   const menu = usePresence(menuOpen);
   // The list as it was, while it plays its way out.
   const shownMatches = useLastValue(menuOpen ? matches : null) ?? [];
-  const activeIndex = Math.min(active, Math.max(0, (matches?.length ?? 1) - 1));
+  const slash = props.commands?.length && !slashDismissed ? findSlash(text, caret) : null;
+  const slashMatches = slash ? matchCommands(props.commands ?? [], slash.query) : [];
+  const slashOpen = slashMatches.length > 0;
+  const slashMenu = usePresence(slashOpen);
+  const shownCommands = useLastValue(slashOpen ? slashMatches : null) ?? [];
+  const activeIndex = Math.min(
+    active,
+    Math.max(0, (slashOpen ? slashMatches.length : (matches?.length ?? 1)) - 1),
+  );
 
   useLayoutEffect(() => {
     const element = textRef.current;
@@ -133,7 +146,7 @@ export function Composer(props: ComposerProps) {
     menuRef.current
       ?.querySelector<HTMLElement>('[data-active="true"]')
       ?.scrollIntoView({ block: "nearest" });
-  }, [activeIndex, menuOpen]);
+  }, [activeIndex, menuOpen, slashOpen]);
 
   const send = async () => {
     if (!canSend) {
@@ -176,6 +189,26 @@ export function Composer(props: ComposerProps) {
     setCaret(next.caret);
     setCursor(NO_HISTORY);
     setActive(0);
+    textRef.current?.focus();
+  };
+
+  /** Run one of the app's commands, or write an agent's out for its arguments. */
+  const pickCommand = (command: SlashCommand | undefined) => {
+    if (!command) {
+      return;
+    }
+    setActive(0);
+    setCursor(NO_HISTORY);
+    if (command.run) {
+      setText("");
+      setCaret(0);
+      command.run();
+      return;
+    }
+    const next = applySlash(text, command.name);
+    nextCaret.current = next.caret;
+    setText(next.text);
+    setCaret(next.caret);
     textRef.current?.focus();
   };
 
@@ -263,6 +296,47 @@ export function Composer(props: ComposerProps) {
           </div>
         ) : null}
 
+        {slashMenu.mounted ? (
+          <div
+            ref={menuRef}
+            role="listbox"
+            aria-label="Commands"
+            inert={slashMenu.closing}
+            className={`${slashMenu.closing ? "pop-out" : "pop-in"} shadow-pop absolute bottom-full left-2 z-40 mb-1.5 max-h-64 w-[min(34rem,calc(100%-1rem))] origin-bottom-left overflow-y-auto rounded-xl border border-line bg-canvas p-1`}
+          >
+            {shownCommands.map((command, index) => (
+              <div
+                key={command.name}
+                role="option"
+                aria-selected={index === activeIndex}
+                data-active={index === activeIndex}
+                onPointerMove={() => setActive(index)}
+                // Keep the caret in the text box while picking with the mouse.
+                onPointerDown={(event) => event.preventDefault()}
+                onClick={() => pickCommand(command)}
+                className={`flex h-8 items-center gap-2 rounded-lg px-2.5 text-[13px] ${
+                  index === activeIndex ? "bg-hover" : ""
+                }`}
+              >
+                <span className="shrink-0 font-mono text-[12px]">/{command.name}</span>
+                {command.argumentHint ? (
+                  <span className="max-w-40 shrink-0 truncate font-mono text-[11.5px] text-faint">
+                    {command.argumentHint}
+                  </span>
+                ) : null}
+                <span className="min-w-0 flex-1 truncate text-[12px] text-dim">
+                  {command.description}
+                </span>
+                {command.shortcut ? (
+                  <kbd className="shrink-0 font-sans text-[11px] text-faint">
+                    {command.shortcut}
+                  </kbd>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        ) : null}
+
         {images.length > 0 ? (
           <ul aria-label="Attached images" className="flex flex-wrap gap-2 px-3 pt-3">
             {images.map((image) => (
@@ -299,6 +373,7 @@ export function Composer(props: ComposerProps) {
             setCaret(event.target.selectionStart);
             setCursor(NO_HISTORY);
             setDismissed(null);
+            setSlashDismissed(false);
             setActive(0);
           }}
           onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
@@ -314,6 +389,27 @@ export function Composer(props: ComposerProps) {
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing) {
               return;
+            }
+            if (slashOpen) {
+              const command = slashMatches[activeIndex];
+              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                event.preventDefault();
+                const step = event.key === "ArrowDown" ? 1 : -1;
+                setActive((activeIndex + step + slashMatches.length) % slashMatches.length);
+                return;
+              }
+              // An agent's command already written out in full is sent, not picked again.
+              const written = command && !command.run && slashName(text) === command.name;
+              if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey && !written)) {
+                event.preventDefault();
+                pickCommand(command);
+                return;
+              }
+              if (event.key === "Escape") {
+                event.preventDefault();
+                setSlashDismissed(true);
+                return;
+              }
             }
             if (menuOpen) {
               if (event.key === "ArrowDown" || event.key === "ArrowUp") {

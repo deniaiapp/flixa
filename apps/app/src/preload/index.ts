@@ -22,12 +22,14 @@ const api: AppApi = {
     | "onFlixaLogin"
     | "onProvidersChanged"
     | "onSettingsChanged"
+    | "onTerminalEvent"
   >),
   onThreadEvent: (listener) => subscribe(PUSH_CHANNELS.threadEvent, listener),
   onThreadsChanged: (listener) => subscribe(PUSH_CHANNELS.threadsChanged, () => listener()),
   onFlixaLogin: (listener) => subscribe(PUSH_CHANNELS.flixaLogin, listener),
   onProvidersChanged: (listener) => subscribe(PUSH_CHANNELS.providersChanged, () => listener()),
   onSettingsChanged: (listener) => subscribe(PUSH_CHANNELS.settingsChanged, () => listener()),
+  onTerminalEvent: (listener) => subscribe(PUSH_CHANNELS.terminalEvent, listener),
 };
 
 contextBridge.exposeInMainWorld("flixa", api);

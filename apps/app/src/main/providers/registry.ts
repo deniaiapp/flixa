@@ -11,7 +11,7 @@ import {
   type ProviderInfo,
   type Settings,
 } from "../../shared/types";
-import { AcpProvider } from "./acp";
+import { AcpProvider, configuredAgent } from "./acp";
 import type { EnvSource, Provider, ProviderHost } from "./types";
 
 /**
@@ -82,10 +82,10 @@ export class ProviderRegistry {
         provider.connect?.(this.host);
       }
     };
-    this.acp = new ConfiguredProviders(
-      (agent) => new AcpProvider(agent, env(`acp:${agent.id}`)),
-      connect,
-    );
+    this.acp = new ConfiguredProviders((agent) => {
+      const userEnv = env(`acp:${agent.id}`);
+      return new AcpProvider(configuredAgent(agent, userEnv), userEnv);
+    }, connect);
     this.extras = new ConfiguredProviders(createExtra, connect);
   }
 

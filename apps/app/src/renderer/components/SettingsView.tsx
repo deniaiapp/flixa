@@ -47,6 +47,7 @@ import { usePresence } from "../lib/use-presence";
 import { ApprovalSelect, ModelSelect, useModels } from "./Controls";
 import { EffortSelect } from "./EffortSelect";
 import {
+  AlertIcon,
   BranchIcon,
   ChatIcon,
   InfoIcon,
@@ -56,6 +57,8 @@ import {
   ScaleIcon,
   SettingsIcon,
 } from "./Icons";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { InstallAgent } from "./InstallAgent";
 import { KeybindingsPanel } from "./KeybindingsPanel";
 import { LicensesPanel, loadLicenses } from "./LicensesPanel";
 import { Picker } from "./Picker";
@@ -394,6 +397,76 @@ function CodexSection(props: {
   );
 }
 
+/**
+ * Antigravity, or an Antigravity added again: its sign-in, executable, and environment
+ * variables.
+ */
+function AntigravitySection(props: {
+  provider: ProviderId;
+  title: string;
+  status: ProviderStatus | undefined;
+  path: string;
+  onPath: (path: string) => void;
+  onError: (error: unknown) => void;
+}) {
+  const { provider, status, onError } = props;
+  const [login, setLogin] = useState<{ waiting: boolean; error: string | null }>({
+    waiting: false,
+    error: null,
+  });
+  return (
+    <Section
+      title={props.title}
+      status={status}
+      description="Runs Google Antigravity through its CLI (agy acp) with its own sign-in: your Google account, or a Gemini API key in its environment. Antigravity's telemetry is turned off for sessions started here. It lists its Gemini models; pick one and a thinking level under the message box."
+    >
+      <div
+        role="note"
+        className="flex gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/8 px-3 py-2.5 text-[13px]"
+      >
+        <AlertIcon className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+        <p className="leading-relaxed">
+          Google can suspend a Google account whose Antigravity sign-in is used from software other
+          than its own. Google staff have said that an app like this one, where you write every
+          message yourself, may use agy acp, but its terms do not say so, and Flixa App cannot
+          promise how Google will treat your account. A Gemini API key (GEMINI_API_KEY below) signs
+          Antigravity in without your Google account.
+        </p>
+      </div>
+      {status?.state === "signed_out" ? (
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className={primaryClass}
+            disabled={login.waiting}
+            onClick={() => {
+              setLogin({ waiting: true, error: null });
+              api.startAgentLogin(provider).then(
+                (result) => setLogin({ waiting: false, error: result.ok ? null : result.error }),
+                (error: unknown) => setLogin({ waiting: false, error: describeError(error) }),
+              );
+            }}
+          >
+            {login.waiting ? "Waiting for the browser…" : "Sign in with Google"}
+          </button>
+        </div>
+      ) : null}
+      {login.error ? <p className="text-red-600 dark:text-red-400">{login.error}</p> : null}
+      <PathForm
+        value={props.path}
+        placeholder="Path to agy (empty = auto-detect)"
+        onSave={props.onPath}
+      />
+      <EnvEditor
+        provider={provider}
+        example="GEMINI_API_KEY=your-key"
+        note="GEMINI_API_KEY signs Antigravity in with a Gemini API key instead of a Google account."
+        onError={onError}
+      />
+    </Section>
+  );
+}
+
 /** Claude Code, or a Claude Code added again: its executable and environment variables. */
 function ClaudeCodeSection(props: {
   provider: ProviderId;
@@ -405,12 +478,20 @@ function ClaudeCodeSection(props: {
   onSettings: (patch: Partial<Settings>) => void;
   onError: (error: unknown) => void;
 }) {
+  /** The warning shown before Flixa's tools are turned on. */
+  const [warning, setWarning] = useState(false);
   return (
     <Section
       title={props.title}
       status={props.status}
       description="Runs Claude Code with its own sign-in. Claude Code's telemetry and error reporting are turned off for sessions started here, unless you allow telemetry below."
     >
+      <InstallAgent
+        provider={props.provider}
+        label="Claude Code"
+        status={props.status}
+        onError={props.onError}
+      />
       <PathForm
         value={props.path}
         placeholder="Path to claude (empty = auto-detect)"
@@ -422,6 +503,43 @@ function ClaudeCodeSection(props: {
         note="CLAUDE_CONFIG_DIR points Claude Code at another folder for its sign-in and settings. The telemetry switches below stay as they are set here."
         onError={props.onError}
       />
+      <Choice
+        label="Tools and rules"
+        hint="Claude Code's own tools and settings, or Flixa's tools and approval rules on your Claude Code sign-in. Flixa's may put your Claude account at risk."
+        value={props.settings.claudeCodeHarness}
+        options={[
+          { value: "claude-code", label: "Claude Code's" },
+          { value: "flixa", label: "Flixa's" },
+        ]}
+        onChange={(claudeCodeHarness) => {
+          // Flixa's is turned on only past a warning; going back needs none.
+          if (claudeCodeHarness === "flixa") {
+            setWarning(true);
+          } else {
+            props.onSettings({ claudeCodeHarness });
+          }
+        }}
+      />
+      {warning ? (
+        <ConfirmDialog
+          title="Use Flixa's tools with Claude Code?"
+          confirmLabel="Use Flixa's tools"
+          onClose={() => setWarning(false)}
+          onConfirm={() => props.onSettings({ claudeCodeHarness: "flixa" })}
+        >
+          <span className="block">
+            Your Claude account may be restricted or suspended for this. Anthropic does not let
+            other apps offer Claude subscription sign-in or its usage limits for agents of their
+            own, including ones built on the Claude Agent SDK, and says it may enforce that without
+            notice. With Flixa's tools, a session is Flixa's agent running on your Claude Code
+            sign-in.
+          </span>
+          <span className="mt-2 block">
+            Flixa App has no approval from Anthropic for this. To use Claude models with Flixa's
+            tools at no such risk, add an Anthropic API key under Providers instead.
+          </span>
+        </ConfirmDialog>
+      ) : null}
       <Toggle
         label="Allow Claude Code telemetry"
         hint="Off by default, and one setting for every Claude Code provider. With it on, Claude Code may send its own usage data and other non-essential traffic to Anthropic, and lists its older models too. Error reporting stays off. Flixa App itself still collects nothing."
@@ -683,7 +801,14 @@ function AcpAgents(props: {
 
 const PROVIDER_TAB_KEY = "flixa.settings.provider";
 
-type ProviderTabId = "flixa" | "codex" | "claude-code" | "acp" | ApiProviderId | ExtraProviderId;
+type ProviderTabId =
+  | "flixa"
+  | "codex"
+  | "claude-code"
+  | "antigravity"
+  | "acp"
+  | ApiProviderId
+  | ExtraProviderId;
 
 interface ProviderTab {
   id: ProviderTabId;
@@ -698,6 +823,7 @@ const PROVIDER_TABS: readonly ProviderTab[] = [
   { id: "flixa", label: "Deni AI Flixa", group: "Deni AI" },
   { id: "codex", label: "Codex", group: "Agents on this computer" },
   { id: "claude-code", label: "Claude Code", group: "Agents on this computer" },
+  { id: "antigravity", label: "Antigravity", group: "Agents on this computer" },
   { id: "acp", label: "ACP agents", group: "Agents on this computer" },
   ...API_PROVIDER_IDS.map((id) => ({
     id,
@@ -1096,6 +1222,16 @@ function ExtraProviderPage(props: {
           onError={onError}
         />
       ) : null}
+      {base === "antigravity" ? (
+        <AntigravitySection
+          provider={extra.id}
+          title={extra.name}
+          status={status}
+          path={extra.path}
+          onPath={(path) => props.onChange({ ...extra, path })}
+          onError={onError}
+        />
+      ) : null}
       {isApiProviderId(base) ? (
         <ApiKeySection
           provider={extra.id}
@@ -1312,6 +1448,8 @@ export function SettingsView(props: {
 
   const flixaUsage = useFlixaUsage(statuses.flixa?.state === "ready", providersVersion);
   const editor = settings.preferredEditor || "file-manager";
+  // The terminal is opened by its own shortcut, not as "the editor".
+  const openers = editors.filter((item) => item.kind !== "terminal");
 
   const openKeys = useShortcut("openProject");
   let panel: ReactNode;
@@ -1362,9 +1500,9 @@ export function SettingsView(props: {
             <Picker
               label="Editor"
               value={editor}
-              options={(editors.some((item) => item.id === editor)
-                ? editors
-                : [{ id: editor, label: editor }, ...editors]
+              options={(openers.some((item) => item.id === editor)
+                ? openers
+                : [{ id: editor, label: editor }, ...openers]
               ).map((item) => ({ value: item.id, label: item.label }))}
               onChange={(preferredEditor) => updateSettings({ preferredEditor })}
             />
@@ -1638,6 +1776,26 @@ export function SettingsView(props: {
                 onSettings={updateSettings}
               />
               {nameSection("claude-code")}
+            </>
+          ) : null}
+          {providerTab === "antigravity" ? (
+            <>
+              <AntigravitySection
+                provider="antigravity"
+                title={nameOf("antigravity")}
+                status={statuses.antigravity}
+                path={settings.antigravityPath}
+                onPath={(antigravityPath) => updateSettings({ antigravityPath })}
+                onError={onError}
+              />
+              <ProviderDefaults
+                provider="antigravity"
+                label={nameOf("antigravity")}
+                settings={settings}
+                version={providersVersion}
+                onSettings={updateSettings}
+              />
+              {nameSection("antigravity")}
             </>
           ) : null}
           {providerTab === "acp" ? (

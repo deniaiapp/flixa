@@ -114,6 +114,21 @@ export class Store {
     return project;
   }
 
+  /** Give a saved project another name. Its folders and threads stay as they are. */
+  async renameProject(projectId: string, name: string): Promise<Project> {
+    const projects = await this.listProjects();
+    const project = projects.find((candidate) => candidate.id === projectId);
+    if (!project) {
+      throw new Error("Project not found.");
+    }
+    const next: Project = { ...project, name };
+    await this.writeJson(
+      join(this.root, "projects.json"),
+      projects.map((candidate) => (candidate.id === projectId ? next : candidate)),
+    );
+    return next;
+  }
+
   /**
    * Replace a saved project's folders, in the order given: the first is its main folder,
    * the rest its additional ones.

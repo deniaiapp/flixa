@@ -8,6 +8,7 @@ import {
   type ExtraProvider,
   type FlixaLoginEvent,
   type ProviderId,
+  type TerminalEvent,
   type ThreadEvent,
 } from "../shared/types";
 import { snapshotTree } from "./git";
@@ -16,6 +17,7 @@ import { Attachments } from "./attachments";
 import { readProviderEnv } from "./provider-settings";
 import type { EnvSource, Provider } from "./providers/types";
 import { ApiProvider } from "./providers/api";
+import { createAntigravityProvider } from "./providers/antigravity";
 import { ClaudeCodeProvider } from "./providers/claude-code";
 import { CodexProvider } from "./providers/codex";
 import { FlixaProvider } from "./providers/flixa";
@@ -23,6 +25,7 @@ import { ProviderRegistry } from "./providers/registry";
 import { RunManager, type RunNotice } from "./runs";
 import { Secrets } from "./secrets";
 import { Store } from "./store";
+import { TerminalManager, type PtySpawn } from "./terminals";
 
 /** Vite dev server URL, set by `pnpm dev` only. */
 const DEV_SERVER_URL = process.env["FLIXA_APP_DEV_URL"];
@@ -213,10 +216,16 @@ async function main(): Promise<void> {
   const noBaseUrl = async () => "";
   const reasoningModels = async () => (await settings()).reasoningModels;
   const claudeCodeTelemetry = async () => (await settings()).claudeCodeTelemetry;
+  const claudeCodeHarness = async () => (await settings()).claudeCodeHarness;
   /** A built-in provider added again in Settings: the same program or API, set up on its own. */
   const createExtra = (extra: ExtraProvider): Provider => {
     const base = baseProviderId(extra.id);
-    const identity = { id: extra.id, label: extra.name, env: envOf(extra.id) };
+    const identity = {
+      id: extra.id,
+      label: extra.name,
+      env: envOf(extra.id),
+      harness: claudeCodeHarness,
+    };
     if (base === "codex") {
       return new CodexProvider(
         async () => extra.path,
@@ -233,6 +242,13 @@ async function main(): Promise<void> {
         identity,
       );
     }
+    if (base === "antigravity") {
+      return createAntigravityProvider({
+        ...identity,
+        path: async () => extra.path,
+        onChanged: providersChanged,
+      });
+    }
     if (isApiProviderId(base)) {
       return new ApiProvider(base, secrets, async () => extra.baseUrl, reasoningModels, identity);
     }
@@ -246,8 +262,13 @@ async function main(): Promise<void> {
         async () => (await settings()).claudeCodePath,
         claudeCodeTelemetry,
         undefined,
-        { env: envOf("claude-code") },
+        { env: envOf("claude-code"), harness: claudeCodeHarness },
       ),
+      antigravity: createAntigravityProvider({
+        path: async () => (await settings()).antigravityPath,
+        onChanged: providersChanged,
+        env: envOf("antigravity"),
+      }),
       anthropic: new ApiProvider("anthropic", secrets, noBaseUrl, reasoningModels),
       openai: new ApiProvider("openai", secrets, noBaseUrl, reasoningModels),
       google: new ApiProvider("google", secrets, noBaseUrl, reasoningModels),
@@ -303,8 +324,19 @@ async function main(): Promise<void> {
     wake: (threadId) => runs.wake(threadId),
   });
 
+  // The pseudoterminal library is a native module with a prebuilt binary per platform;
+  // it is loaded when the first terminal is opened, so a build without one still starts.
+  const terminals = new TerminalManager(
+    async () => {
+      const pty = await import("@lydell/node-pty");
+      return (pty.default ?? pty).spawn as PtySpawn;
+    },
+    (event: TerminalEvent) => broadcast(PUSH_CHANNELS.terminalEvent, event),
+  );
+
   registerIpc({
     store,
+    terminals,
     secrets,
     runs,
     attachments,
@@ -346,6 +378,7 @@ async function main(): Promise<void> {
   app.on("before-quit", () => {
     runs.stopAll();
     providers.dispose();
+    terminals.dispose();
   });
   app.on("window-all-closed", () => {
     if (process.platform !== "darwin") {

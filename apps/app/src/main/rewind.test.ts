@@ -113,6 +113,13 @@ describe("rewindStoredThread", () => {
     expect(thread.state).toEqual({ apiMessages: apiMessages.slice(0, 2) });
   });
 
+  it("drops Antigravity's session and carries nothing over", () => {
+    const thread = stored("antigravity", { acpSessionId: "session" }, [0, 0]);
+    rewindStoredThread(thread, "u2");
+    expect(thread.state).toEqual({});
+    expect(thread.thread.messages).toHaveLength(2);
+  });
+
   it("drops an agent's session and carries the kept conversation as text", () => {
     const thread = stored("claude-code", { claudeSessionId: "session" }, [0, 0]);
     rewindStoredThread(thread, "u2");
@@ -154,6 +161,11 @@ describe("stateForNewProvider", () => {
 
   it("is empty for a thread without messages", () => {
     expect(stateForNewProvider("claude-code", [])).toEqual({});
+  });
+
+  it("gives Antigravity nothing: only a person's own messages go into its sessions", () => {
+    expect(stateForNewProvider("antigravity", messages)).toEqual({});
+    expect(stateForNewProvider("antigravity:2", messages, "moved")).toEqual({});
   });
 });
 

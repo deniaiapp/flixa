@@ -9,14 +9,15 @@ builds are not signed with a paid certificate, so Windows and macOS ask first.
 
 Each thread uses one provider:
 
-| Kind                   | Provider                                     | Sign-in                                     | Who runs the tools                     |
-| ---------------------- | -------------------------------------------- | ------------------------------------------- | -------------------------------------- |
-| Deni AI                | **Deni AI Flixa**                            | Deni AI account (device login)              | Flixa (`@deniai/flixa-core`)           |
-| Agents on the computer | **Codex** (`codex app-server`)               | Codex's own: ChatGPT plan or OpenAI API key | Codex, in its sandbox                  |
-|                        | **Claude Code** (Claude Agent SDK)           | Claude Code's own (`claude /login`)         | Claude Code                            |
-|                        | **ACP agents** you add (e.g. Gemini CLI)     | The agent's own                             | The agent                              |
-| API keys               | Anthropic, OpenAI, Google Gemini, OpenRouter | Your API key                                | Flixa's tools, model called via AI SDK |
-|                        | OpenAI-compatible (Ollama, LM Studio, …)     | Server URL, optional key                    | Flixa's tools                          |
+| Kind                   | Provider                                     | Sign-in                                             | Who runs the tools                     |
+| ---------------------- | -------------------------------------------- | --------------------------------------------------- | -------------------------------------- |
+| Deni AI                | **Deni AI Flixa**                            | Deni AI account (device login)                      | Flixa (`@deniai/flixa-core`)           |
+| Agents on the computer | **Codex** (`codex app-server`)               | Codex's own: ChatGPT plan or OpenAI API key         | Codex, in its sandbox                  |
+|                        | **Claude Code** (Claude Agent SDK)           | Claude Code's own (`claude /login`)                 | Claude Code                            |
+|                        | **Antigravity** (`agy acp`)                  | Antigravity's own: Google account or Gemini API key | Antigravity                            |
+|                        | **ACP agents** you add (e.g. Gemini CLI)     | The agent's own                                     | The agent                              |
+| API keys               | Anthropic, OpenAI, Google Gemini, OpenRouter | Your API key                                        | Flixa's tools, model called via AI SDK |
+|                        | OpenAI-compatible (Ollama, LM Studio, …)     | Server URL, optional key                            | Flixa's tools                          |
 
 MIT licensed. No telemetry.
 
@@ -30,14 +31,15 @@ and links to the release page when there is a newer version.
 
 Network traffic is limited to what you ask for:
 
-| When                               | Goes to                                                                                                                          |
-| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Flixa sign-in, models, usage, runs | `deniai.app` (device login), `flixa-api.deniai.app`                                                                              |
-| API-key threads and models         | That provider only (`api.anthropic.com`, `api.openai.com`, `generativelanguage.googleapis.com`, `openrouter.ai`, or your server) |
-| Codex, Claude Code, ACP            | Whatever that agent itself calls                                                                                                 |
-| You open the pull requests         | GitHub, through your own GitHub CLI (`gh`) and its sign-in; the app holds no GitHub token                                        |
-| You click **Check for updates**    | `api.github.com`: one anonymous read of the repository's public release list; no version, identifier, or token is sent           |
-| You click a link                   | Your default browser                                                                                                             |
+| When                                 | Goes to                                                                                                                            |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Flixa sign-in, models, usage, runs   | `deniai.app` (device login), `flixa-api.deniai.app`                                                                                |
+| API-key threads and models           | That provider only (`api.anthropic.com`, `api.openai.com`, `generativelanguage.googleapis.com`, `openrouter.ai`, or your server)   |
+| Codex, Claude Code, Antigravity, ACP | Whatever that agent itself calls                                                                                                   |
+| You open the pull requests           | GitHub, through your own GitHub CLI (`gh`) and its sign-in; the app holds no GitHub token                                          |
+| You click **Install Claude Code**    | `claude.ai` and `downloads.claude.ai`: Anthropic's own installer, which downloads Claude Code and checks it; the app sends nothing |
+| You click **Check for updates**      | `api.github.com`: one anonymous read of the repository's public release list; no version, identifier, or token is sent             |
+| You click a link                     | Your default browser                                                                                                               |
 
 Details:
 
@@ -47,7 +49,8 @@ Details:
   model; Codex runs one read-only turn on its Luna model in a thread it does not keep; an
   API-key provider is asked once on its light model (Claude Haiku, GPT Luna/nano/mini,
   Gemini Flash-Lite), or on the thread's model when it has none (OpenRouter, your server).
-  ACP agents get no extra request: the thread takes the title the agent gives its session.
+  Antigravity and ACP agents get no extra request: the thread takes the title the agent
+  gives its session.
   Settings → General → "Write thread titles" turns all of this off.
 - Codex is started with `-c analytics.enabled=false -c feedback.enabled=false`.
 - Claude Code sessions get `DISABLE_TELEMETRY=1`, `DISABLE_ERROR_REPORTING=1`,
@@ -56,19 +59,24 @@ Details:
   `DISABLE_TELEMETRY` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`: Claude Code lists
   its older models only without them. That data goes from Claude Code to Anthropic, not
   to this app.
+- Antigravity is started as `agy acp --disable-telemetry`. To list its models and to see
+  whether it is signed in, the app starts it once and opens a session that gets no message.
 - ACP agents are separate programs; check their own telemetry settings.
 - Chromium spellcheck is off, because it downloads dictionaries from Google.
 - The renderer is sandboxed (context isolation, no Node.js), gets no browser permissions,
   and cannot navigate away from the app.
 - A project can have more than one folder. Pick several in the folder dialog, or use **Add
   folder** on a project's new-thread screen. Agents start in the main folder and may read
-  and change the others as well; git, `@` mentions, snapshots, and "Open in editor" use the
-  main folder only. Removing a folder from a project does not touch the folder. Right-click a
+  and change the others as well; git, `@` mentions, and snapshots use the main folder only.
+  The **Open in** menu of such a project lists its folders: pick the one it opens (kept per
+  project on this computer). Removing a folder from a project does not touch the folder. Right-click a
   folder there to move it or to make it the main folder; with a new main folder, agents'
-  threads of the project start a new session in it (carrying the conversation as text) and
+  threads of the project start a new session in it (carrying the conversation as text;
+  Antigravity starts one without it) and
   the changes of earlier turns can no longer be shown or restored.
 - Right-click a thread in the sidebar to rename, pin, archive or delete it, and a project
-  to start a thread, add folders, open it in the editor, or remove it.
+  to start a thread, rename it, add folders, open it in the editor or the terminal, or
+  remove it. Double-click a project to rename it; its folders keep their names.
 - A thread needs no project: "No project" in the sidebar starts one without picking a
   folder. Those threads share a `scratch` folder in the app data folder as their working
   folder, so files an agent writes there are seen by the next such thread.
@@ -94,8 +102,8 @@ Details:
 - **Steering**: **Send now** on a queued message adds it to the turn in progress instead.
   The agent reads it after the step it is in (Flixa, the API-key providers, Codex, Claude
   Code) and the message shows in the reply at that point. A message that arrives as the
-  turn ends is answered right after it. ACP agents take a message only between turns, so
-  theirs stay queued.
+  turn ends is answered right after it. Antigravity and ACP agents take a message only
+  between turns, so theirs stay queued.
 - **Background tasks**: commands an agent starts in the background (a dev server, a long
   test run) and Claude Code's background agents are listed above the message box, each
   with a stop button, for as long as they run. Flixa and the API-key providers read and
@@ -131,10 +139,13 @@ Details:
   amount. Settings → Providers → Deni AI Flixa lists them under the bar. A server that
   does not report the split shows the total alone.
 - **Plan usage**: with a Codex or Claude Code thread open, the top bar shows how much of
-  the plan's limits the account has used (the 5-hour and the weekly one); hover it for
+  the plan's limits the account has used (the 5-hour and the weekly one, and for Claude
+  Code the weekly limit of a model that has one of its own, such as Fable); hover it for
   when each resets. Codex reads it from OpenAI with its own ChatGPT sign-in when the
-  thread is shown and when a run starts or ends. Claude Code sends it with its replies, so
-  it appears after the first turn since the app started; nothing is requested for it. An
+  thread is shown and when a run starts or ends. Claude Code sends it with its replies, and
+  at the end of each turn the app asks it for the data behind its `/usage` (Claude Code
+  reads that from Anthropic with its own sign-in), so it appears after the first turn since
+  the app started. An
   account on an API key has no plan limits, and shows none.
 - **Compaction**: when Flixa, Codex, Claude Code, or an ACP agent summarizes the earlier
   conversation, a line across the reply shows where, with the context's size before and
@@ -151,9 +162,53 @@ Details:
   data folder (`attachments/`), sent only to the thread's provider, and deleted with the
   thread. ACP agents get them only if they report image support.
 - **Copy**: replies, your own messages, and code blocks have a copy button.
-- **Open in editor**: the top-bar button opens the project folder in the file manager or
-  an editor found on `PATH` (VS Code, Cursor, Windsurf, Zed, VSCodium); `Ctrl/Cmd+O` opens
-  the one used last.
+- **Open in editor**: the top-bar button opens the project folder in the file manager, the
+  terminal, or an editor found on `PATH` (VS Code, Cursor, Windsurf, Zed, VSCodium);
+  `Ctrl/Cmd+O` opens the one used last.
+- **Your agent setup**: Flixa's own agent reads what the Flixa CLI reads, from `.flixa`
+  and `.claude` folders in your home folder and the project: instruction files
+  (`AGENTS.md`, `CLAUDE.md`, of every folder down to the project's, and `~/.flixa/AGENTS.md`),
+  skills (`skills/<name>/SKILL.md`), permission rules (`settings.json`: `allow`, `ask`,
+  `deny`) and hooks (`settings.json`: `PreToolUse`, `PostToolUse`, `UserPromptSubmit`,
+  `Stop`). A deny rule or a `PreToolUse` hook stops a tool call in every approval mode; an
+  allow rule skips the question. **Hooks you set up for Claude Code in
+  `~/.claude/settings.json` run here too**, as they do in the Flixa CLI. A project's own
+  allow rules and hooks are ignored unless you start the app with
+  `FLIXA_TRUST_PROJECT_SETTINGS=1` / `FLIXA_TRUST_PROJECT_HOOKS=1`. This goes for the
+  Flixa provider and the API-key providers. Both also have sub-agents: the
+  agent hands a self-contained task to one (`Task`), built in or your own
+  (`agents/<name>.md` in the same folders), and gets back only its report; its tool calls
+  show in the thread. A one-line message that begins with `#` is saved as a note to the
+  project's `AGENTS.md` instead of being sent, and `/memory` shows or adds notes.
+- **Progress**: while an agent works, the line under its reply shows a spinner, what it
+  is doing (thinking, writing, running a tool, waiting for your approval, compacting), and
+  how long the turn has been going.
+- **Slash commands**: type `/` at the start of a message. The app's own run at once:
+  `/new`, `/terminal`, `/diff`, `/open`, `/search`, `/settings`. In a Claude Code thread
+  the list goes on with Claude Code's commands and skills for that project, your own
+  included (`.claude/commands`, plugins): pick one, add its arguments, and send it; it is
+  Claude Code that runs it. Those that only make sense in Claude Code's terminal, or that
+  the app has a control for (`/model`, `/clear`, `/config` and the like), are left out.
+  Flixa's own agent (the Flixa provider and the API-key providers) has `/compact [what to
+  keep]` (Flixa only: summarize the conversation now), `/context` (what the context holds;
+  nothing is sent), `/init` (create or improve `AGENTS.md`), `/review` (review the
+  uncommitted changes), and your own: a Markdown file `name.md` in `.flixa/commands` or
+  `.claude/commands`, in the project or in your home folder, is `/name`. Its text is the
+  prompt; `$ARGUMENTS` and `$1` to `$9` stand for what you type after the name, and a
+  `description` and `argument-hint` between `---` lines at its top show in the menu. Codex
+  and ACP agents have none. Up and Down move, Enter or Tab picks, Escape closes the menu.
+- **Terminal**: `Ctrl/Cmd+J` (or the top-bar button) shows a terminal under the thread:
+  your own shell (PowerShell or Command Prompt on Windows, `$SHELL` elsewhere, a login
+  shell on macOS) in the project's folder. **+** adds another, in the folder you pick when
+  the project has several; each is a tab. Hiding the panel or looking at another project
+  leaves the shells running; closing a tab, typing `exit`, removing the project, or
+  quitting the app ends them. While the keyboard is in the terminal, `Ctrl` keys go to the
+  shell (only the shortcut that hides the panel stays the app's); `Ctrl+C` copies when
+  text is selected, `Ctrl+Shift+C` always copies, `Ctrl+V` pastes. Agents do not see or
+  use these terminals.
+- **System terminal**: `Ctrl/Cmd+T` (or the **Open in** menu) opens the system's terminal
+  in the project folder instead: Windows Terminal, else PowerShell or Command Prompt;
+  Terminal on macOS; the first terminal found on `PATH` on Linux.
 - **Notifications**: a system notification when a run finishes, fails, or asks for approval
   while the window is in the background (Settings → Notifications). It is shown locally;
   nothing is sent anywhere.
@@ -172,7 +227,7 @@ Settings (`Ctrl/Cmd+,`) has eight tabs:
   text-editing combinations (copy, paste, undo, select all) cannot be taken.
 - **Git**: per-turn snapshots (turn them off and new turns have no **Changes** and cannot
   restore files on rewind), and ignoring whitespace in the changes panel.
-- **Providers**: Deni AI Flixa, Codex, Claude Code, and ACP agents. Each provider can be
+- **Providers**: Deni AI Flixa, Codex, Claude Code, Antigravity, and ACP agents. Each provider can be
   given a name of your own (**Name** on its page, **Rename** on an ACP agent): the model
   menu, threads, and replies then show it, earlier threads included. Renaming changes
   nothing else and ends nothing the provider has running; **Reset** brings a built-in
@@ -225,6 +280,7 @@ undone.
   tool calls included (after a compaction, from their text). Codex, Claude Code, and ACP
   agents cannot go back inside their own session, so the next message starts a new session
   and carries the remaining conversation as text, without earlier tool calls and results.
+  Antigravity starts a new session too, but gets no such text (see below).
 
 Everything runs through your local `git`; the app never fetches, pulls, or pushes. Snapshots
 are tree objects written to the repository without touching its index, branches, or files.
@@ -237,12 +293,16 @@ The model menu under the message box also lists the other providers. Picking a m
 another one continues the thread with it (not while the thread is running). No provider can
 read another's history, so the new one gets the conversation as text: your messages and the
 replies, without the tool calls made so far, their results, reasoning, or attached images.
-Changing back later starts that provider anew in the same way. Files in the project are left
+Changing back later starts that provider anew in the same way. Antigravity is the exception:
+it gets none of the conversation, after a change of provider, a rewind, or a new main folder,
+and its next message begins a session that knows nothing of the thread. Google allows
+`agy acp` with a Google account only where a person's own messages are all the session gets,
+and names conversation replayed from elsewhere as outside of that. Files in the project are left
 as they are.
 
 ## Approval modes
 
-| Mode             | Flixa / API keys                                                   | Codex                          | Claude Code                                           | ACP agents                           |
+| Mode             | Flixa / API keys                                                   | Codex                          | Claude Code                                           | Antigravity, ACP agents              |
 | ---------------- | ------------------------------------------------------------------ | ------------------------------ | ----------------------------------------------------- | ------------------------------------ |
 | Ask every time   | Every tool call asks                                               | `untrusted`, read-only sandbox | `default` (asks unless your Claude settings allow it) | Every permission request asks        |
 | Ask for commands | Reads and edits run; shell and network ask                         | `untrusted`, workspace-write   | `acceptEdits`                                         | Read/search/edit allowed; others ask |
@@ -259,18 +319,51 @@ model when a request fails; Claude Code picks its classifier's model itself.
   **Sign in with ChatGPT** in Settings. This runs Codex's own sign-in; the app never sees
   the token. OpenAI allows ChatGPT plan usage in open-source apps that run locally. Codex is
   Apache-2.0.
-- **Claude Code**: uses `claude` on `PATH` (Windows: `claude.exe`, not the npm `.cmd` shim)
-  or the path set in Settings, else the Claude Code bundled with the Claude Agent SDK. The
-  Agent SDK is © Anthropic under its own license (see its README), not MIT.
+- **Claude Code**: the app ships none. When it finds none, **Install Claude Code** (in
+  Settings and on the new-thread screen) runs Anthropic's own installer, the command shown
+  beside the button, which puts it in `~/.local/bin`; or install it yourself
+  (`npm i -g @anthropic-ai/claude-code`, or the installer at claude.com/claude-code). It uses the path set in
+  Settings, else `claude` on `PATH`, else the one in `~/.local/bin` (where Claude Code's
+  installer puts it) or, on macOS, in Homebrew's folders. Sign in with `claude` then
+  `/login` in a terminal. The app talks to it through the Claude Agent SDK, which is
+  © Anthropic under its own license (see its README), not MIT.
+  **Settings → Providers → Claude Code → Tools and rules** picks whose tools a session
+  runs with. _Claude Code's_ (the default) is Claude Code as it is: its tools, skills,
+  subagents and settings. _Flixa's_ keeps Claude Code's sign-in, models and loop and gives
+  it the tools, instructions and approval rules of Flixa's own agent instead (Read, Write,
+  Edit, Delete, Grep, Glob, LS, Bash; blocked commands never run, and the approval mode
+  means what it means for Flixa). Claude Code's own tools, the project's Claude settings,
+  and other MCP servers are then left out, and commands cannot run in the background.
+  **Turning on _Flixa's_ may get your Claude account restricted or suspended**, and the
+  app says so before it does: Anthropic's terms do not let other apps offer Claude
+  subscription sign-in or its usage limits for agents of their own, including ones built
+  on the Claude Agent SDK, and Flixa App has no approval for it. An Anthropic API key
+  (the Anthropic provider) runs Claude models with Flixa's tools without that risk.
+- **Antigravity**: install the Antigravity CLI (`agy`, from antigravity.google) or set its
+  path in Settings, then use **Sign in with Google** there (or run `agy acp --login` in a
+  terminal). This runs Antigravity's own sign-in; the app never sees the token. A
+  `GEMINI_API_KEY` among its environment variables signs it in with a key instead. The app
+  talks to `agy acp`, Antigravity's Agent Client Protocol server, and sets the thread's
+  model and thinking level among the options Antigravity lists for the account. Antigravity
+  shows its models from other vendors only in the editors Google names, so here it lists
+  its Gemini models.
+- **Antigravity and your Google account**: Google can suspend a Google account whose
+  Antigravity sign-in is used from software other than its own, and Settings says so on
+  Antigravity's page. Google staff have said that `agy acp` may be used from an app where a
+  person drives the session; its terms do not say so. The app sends Antigravity your
+  messages as you wrote them and nothing of its own, but it cannot promise how Google
+  treats an account. A Gemini API key signs Antigravity in without the Google account.
 - **ACP agents**: add a name, command, and arguments in Settings. The app speaks the Agent
   Client Protocol over stdio, answers permission requests, and serves `fs/read_text_file` /
-  `fs/write_text_file` inside the project only. One agent process runs per thread.
-- **Environment variables**: Codex, Claude Code, and each ACP agent take `NAME=value`
+  `fs/write_text_file` inside the project only. One agent process runs per thread. An agent
+  that lists models or thinking levels as session options has them in the model menu from
+  its first thread on; a saved session is resumed (or loaded) where the agent can.
+- **Environment variables**: Codex, Claude Code, Antigravity, and each ACP agent take `NAME=value`
   lines in Settings, set for the processes the app starts for them over the app's own
   environment (a `PATH` set there is also where the program is looked for). The app's
   privacy switches for Claude Code stay over them.
 - **Another account or setup**: Settings → Providers → Add provider → "Another …" adds a
-  provider again, up to two more of each: Codex, Claude Code, and every API-key provider,
+  provider again, up to two more of each: Codex, Claude Code, Antigravity, and every API-key provider,
   but not Deni AI Flixa. Each has its own name, executable path, environment variables,
   sign-in or key, and defaults, and is picked like any other provider. A second Claude
   Code account is `CLAUDE_CONFIG_DIR` set to another folder, a second Codex account

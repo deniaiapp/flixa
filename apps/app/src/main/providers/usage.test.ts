@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { claudeUsage, codexUsage, currentUsage, mergeUsage } from "./usage";
+import { claudePlanUsage, claudeUsage, codexUsage, currentUsage, mergeUsage } from "./usage";
 
 const FIVE_HOURS = 300;
 const SEVEN_DAYS = 10_080;
@@ -38,6 +38,71 @@ describe("claudeUsage", () => {
     expect(claudeUsage({ status: "allowed" })).toBeNull();
     expect(claudeUsage({ rateLimitType: "overage", utilization: 0.5 })).toBeNull();
     expect(claudeUsage(undefined)).toBeNull();
+  });
+});
+
+describe("claudePlanUsage", () => {
+  /** Claude Code's usage answer for a plan with a weekly limit for Fable. */
+  const answer = {
+    subscription_type: "max",
+    rate_limits_available: true,
+    rate_limits: {
+      five_hour: { utilization: 48, resets_at: "2026-11-28T20:10:00.603473+00:00" },
+      seven_day: { utilization: 54, resets_at: "2026-12-01T11:00:00.603491+00:00" },
+      seven_day_opus: null,
+      model_scoped: [
+        { display_name: "Fable", utilization: 90, resets_at: "2026-12-01T11:00:00.603631+00:00" },
+        { display_name: "", utilization: 10, resets_at: null },
+        { display_name: "Unmetered", utilization: null, resets_at: null },
+      ],
+    },
+  };
+
+  it("reads the plan's windows and the weekly limit of a model that has its own", () => {
+    expect(claudePlanUsage(answer, 1)).toEqual({
+      plan: "max",
+      windows: [
+        { minutes: FIVE_HOURS, usedPercent: 48, resetsAt: "2026-11-28T20:10:00.603Z" },
+        { minutes: SEVEN_DAYS, usedPercent: 54, resetsAt: "2026-12-01T11:00:00.603Z" },
+        {
+          minutes: SEVEN_DAYS,
+          label: "Fable",
+          usedPercent: 90,
+          resetsAt: "2026-12-01T11:00:00.603Z",
+        },
+      ],
+      readAt: 1,
+    });
+  });
+
+  it("is null without plan limits", () => {
+    expect(claudePlanUsage({ rate_limits_available: false, rate_limits: null })).toBeNull();
+    expect(claudePlanUsage({ rate_limits: { five_hour: null, model_scoped: [] } })).toBeNull();
+    expect(claudePlanUsage(null)).toBeNull();
+  });
+
+  it("keeps a model's limit when a reply's event names only the plan's windows", () => {
+    const event = claudeUsage(
+      { rateLimitType: "seven_day", utilization: 0.6, resetsAt: 1_796_122_800 },
+      2,
+    );
+    expect(mergeUsage(claudePlanUsage(answer, 1), event)?.windows).toMatchObject([
+      { minutes: FIVE_HOURS, usedPercent: 48 },
+      { minutes: SEVEN_DAYS, usedPercent: 60 },
+      { minutes: SEVEN_DAYS, label: "Fable", usedPercent: 90 },
+    ]);
+    // A later answer replaces the model's limit, and only that one.
+    const later = claudePlanUsage(
+      { rate_limits: { model_scoped: [{ display_name: "Fable", utilization: 95 }] } },
+      3,
+    );
+    expect(mergeUsage(mergeUsage(claudePlanUsage(answer, 1), event), later)?.windows).toMatchObject(
+      [
+        { minutes: FIVE_HOURS, usedPercent: 48 },
+        { minutes: SEVEN_DAYS, usedPercent: 60 },
+        { minutes: SEVEN_DAYS, label: "Fable", usedPercent: 95 },
+      ],
+    );
   });
 });
 

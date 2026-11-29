@@ -9,18 +9,33 @@ import {
   usageUnitsToUsd,
 } from "@deniai/flixa-api-client";
 import {
+  compactOnRequest,
+  contextReport,
   CORE_TOOLS,
   createResponse,
+  createResponsesSummarizer,
+  estimateTokens,
+  listAgentCommands,
+  MAX_TRANSCRIPT_CHARS,
+  resolveAgentCommand,
   reviewCommandSafety,
   runAgentLoop,
   toFunctionToolDefinition,
   type AgentEvent,
   type ResponsesClientConfig,
 } from "@deniai/flixa-core";
-import { createNodeToolHost } from "@deniai/flixa-core/node";
+import {
+  createNodeToolHost,
+  loadAgentFeatures,
+  loadCustomCommands,
+  runMemoryCommand,
+  saveMemoryShortcut,
+  withSubagents,
+} from "@deniai/flixa-core/node";
 import {
   DEFAULT_SETTINGS,
   flixaCompactThreshold,
+  type AgentCommand,
   type FlixaLoginEvent,
   type FlixaUsage,
   type ModelOption,
@@ -258,84 +273,145 @@ export class FlixaProvider implements Provider {
     /** Messages the loop took from the inbox, until it reports them in the conversation. */
     const taken: string[] = [];
     const thresholdTokens = await this.compactThreshold(thread.model);
-    const instructions = await buildAgentInstructions(project.path, project.extraPaths);
-    const tools = [...CORE_TOOLS, ...this.shells.tools(thread.id)];
+    // What the user set up for the agent in this workspace, as in every Flixa client:
+    // skills, permission rules, and hooks.
+    const features = loadAgentFeatures(project.path, {
+      sessionId: thread.id,
+      requestApproval: (request) =>
+        context.requestApproval(request.call.callId, request.modelReason ?? request.reason),
+    });
+    const instructions = [
+      await buildAgentInstructions(project.path, project.extraPaths, context.prompt),
+      ...features.promptBlocks,
+    ].join("\n\n");
+    const tools = [...CORE_TOOLS, ...this.shells.tools(thread.id), ...features.tools];
     /** Compactions of this turn so far; each one's number is its id in the reply. */
     let compactions = 0;
 
-    const result = await runAgentLoop({
-      client,
-      model: thread.model,
-      instructions,
-      input: [...history, userItem(context.prompt, context.images)],
-      tools,
-      host,
-      pendingInput: () => {
-        const messages = this.inbox.take(thread.id);
-        taken.push(...messages.map((message) => message.id));
-        return messages.map((message) => userItem(message.text, message.images));
-      },
-      approval: FLIXA_APPROVAL_MODES[thread.approval],
-      reasoningEffort: thread.effort,
-      signal,
-      requestApproval: (request) =>
-        context.requestApproval(request.call.callId, request.modelReason ?? request.reason),
-      reviewToolCall: (request) =>
-        reviewCommandSafety({
-          client,
-          // A light model reviews; the thread's own model is the last resort.
-          model: FLIXA_LIGHT_MODELS[0] ?? thread.model,
-          fallbackModels: [...FLIXA_LIGHT_MODELS.slice(1), thread.model],
-          command: String(request.call.input["command"] ?? ""),
-          reason: request.modelReason,
-          signal,
-        }),
-      compaction: { thresholdTokens },
-      onEvent: (event) => {
-        switch (event.type) {
-          case "input_added":
-            for (const id of taken.splice(0)) {
-              context.steered(id);
-            }
-            return;
-          case "compaction_started":
-            compactions += 1;
-            context.emit({
-              type: "compaction",
-              id: `compaction-${compactions}`,
-              status: "running",
-              tokensBefore: event.tokens,
-            });
-            return;
-          case "compacted":
-            context.emit({
-              type: "compaction",
-              id: `compaction-${compactions}`,
-              status: "done",
-              tokensAfter: event.tokensAfter,
-              summary: event.summary,
-            });
-            // An estimate, until the next request's usage says what the summary takes.
-            context.emit({
-              type: "usage",
-              contextTokens: event.tokensAfter,
-              contextWindow: thresholdTokens,
-            });
-            return;
-          case "compaction_failed":
-            // The turn goes on with the whole conversation.
-            context.emit({
-              type: "compaction",
-              id: `compaction-${compactions}`,
-              status: "failed",
-              note: errorMessage(event.error),
-            });
-            return;
-          default:
-            forwardEvent(event, context, thresholdTokens);
-        }
-      },
+    // A slash command: the app answers it, or the model gets the prompt it stands for.
+    const command = resolveAgentCommand(context.prompt, loadCustomCommands(project.path), {
+      compacts: true,
     });
+    if (command?.kind === "context") {
+      const parts = responsesContextParts({
+        items: history,
+        instructions,
+        tools: tools.map(toFunctionToolDefinition),
+      });
+      context.emit({ type: "text_delta", delta: contextReport(parts, thresholdTokens) });
+      // Neither the question nor the answer becomes part of the conversation.
+      return { state: context.state, status: "completed" };
+    }
+    if (command?.kind === "compact") {
+      return this.compactNow(context, client, history, command.instructions, thresholdTokens);
+    }
+    // A quick note (`# use pnpm here`) or `/memory`: saved or shown, and nothing is sent.
+    const memory =
+      command?.kind === "memory"
+        ? runMemoryCommand(command.args, project.path)
+        : saveMemoryShortcut(context.prompt, project.path);
+    if (memory !== null) {
+      context.emit({ type: "text_delta", delta: memory });
+      return { state: context.state, status: "completed" };
+    }
+    const prepared = await features.preparePrompt(
+      command?.kind === "prompt" ? command.prompt : context.prompt,
+      signal,
+      context.prompt,
+    );
+    if (prepared.blockedReason) {
+      // A UserPromptSubmit hook refused the message: it is not sent.
+      context.emit({ type: "text_delta", delta: prepared.blockedReason });
+      return { state: context.state, status: "completed" };
+    }
+    const prompt = prepared.prompt;
+
+    // With sub-agents: the Task tool, and the built-in and the user's own definitions.
+    const result = await runAgentLoop(
+      withSubagents(
+        {
+          client,
+          model: thread.model,
+          instructions,
+          input: [...history, userItem(prompt, context.images)],
+          tools,
+          host,
+          pendingInput: () => {
+            const messages = this.inbox.take(thread.id);
+            taken.push(...messages.map((message) => message.id));
+            return messages.map((message) => userItem(message.text, message.images));
+          },
+          approval: FLIXA_APPROVAL_MODES[thread.approval],
+          reasoningEffort: thread.effort,
+          signal,
+          beforeToolCall: features.beforeToolCall,
+          afterToolCall: features.afterToolCall,
+          requestApproval: features.requestApproval,
+          reviewToolCall: (request) =>
+            reviewCommandSafety({
+              client,
+              // A light model reviews; the thread's own model is the last resort.
+              model: FLIXA_LIGHT_MODELS[0] ?? thread.model,
+              fallbackModels: [...FLIXA_LIGHT_MODELS.slice(1), thread.model],
+              command: String(request.call.input["command"] ?? ""),
+              reason: request.modelReason,
+              signal,
+            }),
+          compaction: { thresholdTokens },
+          onEvent: (event) => {
+            switch (event.type) {
+              case "input_added":
+                for (const id of taken.splice(0)) {
+                  context.steered(id);
+                }
+                return;
+              case "compaction_started":
+                compactions += 1;
+                context.emit({
+                  type: "compaction",
+                  id: `compaction-${compactions}`,
+                  status: "running",
+                  tokensBefore: event.tokens,
+                });
+                return;
+              case "compacted":
+                context.emit({
+                  type: "compaction",
+                  id: `compaction-${compactions}`,
+                  status: "done",
+                  tokensAfter: event.tokensAfter,
+                  summary: event.summary,
+                });
+                // An estimate, until the next request's usage says what the summary takes.
+                context.emit({
+                  type: "usage",
+                  contextTokens: event.tokensAfter,
+                  contextWindow: thresholdTokens,
+                });
+                return;
+              case "compaction_failed":
+                // The turn goes on with the whole conversation.
+                context.emit({
+                  type: "compaction",
+                  id: `compaction-${compactions}`,
+                  status: "failed",
+                  note: errorMessage(event.error),
+                });
+                return;
+              default:
+                forwardEvent(event, context, thresholdTokens);
+            }
+          },
+        },
+        project.path,
+      ),
+    );
+
+    // What the user's Stop hooks say is shown under the reply.
+    const notices = result.stopReason === "completed" ? await features.finishTurn(signal) : [];
+    if (notices.length > 0) {
+      context.emit({ type: "text_delta", delta: `\n\n${notices.join("\n")}` });
+    }
 
     // What the conversation holds now, by kind of content: for the context meter.
     context.emit({
@@ -351,6 +427,64 @@ export class FlixaProvider implements Provider {
       state: { ...context.state, flixaItems: context.imageRefs.dehydrate(result.items) },
       status: result.stopReason === "cancelled" ? "cancelled" : "completed",
     };
+  }
+
+  /** `/compact`: summarize the whole conversation now, whatever its size. */
+  private async compactNow(
+    context: RunContext,
+    client: ResponsesClientConfig,
+    history: readonly unknown[],
+    instructions: string,
+    thresholdTokens: number,
+  ): Promise<RunOutcome> {
+    if (history.length < 2) {
+      context.emit({ type: "text_delta", delta: "There is nothing to compact yet." });
+      return { state: context.state, status: "completed" };
+    }
+    const { thread, signal } = context;
+    const id = "compaction-1";
+    context.emit({
+      type: "compaction",
+      id,
+      status: "running",
+      tokensBefore: estimateTokens(history),
+    });
+    try {
+      const compacted = await compactOnRequest({
+        items: history,
+        generate: createResponsesSummarizer({ client, model: thread.model, signal }),
+        instructions,
+        maxTranscriptChars: Math.max(MAX_TRANSCRIPT_CHARS, thresholdTokens * 2),
+      });
+      context.emit({
+        type: "compaction",
+        id,
+        status: "done",
+        tokensAfter: compacted.tokensAfter,
+        summary: compacted.summary,
+      });
+      context.emit({
+        type: "usage",
+        contextTokens: compacted.tokensAfter,
+        contextWindow: thresholdTokens,
+      });
+      return {
+        state: { ...context.state, flixaItems: context.imageRefs.dehydrate(compacted.items) },
+        status: "completed",
+      };
+    } catch (error) {
+      if (signal.aborted) {
+        return { state: context.state, status: "cancelled" };
+      }
+      // The conversation stays as it was.
+      context.emit({ type: "compaction", id, status: "failed", note: errorMessage(error) });
+      throw error;
+    }
+  }
+
+  /** The commands of Flixa's agent, and the user's own prompt templates for the project. */
+  async listCommands(context?: { projectPath?: string }): Promise<AgentCommand[]> {
+    return listAgentCommands(loadCustomCommands(context?.projectPath), { compacts: true });
   }
 
   connect(host: ProviderHost): void {

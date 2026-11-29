@@ -5,11 +5,16 @@ import { PanelLeftIcon } from "./Icons";
 interface Layout {
   sidebarOpen: boolean;
   toggleSidebar: () => void;
+  /** The terminal panel under the main pane is shown. */
+  terminalOpen: boolean;
+  toggleTerminal: () => void;
 }
 
 export const LayoutContext = createContext<Layout>({
   sidebarOpen: true,
   toggleSidebar: () => undefined,
+  terminalOpen: false,
+  toggleTerminal: () => undefined,
 });
 
 export const iconButtonClass =

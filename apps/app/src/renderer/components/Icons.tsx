@@ -268,6 +268,15 @@ export function RewindIcon(props: IconProps) {
   );
 }
 
+export function TerminalIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="m5 8 4 4-4 4M12 16h7" />
+      <rect x="2" y="3.5" width="20" height="17" rx="2.5" />
+    </Icon>
+  );
+}
+
 export function ChatIcon(props: IconProps) {
   return (
     <Icon {...props}>

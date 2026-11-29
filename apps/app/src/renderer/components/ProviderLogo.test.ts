@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { providerTile } from "./ProviderLogo";
+import { hasProviderLogo, providerTile } from "./ProviderLogo";
 
 describe("providerTile", () => {
   it("is none for a provider with its logo to itself", () => {
@@ -18,5 +18,13 @@ describe("providerTile", () => {
   it("goes by the first letter of an ACP agent's id", () => {
     expect(providerTile("acp:gemini")).toBe(providerTile("acp:goose"));
     expect(providerTile("acp:gemini")).not.toBeNull();
+  });
+});
+
+describe("hasProviderLogo", () => {
+  it("knows Antigravity's mark, also for one added again", () => {
+    expect(hasProviderLogo("antigravity")).toBe(true);
+    expect(hasProviderLogo("antigravity:2")).toBe(true);
+    expect(hasProviderLogo("acp:gemini")).toBe(false);
   });
 });

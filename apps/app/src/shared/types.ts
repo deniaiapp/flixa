@@ -4,6 +4,7 @@ export type BuiltinProviderId =
   | "flixa"
   | "codex"
   | "claude-code"
+  | "antigravity"
   | "anthropic"
   | "openai"
   | "google"
@@ -38,6 +39,7 @@ export const BUILTIN_PROVIDER_IDS: readonly BuiltinProviderId[] = [
   "flixa",
   "codex",
   "claude-code",
+  "antigravity",
   ...API_PROVIDER_IDS,
 ];
 
@@ -45,6 +47,7 @@ export const BUILTIN_PROVIDER_LABELS: Readonly<Record<BuiltinProviderId, string>
   flixa: "Deni AI Flixa",
   codex: "Codex",
   "claude-code": "Claude Code",
+  antigravity: "Antigravity",
   anthropic: "Anthropic API",
   openai: "OpenAI API",
   google: "Google Gemini API",
@@ -124,7 +127,17 @@ export function isApiProvider(id: ProviderId): boolean {
 /** Providers that start an agent program, which can be given environment variables. */
 export function isAgentProvider(id: ProviderId): boolean {
   const base = baseProviderId(id);
-  return base === null || base === "codex" || base === "claude-code";
+  return base === null || base === "codex" || base === "claude-code" || base === "antigravity";
+}
+
+/**
+ * Whether an agent that starts a new session (after a rewind, a change of provider, a move
+ * of the project) is given the conversation so far as text. Antigravity is not: Google
+ * allows `agy acp` with a Google account only where a person's own messages are all the
+ * session gets, and names context replayed from elsewhere as outside of that.
+ */
+export function carriesConversation(id: ProviderId): boolean {
+  return baseProviderId(id) !== "antigravity";
 }
 
 /** How many times each built-in provider can be added again. */
@@ -138,7 +151,7 @@ export interface ExtraProvider {
   id: ExtraProviderId;
   /** Shown wherever the provider is named. */
   name: string;
-  /** Codex, Claude Code: path to the executable. Empty means auto-detect. */
+  /** Codex, Claude Code, Antigravity: path to the executable. Empty means auto-detect. */
   path: string;
   /** OpenAI-compatible: the server's base URL. */
   baseUrl: string;
@@ -158,7 +171,7 @@ export function isEnvName(value: unknown): boolean {
 /**
  * - `flixa`: the Deni AI Flixa API.
  * - `agent`: an agent program on this computer that runs its own tools (Codex, Claude
- *   Code, ACP agents), signed in on its own.
+ *   Code, Antigravity, ACP agents), signed in on its own.
  * - `api`: a model API with the user's key, running Flixa's tools.
  */
 export type ProviderKind = "flixa" | "agent" | "api";
@@ -211,6 +224,11 @@ export interface ModelOption {
   label: string;
   /** Reasoning efforts the model accepts, in the provider's order. */
   efforts?: string[];
+  /**
+   * The provider's own names for `efforts` (the thinking levels of an ACP agent). With
+   * them the efforts are shown in the order given, under these names.
+   */
+  effortLabels?: Record<string, string>;
   /** The effort the model uses when the thread sets none, when the provider reports it. */
   defaultEffort?: string;
   /** One-line description from the provider. */
@@ -255,6 +273,11 @@ export const USAGE_PRODUCTS: readonly UsageProduct[] = ["flixa", "chat", "run"];
 export interface UsageWindow {
   /** How long the window is, in minutes (300 for five hours); null when the agent does not say. */
   minutes: number | null;
+  /**
+   * What the limit is for, when it is not for everything the plan covers: the name the
+   * agent gives a model with a weekly limit of its own (Claude Code's `Fable`).
+   */
+  label?: string;
   /** 0-100. */
   usedPercent: number;
   /** ISO time the window ends and the allowance is whole again, when known. */
@@ -278,8 +301,8 @@ export interface Project {
   id: string;
   name: string;
   /**
-   * Absolute workspace folder: where agents start, and what git, `@` mentions, snapshots and
-   * "Open in editor" look at.
+   * Absolute workspace folder: where agents start, and what git, `@` mentions and snapshots
+   * look at.
    */
   path: string;
   /**
@@ -289,6 +312,21 @@ export interface Project {
   extraPaths?: string[];
   createdAt: number;
 }
+
+/**
+ * The folder of a project that something is opened in: `folder` when it is one of the
+ * project's, the main one when none is named, null for any other. The window knows the
+ * project of threads without one (`NO_PROJECT`) with an empty path, and so names none.
+ */
+export function pickProjectFolder(project: Project, folder?: string | null): string | null {
+  if (!folder) {
+    return project.path;
+  }
+  return projectFolders(project).includes(folder) ? folder : null;
+}
+
+/** The longest name a project can be given. */
+export const MAX_PROJECT_NAME = 80;
 
 /** Every folder of a project: the main one first. */
 export function projectFolders(project: Project): string[] {
@@ -539,11 +577,12 @@ export interface ProviderState {
   claudeSessionId?: string;
   /** Codex thread to resume. */
   codexThreadId?: string;
-  /** ACP session to load after a restart, when the agent supports it. */
+  /** ACP session (an added agent's, Antigravity's) to reopen after a restart, when the agent can. */
   acpSessionId?: string;
   /**
    * The conversation so far as text, for an agent whose session was dropped by a rewind.
-   * Sent ahead of the next message, then cleared.
+   * Sent ahead of the next message, then cleared. Never set for a provider that
+   * `carriesConversation` rules out.
    */
   carryOver?: string;
 }
@@ -679,8 +718,16 @@ export interface Settings {
    * turns it on; Claude Code lists its older models only with it on.
    */
   claudeCodeTelemetry: boolean;
+  /**
+   * Whose tools and rules a Claude Code session runs with: Claude Code's own, or Flixa's
+   * (Flixa's tools, instructions and approval rules, on Claude Code's sign-in, models and
+   * loop). One setting for every Claude Code provider.
+   */
+  claudeCodeHarness: ClaudeCodeHarness;
   /** Path to the `codex` executable. Empty means auto-detect on PATH. */
   codexPath: string;
+  /** Path to the Antigravity CLI (`agy`). Empty means auto-detect on PATH. */
+  antigravityPath: string;
   /**
    * Base URL for the OpenAI-compatible provider (Ollama, LM Studio, vLLM, …). Empty until
    * the user adds the provider: it is then not set up, and asks no server for models.
@@ -752,6 +799,9 @@ export function flixaCompactThreshold(size: number, contextWindow: number | unde
 export type SendShortcut = "enter" | "mod-enter";
 export const SEND_SHORTCUTS: readonly SendShortcut[] = ["enter", "mod-enter"];
 
+export type ClaudeCodeHarness = "claude-code" | "flixa";
+export const CLAUDE_CODE_HARNESSES: readonly ClaudeCodeHarness[] = ["claude-code", "flixa"];
+
 export type UiScale = 90 | 100 | 110 | 125;
 export const UI_SCALES: readonly UiScale[] = [90, 100, 110, 125];
 
@@ -759,10 +809,45 @@ export type ChatWidth = "narrow" | "normal" | "wide";
 export const CHAT_WIDTHS: readonly ChatWidth[] = ["narrow", "normal", "wide"];
 
 /** A place a project folder can be opened in: the file manager or an editor found on PATH. */
+/** The ids of the two "Open in" targets that are not editors. */
+export const FILE_MANAGER_ID = "file-manager";
+export const TERMINAL_ID = "terminal";
+
+/** Something a project folder can be opened in. */
 export interface EditorInfo {
   id: string;
   label: string;
+  kind: "files" | "terminal" | "editor";
 }
+
+/** A slash command of a provider's agent (Claude Code's commands and skills). */
+export interface AgentCommand {
+  /** Without the slash. */
+  name: string;
+  description: string;
+  /** The arguments it takes, as the agent writes them: `<file>`. */
+  argumentHint?: string;
+}
+
+/** A shell of the terminal panel, running in one of a project's folders. */
+export interface TerminalInfo {
+  id: string;
+  projectId: string;
+  folder: string;
+  /** The shell's name, such as `PowerShell` or `zsh`. */
+  title: string;
+}
+
+/**
+ * What a terminal's shell wrote (`offset`: where `data` begins in all it has written, to
+ * join it to `readTerminal`), or that the shell ended.
+ */
+export type TerminalEvent =
+  | { kind: "data"; id: string; data: string; offset: number }
+  | { kind: "exit"; id: string; exitCode: number };
+
+/** How many terminals can be open at once, over all projects. */
+export const MAX_TERMINALS = 12;
 
 /** The key of a model's remembered effort in `Settings.defaultEfforts`. */
 export function effortKey(provider: ProviderId, model: string): string {
@@ -778,7 +863,9 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultApproval: "safe",
   claudeCodePath: "",
   claudeCodeTelemetry: false,
+  claudeCodeHarness: "claude-code",
   codexPath: "",
+  antigravityPath: "",
   openaiCompatibleBaseUrl: "",
   acpAgents: [],
   extraProviders: [],
@@ -858,7 +945,15 @@ export interface UpdateCheck {
 export type ProviderStatus =
   | { state: "ready"; detail?: string }
   | { state: "signed_out"; detail?: string }
-  | { state: "unavailable"; detail: string };
+  | {
+      state: "unavailable";
+      detail: string;
+      /**
+       * The agent is not installed and the app can run its installer (`installAgent`):
+       * the command that runs, to show beside the button.
+       */
+      install?: string;
+    };
 
 export type FlixaLoginEvent =
   | { type: "code"; userCode: string; verificationUrl: string }

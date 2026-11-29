@@ -153,11 +153,15 @@ function installedPackage(appDir, name) {
 
 /**
  * Packages shipped outside the bundles: Electron itself, Tailwind's base styles in the CSS,
- * and the Claude Agent SDK, which stays external so it can start Claude Code.
+ * the Claude Agent SDK, which stays external so it can start Claude Code, and the
+ * terminal's pseudoterminal library with its prebuilt binary.
  */
 export const SHIPPED_UNBUNDLED = {
   alone: ["electron", "tailwindcss"],
-  withDependencies: ["@anthropic-ai/claude-agent-sdk"],
+  withDependencies: ["@anthropic-ai/claude-agent-sdk", "@lydell/node-pty"],
+  // The SDK's copy of Claude Code is installed with it but left out of the installers
+  // (electron-builder.yml): the app starts the user's own.
+  notShipped: [/^@anthropic-ai\/claude-agent-sdk-/],
 };
 
 /**
@@ -197,7 +201,8 @@ export async function writeLicenses({
   for (const dir of dirs) {
     const entry = await describePackage(dir);
     // Workspace packages are this repository's own code, under the app's license.
-    if (entry && !entry.name.startsWith("@deniai/")) {
+    const shipped = !(unbundled.notShipped ?? []).some((pattern) => pattern.test(entry?.name));
+    if (entry && shipped && !entry.name.startsWith("@deniai/")) {
       packages.set(`${entry.name}@${entry.version}`, entry);
     }
   }

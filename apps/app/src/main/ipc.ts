@@ -12,8 +12,12 @@ import {
 import { INVOKE_METHODS, invokeChannel, type AppApi, type InvokeMethod } from "../shared/ipc";
 import { isBinding, isKeyActionId } from "../shared/keybindings";
 import {
+  pickProjectFolder,
   projectFolders,
+  CLAUDE_CODE_HARNESSES,
+  MAX_PROJECT_NAME,
   NO_PROJECT_ID,
+  TERMINAL_ID,
   APPROVAL_LEVELS,
   effortKey,
   CHAT_WIDTHS,
@@ -54,6 +58,8 @@ import {
   readProviderEnv,
   writeProviderEnv,
 } from "./provider-settings";
+import { AcpProvider } from "./providers/acp";
+import { ClaudeCodeProvider } from "./providers/claude-code";
 import { CodexProvider } from "./providers/codex";
 import type { FlixaProvider } from "./providers/flixa";
 import type { ProviderRegistry } from "./providers/registry";
@@ -63,6 +69,10 @@ import { moveStoredThread, rewindStoredThread, stateForNewProvider } from "./rew
 import type { RunManager } from "./runs";
 import type { Secrets } from "./secrets";
 import type { Store } from "./store";
+import { TERMINAL_SIZE, type TerminalManager } from "./terminals";
+
+/** The longest text one call may send to a terminal's shell (a large paste). */
+const MAX_TERMINAL_INPUT = 1_000_000;
 
 type Handlers = {
   [K in InvokeMethod]: (...args: Parameters<AppApi[K]>) => ReturnType<AppApi[K]>;
@@ -75,6 +85,7 @@ export interface IpcDependencies {
   attachments: Attachments;
   providers: ProviderRegistry;
   flixa: FlixaProvider;
+  terminals: TerminalManager;
   /** True when the IPC sender is this app's own renderer. */
   isTrustedSender: (event: IpcMainInvokeEvent) => boolean;
   pushFlixaLogin: (event: Parameters<Parameters<AppApi["onFlixaLogin"]>[0]>[0]) => void;
@@ -89,6 +100,18 @@ export interface IpcDependencies {
 function assertString(value: unknown, name: string): asserts value is string {
   if (typeof value !== "string") {
     throw new TypeError(`${name} must be a string.`);
+  }
+}
+
+/** A terminal's width or height in character cells. */
+function assertCells(
+  value: unknown,
+  name: string,
+  min: number,
+  max: number,
+): asserts value is number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
+    throw new TypeError(`${name} must be a whole number from ${min} to ${max}.`);
   }
 }
 
@@ -149,7 +172,9 @@ const SETTINGS_KEYS: ReadonlySet<keyof Settings> = new Set([
   "defaultApproval",
   "claudeCodePath",
   "claudeCodeTelemetry",
+  "claudeCodeHarness",
   "codexPath",
+  "antigravityPath",
   "openaiCompatibleBaseUrl",
   "acpAgents",
   "extraProviders",
@@ -353,15 +378,22 @@ export function registerIpc(deps: IpcDependencies): void {
     },
     checkForUpdate: () => checkForUpdate(app.getVersion()),
     listEditors: async () => listEditors(),
-    openProjectIn: async (projectId, editorId) => {
+    openProjectIn: async (projectId, editorId, folder) => {
       assertString(projectId, "projectId");
       assertString(editorId, "editorId");
       const project = await store.getProject(projectId);
       if (!project) {
         throw new Error("Project not found.");
       }
-      await openFolderIn(project.path, editorId);
-      await store.updateSettings({ preferredEditor: editorId });
+      const target = pickProjectFolder(project, folder);
+      if (target === null) {
+        throw new Error("That folder is not part of the project.");
+      }
+      await openFolderIn(target, editorId);
+      // The terminal has its own shortcut; "the one used last" is an editor or the files.
+      if (editorId !== TERMINAL_ID) {
+        await store.updateSettings({ preferredEditor: editorId });
+      }
     },
 
     getSettings: () => store.getSettings(),
@@ -400,6 +432,9 @@ export function registerIpc(deps: IpcDependencies): void {
       }
       if (clean.claudeCodePath !== undefined) assertString(clean.claudeCodePath, "claudeCodePath");
       if (clean.codexPath !== undefined) assertString(clean.codexPath, "codexPath");
+      if (clean.antigravityPath !== undefined) {
+        assertString(clean.antigravityPath, "antigravityPath");
+      }
       if (clean.openaiCompatibleBaseUrl !== undefined) {
         assertString(clean.openaiCompatibleBaseUrl, "openaiCompatibleBaseUrl");
         const url = clean.openaiCompatibleBaseUrl.trim();
@@ -418,6 +453,9 @@ export function registerIpc(deps: IpcDependencies): void {
         if (clean[key] !== undefined && typeof clean[key] !== "boolean") {
           throw new TypeError(`${key} must be true or false.`);
         }
+      }
+      if (clean.claudeCodeHarness !== undefined) {
+        assertOneOf(clean.claudeCodeHarness, CLAUDE_CODE_HARNESSES, "Claude Code tools");
       }
       if (clean.sendShortcut !== undefined) {
         assertOneOf(clean.sendShortcut, SEND_SHORTCUTS, "send shortcut");
@@ -473,10 +511,14 @@ export function registerIpc(deps: IpcDependencies): void {
       if (clean.codexPath !== undefined) {
         (await providers.get("codex")).restart?.();
       }
+      if (clean.antigravityPath !== undefined) {
+        (await providers.get("antigravity")).restart?.();
+      }
       if (
         clean.acpAgents !== undefined ||
         clean.extraProviders !== undefined ||
         clean.codexPath !== undefined ||
+        clean.antigravityPath !== undefined ||
         clean.claudeCodePath !== undefined ||
         clean.claudeCodeTelemetry !== undefined ||
         clean.reasoningModels !== undefined ||
@@ -542,6 +584,16 @@ export function registerIpc(deps: IpcDependencies): void {
       deps.threadsChanged();
       return next;
     },
+    renameProject: async (projectId, name) => {
+      assertString(projectId, "projectId");
+      assertString(name, "name");
+      const clean = name.trim();
+      if (!clean || clean.length > MAX_PROJECT_NAME) {
+        throw new TypeError(`A project's name has 1 to ${MAX_PROJECT_NAME} characters.`);
+      }
+      // Only saved projects: the built-in one of threads without a project is not found.
+      return store.renameProject(projectId, clean);
+    },
     removeProject: async (projectId) => {
       assertString(projectId, "projectId");
       if (projectId === NO_PROJECT_ID) {
@@ -556,6 +608,7 @@ export function registerIpc(deps: IpcDependencies): void {
           await deps.attachments.removeThread(thread.id);
         }
       }
+      deps.terminals.closeProject(projectId);
       await store.removeProject(projectId);
       deps.threadsChanged();
     },
@@ -811,6 +864,45 @@ export function registerIpc(deps: IpcDependencies): void {
       return gitCommitAll(path, message);
     },
 
+    listTerminals: async () => deps.terminals.list(),
+    openTerminal: async (projectId, size, folder) => {
+      assertString(projectId, "projectId");
+      const { cols, rows } = (size ?? {}) as { cols?: unknown; rows?: unknown };
+      assertCells(cols, "cols", TERMINAL_SIZE.minCols, TERMINAL_SIZE.maxCols);
+      assertCells(rows, "rows", TERMINAL_SIZE.minRows, TERMINAL_SIZE.maxRows);
+      const project = await store.getProject(projectId);
+      if (!project) {
+        throw new Error("Project not found.");
+      }
+      const target = pickProjectFolder(project, folder);
+      if (target === null) {
+        throw new Error("That folder is not part of the project.");
+      }
+      return deps.terminals.open({ projectId, folder: target, cols, rows });
+    },
+    readTerminal: async (id) => {
+      assertString(id, "id");
+      return deps.terminals.read(id);
+    },
+    writeTerminal: async (id, data) => {
+      assertString(id, "id");
+      assertString(data, "data");
+      if (data.length > MAX_TERMINAL_INPUT) {
+        throw new Error("That is too much text to paste into the terminal at once.");
+      }
+      deps.terminals.write(id, data);
+    },
+    resizeTerminal: async (id, cols, rows) => {
+      assertString(id, "id");
+      assertCells(cols, "cols", TERMINAL_SIZE.minCols, TERMINAL_SIZE.maxCols);
+      assertCells(rows, "rows", TERMINAL_SIZE.minRows, TERMINAL_SIZE.maxRows);
+      deps.terminals.resize(id, cols, rows);
+    },
+    closeTerminal: async (id) => {
+      assertString(id, "id");
+      deps.terminals.close(id);
+    },
+
     listProviders: () => providers.list(),
     providerStatus: async (provider) => {
       assertProvider(provider);
@@ -821,6 +913,13 @@ export function registerIpc(deps: IpcDependencies): void {
       if (projectId !== undefined) assertString(projectId, "projectId");
       const project = projectId ? await store.getProject(projectId) : undefined;
       return (await providers.get(provider)).listModels({ projectPath: project?.path });
+    },
+    listCommands: async (provider, projectId) => {
+      assertProvider(provider);
+      if (projectId !== undefined) assertString(projectId, "projectId");
+      const project = projectId ? await store.getProject(projectId) : undefined;
+      const agent = await providers.get(provider);
+      return (await agent.listCommands?.({ projectPath: project?.path })) ?? [];
     },
     startFlixaLogin: async () => {
       void deps.flixa.startLogin((event) => {
@@ -852,6 +951,31 @@ export function registerIpc(deps: IpcDependencies): void {
       return result;
     },
     signOutCodex: async (provider) => (await codexProvider(provider)).logout(),
+    installAgent: async (provider) => {
+      assertProvider(provider);
+      const agent = await providers.get(provider);
+      if (!(agent instanceof ClaudeCodeProvider)) {
+        throw new TypeError("The app cannot install this provider.");
+      }
+      const result = await agent.install();
+      deps.providersChanged();
+      return result;
+    },
+    startAgentLogin: async (provider) => {
+      assertProvider(provider);
+      const agent = await providers.get(provider);
+      if (!(agent instanceof AcpProvider)) {
+        throw new TypeError("This provider has no sign-in of this kind.");
+      }
+      try {
+        // The agent opens its own page and keeps what it gets; the provider tells the
+        // window to read its status again.
+        await agent.signIn();
+        return { ok: true, error: null };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    },
     getProviderEnv: async (provider) => {
       assertProvider(provider);
       return readProviderEnv(deps.secrets, provider);

@@ -1,6 +1,7 @@
 import { useContext, useMemo, useState } from "react";
 import {
   baseProviderId,
+  carriesConversation,
   isApiProvider,
   NO_PROJECT_ID,
   projectFolders,
@@ -10,6 +11,7 @@ import {
   type Thread,
 } from "../../shared/types";
 import { api } from "../lib/api";
+import { useSlashCommands } from "../lib/slash-commands";
 import { threadContext } from "../lib/context";
 import { SettingsContext, useProviderLabel } from "../lib/settings";
 import { useLastValue, usePresence } from "../lib/use-presence";
@@ -32,6 +34,7 @@ import { MessageList } from "./Messages";
 import { GitContext, GitControls } from "./GitControls";
 import { RewindDialog } from "./RewindDialog";
 import { OpenInMenu } from "./OpenInMenu";
+import { TerminalButton } from "./TerminalPanel";
 import { ProviderLogo } from "./ProviderLogo";
 import { iconButtonClass, TopBar } from "./TopBar";
 import { AgentUsageMeter, UsageMeter, useAgentUsage, useFlixaUsage } from "./UsageMeter";
@@ -77,6 +80,7 @@ export function ThreadView({
     thread.projectId,
   );
   // Reloaded when a run starts or ends, so the meter follows what the thread spends.
+  const commands = useSlashCommands(thread.provider, thread.projectId, providersVersion);
   const usage = useFlixaUsage(thread.provider === "flixa", `${thread.id}:${running}`);
   const agentUsage = useAgentUsage(thread.provider, `${thread.id}:${running}`);
   const modelOption = models.find((model) => model.id === thread.model);
@@ -181,6 +185,7 @@ export function ThreadView({
           closing={rewindDialog.closing}
           providerLabel={providerLabel}
           providerKind={providerKind}
+          carriesConversation={carriesConversation(thread.provider)}
           onCancel={() => setRewindId(null)}
           onConfirm={rewind}
         />
@@ -192,7 +197,9 @@ export function ThreadView({
             <UsageMeter usage={usage} />
             <AgentUsageMeter usage={agentUsage} label={providerLabel} />
             <GitControls />
-            {project ? <OpenInMenu projectId={project.id} onError={onError} /> : null}
+            {/* The terminal belongs to the main pane, like the changes panel. */}
+            {project && !onCloseSplit ? <TerminalButton /> : null}
+            {project ? <OpenInMenu project={project} onError={onError} /> : null}
             {onCloseSplit ? (
               <button
                 type="button"
@@ -291,8 +298,9 @@ export function ThreadView({
                 className="mb-2 flex items-center gap-2 rounded-xl border border-line bg-raised py-1.5 pr-1.5 pl-3 text-[12px] text-dim"
               >
                 <span className="min-w-0 flex-1">
-                  Continuing with {switchNotice.label}. It gets this conversation as text, without
-                  the tool calls made so far or attached images.
+                  {carriesConversation(thread.provider)
+                    ? `Continuing with ${switchNotice.label}. It gets this conversation as text, without the tool calls made so far or attached images.`
+                    : `Continuing with ${switchNotice.label}. It starts a new session and gets none of this conversation: say what it needs to know in your next message.`}
                 </span>
                 <button
                   type="button"
@@ -433,6 +441,7 @@ export function ThreadView({
         }
         placeholder={running ? "Queue a follow-up…" : "Ask for a follow-up…"}
         projectId={thread.projectId}
+        commands={commands}
         onSend={async (text, images) => {
           try {
             await api.sendMessage(thread.id, text, images);

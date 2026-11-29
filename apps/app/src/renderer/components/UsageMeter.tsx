@@ -6,6 +6,7 @@ import {
   type FlixaUsage,
   type ProviderId,
   type UsageProduct,
+  type UsageWindow,
 } from "../../shared/types";
 import { api } from "../lib/api";
 import { formatUsd, PLAN_LABELS } from "../lib/format";
@@ -205,17 +206,30 @@ function formatReset(resetsAt: string | null, now: number): string | null {
     : date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-/** One line per limit for the tooltip: `5h limit: 23% used · resets 2:10 PM`. */
+/** What a limit is called in the top bar: its length, or the model it is for (`Fable`). */
+export function windowName(window: Pick<UsageWindow, "minutes" | "label">): string {
+  return window.label ?? formatWindow(window.minutes);
+}
+
+/**
+ * One line per limit for the tooltip: `5h limit: 23% used · resets 2:10 PM`, and
+ * `Fable 7d limit: …` for a model's own.
+ */
 export function describeAgentUsage(usage: AgentUsage, now: number = Date.now()): string {
   const lines = usage.windows.map((window) => {
     const reset = formatReset(window.resetsAt, now);
-    return `${formatWindow(window.minutes)} limit: ${Math.round(window.usedPercent)}% used${reset ? ` · resets ${reset}` : ""}`;
+    const name = `${window.label ? `${window.label} ` : ""}${formatWindow(window.minutes)}`;
+    return `${name} limit: ${Math.round(window.usedPercent)}% used${reset ? ` · resets ${reset}` : ""}`;
   });
   return [...(usage.plan ? [`${usage.plan} plan`] : []), ...lines].join("\n");
 }
 
+/** How many limits the top bar has room for; the tooltip lists them all. */
+const MAX_SHOWN_WINDOWS = 3;
+
 /**
- * An agent's plan limits for the top bar: each window with a bar and the share used.
+ * An agent's plan limits for the top bar: each window with a bar and the share used (the
+ * plan's two, and the first model with a weekly limit of its own).
  * `label`: the provider's name, for the tooltip.
  */
 export function AgentUsageMeter({ usage, label }: { usage: AgentUsage | null; label: string }) {
@@ -227,15 +241,18 @@ export function AgentUsageMeter({ usage, label }: { usage: AgentUsage | null; la
       className="no-drag flex h-7 shrink-0 items-center gap-2.5 rounded-md px-2 text-[12px] text-dim @max-[26rem]/topbar:hidden"
       data-tooltip={`${label}\n${describeAgentUsage(usage)}`}
     >
-      {usage.windows.slice(0, 2).map((window) => {
+      {usage.windows.slice(0, MAX_SHOWN_WINDOWS).map((window) => {
         const percent = window.usedPercent;
         const tone = percent < 75 ? "bg-accent" : percent < 95 ? "bg-amber-500" : "bg-red-500";
         return (
-          <span key={window.minutes ?? "limit"} className="flex items-center gap-1.5">
-            <span className="font-medium">{formatWindow(window.minutes)}</span>
+          <span
+            key={`${window.minutes ?? "limit"}:${window.label ?? ""}`}
+            className="flex items-center gap-1.5"
+          >
+            <span className="font-medium">{windowName(window)}</span>
             <span
               role="progressbar"
-              aria-label={`${formatWindow(window.minutes)} limit used`}
+              aria-label={`${windowName(window)} limit used`}
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={Math.round(percent)}
