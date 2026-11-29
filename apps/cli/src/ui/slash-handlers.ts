@@ -2,46 +2,13 @@ import { relative } from "node:path";
 import { getCheckpointStore } from "../agent-tools/tools.ts";
 import type { ChatMessage } from "../flixa/api.ts";
 import { exportConversationMarkdown, resolveExportPath, writeExport } from "../export/markdown.ts";
-import { HOOK_EVENTS, loadHooks } from "../hooks/hooks.ts";
-import { appendMemory, getMemoryFilePath, readMemoryNotes } from "../memory/memory.ts";
-import { TRUST_PROJECT_SETTINGS_ENV, loadPermissionRules } from "../permissions/rules.ts";
-import { loadSkills } from "../skills/skills.ts";
-import { loadSubagents } from "../subagents/definitions.ts";
+import { HOOK_EVENTS, loadHooks } from "@deniai/flixa-core/node";
+import { TRUST_PROJECT_SETTINGS_ENV, loadPermissionRules } from "@deniai/flixa-core/node";
+import { loadSkills } from "@deniai/flixa-core/node";
+import { loadSubagents } from "@deniai/flixa-core/node";
 
 // Text builders for the informational slash commands. They return plain strings so the
 // chat UI only has to append them as system messages.
-
-const MAX_MEMORY_PREVIEW_LINES = 30;
-
-export function runMemoryCommand(args: string, workspaceRoot: string): string {
-  const trimmed = args.trim();
-  if (!trimmed) {
-    return (["project", "user"] as const)
-      .map((scope) => {
-        const path = getMemoryFilePath(workspaceRoot, scope);
-        const notes = readMemoryNotes(workspaceRoot, scope).trim();
-        const preview = notes
-          ? notes.split(/\r?\n/).slice(0, MAX_MEMORY_PREVIEW_LINES).join("\n")
-          : "(empty)";
-        return `${scope}: ${path}\n${preview}`;
-      })
-      .concat("Add a note with `# your note`, or `/memory user <note>` for a personal note.")
-      .join("\n\n");
-  }
-
-  const [scopeWord = "", ...rest] = trimmed.split(/\s+/);
-  const note = rest.join(" ");
-  if ((scopeWord === "user" || scopeWord === "project") && note) {
-    try {
-      const saved = appendMemory(workspaceRoot, scopeWord, note);
-      return `Saved to ${saved.path}`;
-    } catch (error) {
-      return `Could not save note: ${error instanceof Error ? error.message : String(error)}`;
-    }
-  }
-
-  return "Usage: /memory | /memory project <note> | /memory user <note>";
-}
 
 export function runRewindCommand(args: string, workspaceRoot: string): string {
   const store = getCheckpointStore(workspaceRoot);

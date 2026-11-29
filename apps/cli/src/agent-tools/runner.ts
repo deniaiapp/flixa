@@ -9,6 +9,8 @@ import {
   type AgentToolCall,
   type ApprovalPolicy,
   type ResponseItem,
+  responsesContextParts,
+  type ContextPart,
 } from "@deniai/flixa-core";
 import type { ChatMessage, FlixaResponse } from "../flixa/api.ts";
 import { formatFlixaApiError } from "../http/flixaApiErrors.ts";
@@ -29,7 +31,7 @@ import {
   runPreToolUseHooks,
   type ToolGuards,
 } from "./guards.ts";
-import { findSubagent, loadSubagents, resolveSubagentTools } from "../subagents/definitions.ts";
+import { findSubagent, loadSubagents, resolveSubagentTools } from "@deniai/flixa-core/node";
 
 export { summarizeToolCall };
 
@@ -51,6 +53,11 @@ export interface AgentRunOptions {
   onEvent?: (event: AgentRunEvent) => void;
   /** Permission rules and hooks; loaded from settings when omitted. */
   guards?: ToolGuards;
+  /**
+   * Messages the user sent while the turn runs; asked after each step. What it returns
+   * joins the conversation, and a turn that was about to end goes on with it.
+   */
+  pendingInput?: () => string[];
   /** Offer the Task tool. Sub-agents run with this off so they cannot nest. */
   allowTask?: boolean;
   /** Restrict the offered tools to these names (used for sub-agents). */
@@ -130,6 +137,8 @@ export async function runAgentTurn(options: AgentRunOptions): Promise<AgentRunRe
   const policyOptions = { ...options, guards };
   const baseHistory = [...options.history, { role: "user" as const, content: options.prompt }];
   const compactThresholdChars = getAutoCompactThreshold();
+  /** The messages that joined the turn, for the saved history. */
+  const steers: string[] = [];
 
   let result;
   try {
@@ -151,6 +160,13 @@ export async function runAgentTurn(options: AgentRunOptions): Promise<AgentRunRe
       afterToolCall: (call, toolResult, signal) =>
         runPostToolUseHooks(guards, call.name, call.argumentsText, toolResult.output, signal),
       signal: options.signal,
+      pendingInput: options.pendingInput
+        ? () => {
+            const taken = options.pendingInput?.() ?? [];
+            steers.push(...taken);
+            return taken.map((content) => ({ role: "user", content }));
+          }
+        : undefined,
       maxSteps: MAX_TOOL_ROUNDS,
       maxOutputTokens: options.maxOutputTokens,
       compaction:
@@ -204,7 +220,12 @@ export async function runAgentTurn(options: AgentRunOptions): Promise<AgentRunRe
     finalText,
     thinkingText: result.reasoningText.trim() || undefined,
     finalResponse: toFlixaResponse(result.items, finalText),
-    history: [...baseHistory, { role: "assistant", content: finalText }],
+    history: [
+      ...baseHistory,
+      // What the user added while the turn ran, ahead of the answer that took it in.
+      ...steers.map((content) => ({ role: "user" as const, content })),
+      { role: "assistant", content: finalText },
+    ],
   };
 }
 
@@ -501,7 +522,23 @@ export function getToolSafetyReviewRequest(
   }
 }
 
-function buildSystemPrompt(options: AgentRunOptions): string {
+/**
+ * What the next request of a conversation would hold, by kind of content: the system
+ * prompt and tool definitions of a turn, and the conversation so far. For `/context`.
+ */
+export function estimateAgentContext(options: {
+  history: readonly ChatMessage[];
+  system?: string;
+  planMode?: boolean;
+}): ContextPart[] {
+  return responsesContextParts({
+    items: options.history.map((message) => ({ role: message.role, content: message.content })),
+    instructions: buildSystemPrompt(options),
+    tools: getAgentToolDefinitions(),
+  });
+}
+
+function buildSystemPrompt(options: Pick<AgentRunOptions, "planMode" | "system">): string {
   const promptSections = [DEFAULT_AGENT_SYSTEM_PROMPT];
 
   if (options.planMode) {

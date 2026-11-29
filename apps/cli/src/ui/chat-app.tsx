@@ -5,6 +5,7 @@ import { Box, Text, render, useApp, useInput } from "ink";
 import Spinner from "ink-spinner";
 import TextInput from "ink-text-input";
 import {
+  estimateAgentContext,
   runAgentTurn,
   type ToolApprovalRequest,
   type ToolSafetyReviewResult,
@@ -43,15 +44,17 @@ import {
 import { listProviderDefinitions } from "../providers/registry.ts";
 import { buildInstructionSystemPrompt } from "../instructions/files.ts";
 import {
-  expandCustomCommand,
-  findCustomCommand,
-  loadCustomCommands,
+  contextReport,
+  INIT_PROMPT,
+  listAgentCommands,
+  resolveAgentCommand,
   type CustomCommand,
-} from "../slash/custom-commands.ts";
+} from "@deniai/flixa-core";
+import { loadCustomCommands } from "@deniai/flixa-core/node";
 import { getCheckpointStore, resetTodos } from "../agent-tools/tools.ts";
 import { loadToolGuards, prepareUserPrompt, runStopHooks } from "../agent-tools/guards.ts";
 import { getActiveMention, listMentionCandidates } from "../mentions/files.ts";
-import { parseMemoryShortcut } from "../memory/memory.ts";
+import { parseMemoryShortcut, runMemoryCommand } from "@deniai/flixa-core/node";
 import { runDoctor, formatDoctorReport } from "../commands/doctor.ts";
 import {
   formatAgentsList,
@@ -59,7 +62,6 @@ import {
   formatPermissionsReport,
   formatSkillsList,
   runExportCommand,
-  runMemoryCommand,
   runRewindCommand,
 } from "./slash-handlers.ts";
 import {
@@ -139,33 +141,6 @@ const COLORS = {
 
 const DEFAULT_TERMINAL_ROWS = 24;
 const LOGO_LINES = ["█▄▄   ▄▄█", "█▀█████▀█", "▀███▄███▀"];
-const INIT_PROMPT = `Set up a minimal AGENTS.md for this repo. AGENTS.md is loaded into coding-agent sessions, so it must be concise — only include what an agent would get wrong without it.
-
-Please analyze the codebase and either create or improve AGENTS.md.
-
-Goals:
-- If AGENTS.md does not exist, write one at the project root.
-- If AGENTS.md already exists, review it and propose or apply focused improvements instead of replacing good repo-specific guidance.
-- Keep it concise and specific to this repository.
-
-What to include when applicable:
-1. Commands agents will commonly need: build, lint, test, dev, and any single-test or targeted verification commands that are non-obvious.
-2. High-level architecture and structure that requires reading multiple files to understand.
-3. Important workflow notes, setup quirks, environment details, conventions, and gotchas that would help an agent avoid mistakes.
-4. Important project-specific guidance from existing instruction files such as README.md, CLAUDE.md, AGENTS.md, .cursor/rules, .cursorrules, .github/copilot-instructions.md, .windsurfrules, .clinerules, or .mcp.json.
-
-What to avoid:
-- Generic software advice.
-- Obvious file listings or conventions the agent can infer from the codebase.
-- Made-up sections or filler.
-- Repeating the same guidance in multiple sections.
-
-Prefix the file with exactly:
-# AGENTS.md
-
-This file provides guidance to coding agents when working with this repository.
-`;
-
 const SLASH_COMMANDS: readonly SlashCommand[] = [
   { name: "/help", description: "show available commands" },
   {
@@ -177,6 +152,7 @@ const SLASH_COMMANDS: readonly SlashCommand[] = [
   { name: "/resume", description: "resume a session by id or recent" },
   { name: "/init", description: "create or improve AGENTS.md for this repo" },
   { name: "/compact", description: "summarize the conversation to free up context" },
+  { name: "/context", description: "show what the conversation's context holds" },
   { name: "/rewind", description: "undo the agent's file edits (/rewind [turns|list])" },
   { name: "/export", description: "save this conversation as Markdown" },
   { name: "/memory", description: "show or add project/user memory notes (# note)" },
@@ -196,6 +172,11 @@ const SLASH_COMMANDS: readonly SlashCommand[] = [
   { name: "/usage", description: "show plan and quota usage" },
   { name: "/exit", description: "exit flixa cli", aliases: ["/quit"] },
 ];
+
+/** The CLI's own commands and their other names; a prompt template cannot take one. */
+const OWN_COMMAND_NAMES = new Set(
+  SLASH_COMMANDS.flatMap((command) => [command.name, ...(command.aliases ?? [])]),
+);
 
 export async function runInteractiveChatApp(
   apiKey: string,
@@ -265,6 +246,8 @@ function InteractiveChatApp({
   const [pendingApproval, setPendingApproval] = useState<ToolApprovalRequest | null>(null);
   const [approvalChoice, setApprovalChoice] = useState<ApprovalChoice>("approve");
   const abortRef = useRef<AbortController | null>(null);
+  /** The messages a running Flixa turn takes in; null while no such turn runs. */
+  const steerRef = useRef<string[] | null>(null);
   const thinkingStartRef = useRef<number | null>(null);
   const approvalResolveRef = useRef<((approved: boolean) => void) | null>(null);
   const approvalRejectRef = useRef<((error: Error) => void) | null>(null);
@@ -272,19 +255,28 @@ function InteractiveChatApp({
   const cwdValue = activeSession.cwd || cwd();
   const customCommands = useMemo(
     () =>
-      loadCustomCommands(
-        cwdValue,
-        SLASH_COMMANDS.flatMap((command) => [command.name, ...(command.aliases ?? [])]),
-      ),
+      // The CLI's own commands keep their names; a file cannot take one.
+      loadCustomCommands(cwdValue, {
+        reserved: OWN_COMMAND_NAMES,
+      }),
     [cwdValue],
   );
   const allSlashCommands = useMemo<readonly SlashCommand[]>(
     () => [
       ...SLASH_COMMANDS,
-      ...customCommands.map((command) => ({
-        name: command.name,
-        description: formatCustomCommandDescription(command),
-      })),
+      // The agent's commands that stand for a prompt: the built-in ones the CLI has none
+      // of its own for (`/review`), and the user's own, which may take such a name.
+      ...listAgentCommands(customCommands, { compacts: false })
+        .filter((command) => !OWN_COMMAND_NAMES.has(`/${command.name}`))
+        .map((command) => {
+          const custom = customCommands.find((candidate) => candidate.name === command.name);
+          return {
+            name: `/${command.name}`,
+            description: custom
+              ? formatCustomCommandDescription(custom)
+              : `${command.description}${command.argumentHint ? ` ${command.argumentHint}` : ""}`,
+          };
+        }),
     ],
     [customCommands],
   );
@@ -543,7 +535,7 @@ function InteractiveChatApp({
           model: currentModel,
           baseUrl: options.baseUrl,
         });
-        const turnSystemPrompt = buildInstructionSystemPrompt(
+        const turnSystemPrompt = await buildInstructionSystemPrompt(
           activeSession.cwd || cwd(),
           options.rawSystem,
           trimmedPrompt,
@@ -589,6 +581,9 @@ function InteractiveChatApp({
         }
 
         if (providerContext.provider === "flixa") {
+          // Messages typed during this turn (see `handleCommand`).
+          const steers: string[] = [];
+          steerRef.current = steers;
           const result = await runAgentTurn({
             apiKey,
             model: currentModel,
@@ -603,6 +598,7 @@ function InteractiveChatApp({
             planMode,
             acceptEdits,
             signal: abortController.signal,
+            pendingInput: () => steers.splice(0),
             reviewToolSafety: yoloMode ? undefined : reviewToolSafety,
             requestToolApproval: yoloMode ? async () => true : requestToolApproval,
             onEvent: (event) => {
@@ -1272,6 +1268,15 @@ function InteractiveChatApp({
         return;
       }
 
+      // A message typed while the agent works joins its turn: it is read after the step
+      // in progress. Commands wait for the turn to end, as before.
+      if (loading && steerRef.current && !trimmed.startsWith("/") && !trimmed.startsWith("#")) {
+        steerRef.current.push(trimmed);
+        setMessages((prev) => [...prev, { id: randomUUID(), role: "user", content: trimmed }]);
+        setInput("");
+        return;
+      }
+
       const memoryNote = parseMemoryShortcut(trimmed);
       if (memoryNote !== null) {
         appendSystemMessage(runMemoryCommand(`project ${memoryNote}`, cwdValue));
@@ -1340,6 +1345,15 @@ function InteractiveChatApp({
 
       if (trimmed === "/diff") {
         showGitDiff();
+        return;
+      }
+
+      if (trimmed === "/context") {
+        setInput("");
+        const system = await buildInstructionSystemPrompt(cwdValue, options.rawSystem);
+        appendSystemMessage(
+          contextReport(estimateAgentContext({ history: conversation, system, planMode })),
+        );
         return;
       }
 
@@ -1453,9 +1467,10 @@ function InteractiveChatApp({
         return;
       }
 
-      const customMatch = findCustomCommand(customCommands, trimmed);
-      if (customMatch) {
-        await sendPrompt(expandCustomCommand(customMatch.command, customMatch.args), trimmed);
+      // The agent's commands that stand for a prompt: `/review`, and the user's own.
+      const agentCommand = resolveAgentCommand(trimmed, customCommands, { compacts: false });
+      if (agentCommand?.kind === "prompt") {
+        await sendPrompt(agentCommand.prompt, trimmed);
         return;
       }
 
@@ -2505,7 +2520,8 @@ function buildHelpMessage(customCommands: readonly CustomCommand[] = []): string
           "",
           "Custom commands (.claude/commands, .flixa/commands)",
           ...customCommands.map(
-            (command) => `  ${command.name.padEnd(21)} ${formatCustomCommandDescription(command)}`,
+            (command) =>
+              `  ${`/${command.name}`.padEnd(21)} ${formatCustomCommandDescription(command)}`,
           ),
         ]
       : [];

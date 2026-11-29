@@ -118,7 +118,7 @@ async function runShipCommand(promptParts: string[], options: ShipOptions): Prom
     });
   const startedAt = new Date().toISOString();
   const system = [
-    buildInstructionSystemPrompt(workspaceRoot, undefined, prompt),
+    await buildInstructionSystemPrompt(workspaceRoot, undefined, prompt),
     SHIP_SYSTEM_PROMPT,
     options.verify
       ? `After implementation, the user explicitly requested this verification command: ${options.verify}`

@@ -2,7 +2,7 @@
 // verify one full tool-using turn (Write + Bash, then a final answer).
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -15,6 +15,14 @@ const cliEntry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const home = mkdtempSync(join(tmpdir(), "flixa-e2e-home-"));
 const workspace = join(home, "workspace");
 mkdirSync(workspace);
+// The workspace's instruction file is part of the system prompt.
+writeFileSync(join(workspace, "AGENTS.md"), "E2E-RULE: always say hello first.");
+// The prompt is one of the user's own slash commands: a template in the workspace.
+mkdirSync(join(workspace, ".flixa", "commands"), { recursive: true });
+writeFileSync(
+  join(workspace, ".flixa", "commands", "make.md"),
+  "---\ndescription: Make a file\nargument-hint: <file>\n---\nCreate $1 and run a command.\n",
+);
 
 const streamedRequests: Item[] = [];
 
@@ -135,7 +143,7 @@ try {
       `http://127.0.0.1:${port}/v1/agent`,
       "--yolo",
       "--print",
-      "Create hello.txt and run a command.",
+      "/make hello.txt",
     ],
     {
       cwd: workspace,
@@ -162,6 +170,13 @@ try {
   assert.equal(streamedRequests.length, 2);
 
   const first = streamedRequests[0]!;
+  assert.ok(
+    String(first["instructions"]).includes("E2E-RULE: always say hello first."),
+    "the workspace's AGENTS.md is in the system prompt",
+  );
+  const sent = JSON.stringify(first["input"]);
+  assert.ok(sent.includes("Create hello.txt and run a command."), "the command's prompt is sent");
+  assert.ok(!sent.includes("/make"), "the command itself is not sent");
   const toolNames = (first["tools"] as Array<{ name: string }>).map((tool) => tool.name);
   for (const name of ["Bash", "Read", "Write", "Edit", "Grep", "Glob", "LS"]) {
     assert.ok(toolNames.includes(name), `tool ${name} offered`);
@@ -178,7 +193,7 @@ try {
   assert.match(stderr, /Write hello\.txt|hello\.txt/);
 
   console.log(
-    "CLI agent e2e passed (mock Responses server: Write + Bash tool calls, then final text).",
+    "CLI agent e2e passed (mock Responses server: a custom slash command, Write + Bash tool calls, then final text).",
   );
 } finally {
   server.close();

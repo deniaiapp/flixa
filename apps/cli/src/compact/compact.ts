@@ -1,5 +1,5 @@
 import {
-  compactConversation,
+  compactOnRequest,
   MAX_SUMMARY_OUTPUT_TOKENS,
   type SummaryGenerator,
 } from "@deniai/flixa-core";
@@ -77,11 +77,10 @@ export async function compactHistory(options: {
   generate: SummaryGenerator;
   instructions?: string;
 }): Promise<CompactResult> {
-  const result = await compactConversation({
+  const result = await compactOnRequest({
     items: options.history.map((message) => ({ role: message.role, content: message.content })),
     generate: options.generate,
     instructions: options.instructions,
-    keepLatestRequest: false,
   });
   const history = result.items.map((item): ChatMessage => ({
     role: item["role"] === "assistant" ? "assistant" : "user",

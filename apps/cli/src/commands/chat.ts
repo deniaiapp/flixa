@@ -20,7 +20,8 @@ import {
 } from "../agent-tools/runner.ts";
 import { buildInstructionSystemPrompt } from "../instructions/files.ts";
 import { runInteractiveChatApp } from "../ui/chat-app.tsx";
-import { resolveCustomCommandPrompt } from "../slash/custom-commands.ts";
+import { resolveAgentCommand } from "@deniai/flixa-core";
+import { loadCustomCommands } from "@deniai/flixa-core/node";
 import { loadToolGuards, prepareUserPrompt } from "../agent-tools/guards.ts";
 import {
   compactHistory,
@@ -168,13 +169,22 @@ async function runChatCommand(promptParts: string[], rawOptions: RawChatOptions)
 
   if (promptFromArgs || promptFromStdin) {
     const rawPrompt = promptFromArgs || promptFromStdin || "";
-    const prompt = resolveCustomCommandPrompt(rawPrompt, session.cwd || cwd()) ?? rawPrompt;
-    options.system = buildInstructionSystemPrompt(session.cwd || cwd(), options.rawSystem, prompt);
+    // A slash command that stands for a prompt (`/init`, `/review`, the user's own) is
+    // sent as that prompt; any other message goes as typed.
+    const command = resolveAgentCommand(rawPrompt, loadCustomCommands(session.cwd || cwd()), {
+      compacts: false,
+    });
+    const prompt = command?.kind === "prompt" ? command.prompt : rawPrompt;
+    options.system = await buildInstructionSystemPrompt(
+      session.cwd || cwd(),
+      options.rawSystem,
+      prompt,
+    );
     await runSingleTurn(apiKey, options, session, prompt);
     return;
   }
 
-  options.system = buildInstructionSystemPrompt(session.cwd || cwd(), options.rawSystem);
+  options.system = await buildInstructionSystemPrompt(session.cwd || cwd(), options.rawSystem);
   restoreInteractiveStdin();
   await runInteractiveChat(apiKey, options, session);
 }
@@ -261,7 +271,7 @@ async function runSingleTurn(
 ): Promise<void> {
   let assistantText = "";
   let rawResponse: FlixaResponse | undefined;
-  const turnSystemPrompt = buildInstructionSystemPrompt(
+  const turnSystemPrompt = await buildInstructionSystemPrompt(
     session.cwd || cwd(),
     options.rawSystem,
     prompt,

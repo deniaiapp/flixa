@@ -33,7 +33,7 @@ import {
   runPreToolUseHooks,
   type ToolGuards,
 } from "../agent-tools/guards.ts";
-import { findSubagent, loadSubagents, resolveSubagentTools } from "../subagents/definitions.ts";
+import { findSubagent, loadSubagents, resolveSubagentTools } from "@deniai/flixa-core/node";
 import {
   getToolApprovalRequest,
   getToolSafetyReviewRequest,

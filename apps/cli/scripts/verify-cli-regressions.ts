@@ -134,4 +134,48 @@ assert.equal(loadLatestSessionForCwd(root)?.id, oldSession.id);
 const newSession = createSession(root, "fixture");
 saveSession(newSession);
 assert.equal(loadLatestSessionForCwd(root)?.id, newSession.id);
-console.log("CLI regression checks passed (paths, edits, model selection, session continuation).");
+
+// A message typed while the agent works joins its turn, and is in the history it saves.
+{
+  const { runAgentTurn } = await import("../src/agent-tools/runner.ts");
+  const bodies: Array<Record<string, unknown>> = [];
+  const answers = ["Hello.", "Goodbye."];
+  const steers = ["Also say goodbye."];
+  const result = await runAgentTurn({
+    apiKey: "regression-dummy",
+    model: "openai/gpt-6-luna",
+    history: [],
+    prompt: "Say hello.",
+    yoloMode: true,
+    pendingInput: () => steers.splice(0),
+    fetch: (async (_url: unknown, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return new Response(
+        JSON.stringify({
+          id: `resp_${bodies.length}`,
+          status: "completed",
+          output: [
+            {
+              type: "message",
+              role: "assistant",
+              content: [{ type: "output_text", text: answers.shift() ?? "" }],
+            },
+          ],
+        }),
+        { headers: { "content-type": "application/json" } },
+      );
+    }) as typeof fetch,
+  });
+  assert.equal(bodies.length, 2);
+  assert.ok(JSON.stringify(bodies[1]?.["input"]).includes("Also say goodbye."));
+  assert.equal(result.finalText, "Goodbye.");
+  assert.deepEqual(result.history, [
+    { role: "user", content: "Say hello." },
+    { role: "user", content: "Also say goodbye." },
+    { role: "assistant", content: "Goodbye." },
+  ]);
+}
+
+console.log(
+  "CLI regression checks passed (paths, edits, model selection, session continuation, steering).",
+);

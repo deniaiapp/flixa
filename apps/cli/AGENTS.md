@@ -30,7 +30,10 @@ This file provides guidance to coding agents when working with this repository.
   approval policies in `getCliApprovalPolicy`. BYOK providers still use the AI SDK loop in
   `src/providers/runtime.ts` with the same tools.
 - Provider resolution is shared through `src/providers/registry.ts` and `src/providers/runtime.ts`; adding or changing a provider usually requires touching both registry/defaults and command/runtime behavior.
-- Instruction files loaded into chat sessions are assembled by `src/instructions/files.ts` from parent directories, in order: `CLAUDE.md`, `AGENTS.md`, `.claude/CLAUDE.md`.
+- Slash commands that stand for a prompt (`/init`, `/review`, and the user's own in `.claude/commands` and `.flixa/commands`) come from `@deniai/flixa-core` (`resolveAgentCommand`, `loadCustomCommands`); `src/ui/chat-app.tsx` keeps only the CLI's own commands (`SLASH_COMMANDS`), whose names it reserves. `scripts/verify-agent-e2e.ts` sends one of the user's own.
+- A message typed while a Flixa turn runs joins that turn (`steerRef` in `src/ui/chat-app.tsx`, `AgentRunOptions.pendingInput`); commands and `#` notes wait for the turn to end. The saved history then holds the user's messages and the final answer, not the answers in between.
+- Skills, sub-agent definitions, hooks, permission rules, memory notes and the tool guards are in `@deniai/flixa-core/node` (they were `src/skills`, `src/subagents`, `src/hooks`, `src/permissions`, `src/memory`); `src/agent-tools/guards.ts` only adds the CLI's `@file` mentions to a prompt.
+- The system prompt after the agent's own is assembled by `src/instructions/files.ts`: the project's context from core (`projectContextBlocks`: instruction files, git snapshot, commit guidance) with the CLI's skills and sub-agents between them.
 
 ## Repo-specific gotchas
 

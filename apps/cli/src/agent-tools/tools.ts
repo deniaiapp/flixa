@@ -18,7 +18,9 @@ import { backgroundProcesses, createNodeToolHost, runProcess } from "@deniai/fli
 import type { FunctionToolDefinition } from "../flixa/api.ts";
 import { fetchWebPage } from "./web-fetch.ts";
 import { CheckpointStore } from "../checkpoints/store.ts";
-import { loadSkills, readSkill } from "../skills/skills.ts";
+import { createTaskTool, skillTool, type SubagentRequest } from "@deniai/flixa-core/node";
+
+export type { SubagentRequest };
 
 const GIT_TIMEOUT_MS = 30_000;
 const require = createRequire(import.meta.url);
@@ -27,12 +29,6 @@ export interface ToolCallRequest {
   name: string;
   argumentsText: string;
   callId: string;
-}
-
-export interface SubagentRequest {
-  subagentType: string;
-  description: string;
-  prompt: string;
 }
 
 export interface ToolExecutionContext {
@@ -385,80 +381,6 @@ const killShellTool: AgentTool = {
     };
   },
 };
-
-const skillTool: AgentTool = {
-  name: "Skill",
-  description:
-    "Load the full instructions of a named skill listed in the system prompt, plus the supporting files it ships with.",
-  parameters: {
-    type: "object",
-    properties: {
-      name: {
-        type: "string",
-        description: "Skill name exactly as listed.",
-      },
-    },
-    required: ["name"],
-    additionalProperties: false,
-  },
-  category: "read",
-  async execute(input, context) {
-    const name = getRequiredString(input, "name");
-    const skill = readSkill(loadSkills(context.host.workspaceRoot), name);
-    return {
-      ok: true,
-      output: truncate(JSON.stringify(skill, null, 2), MAX_READ_CHARS),
-      summary: `Skill ${skill.name} loaded`,
-    };
-  },
-};
-
-function createTaskTool(runSubagent?: (request: SubagentRequest) => Promise<string>): AgentTool {
-  return {
-    name: "Task",
-    description:
-      "Delegate a self-contained task to a sub-agent that works in its own fresh context and returns only its final report. Use it for broad searches or investigations that would flood this conversation with tool output. The sub-agent cannot see this conversation, so the prompt must contain everything it needs.",
-    parameters: {
-      type: "object",
-      properties: {
-        description: {
-          type: "string",
-          description: "Short (3-8 words) label for the task.",
-        },
-        prompt: {
-          type: "string",
-          description: "Complete, self-contained instructions for the sub-agent.",
-        },
-        subagent_type: {
-          type: "string",
-          description:
-            "Sub-agent to use, e.g. general-purpose or explore. Defaults to general-purpose.",
-        },
-      },
-      required: ["description", "prompt"],
-      additionalProperties: false,
-    },
-    category: "other",
-    async execute(input) {
-      if (!runSubagent) {
-        throw new Error("Task is not available in this context.");
-      }
-      const prompt = getRequiredString(input, "prompt");
-      const description = getOptionalString(input, "description") ?? "sub-agent task";
-      const subagentType = getOptionalString(input, "subagent_type") ?? "general-purpose";
-      const result = await runSubagent({ subagentType, description, prompt });
-      return {
-        ok: true,
-        output: JSON.stringify(
-          { subagent_type: subagentType, description, result: truncate(result, MAX_READ_CHARS) },
-          null,
-          2,
-        ),
-        summary: `Task ${description} finished`,
-      };
-    },
-  };
-}
 
 /** Core tools the CLI offers (Delete stays out: the CLI has no approval prompt for it). */
 const CLI_CORE_TOOL_NAMES = new Set(["Bash", "Read", "Write", "Edit", "Grep", "Glob", "LS"]);

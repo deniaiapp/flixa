@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import chalk from "chalk";
 import type { Command } from "commander";
 import { DEFAULT_FLIXA_BASE_URL } from "../flixa/api.ts";
-import { loadInstructionFiles } from "../instructions/files.ts";
+import { loadInstructionFiles } from "@deniai/flixa-core/node";
 import { resolveProviderContext } from "../providers/runtime.ts";
 import { FLIXA_SESSIONS_DIR } from "../security/paths.ts";
 import { CLI_VERSION } from "../version.ts";
