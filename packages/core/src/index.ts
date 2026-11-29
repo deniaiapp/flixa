@@ -6,6 +6,9 @@ export * from "./legacy";
 export * from "./summary";
 export * from "./responses";
 export * from "./compact";
+export * from "./commands";
+export * from "./context";
+export * from "./instructions";
 export * from "./agent-loop";
 export * from "./tools/index";
 export {

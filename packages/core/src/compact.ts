@@ -176,6 +176,20 @@ function endsWithAssistantTurn(items: readonly ResponseItem[]): boolean {
   return !!last && last["role"] === "assistant";
 }
 
+/**
+ * What `/compact` does in every client: summarize the whole conversation, the last request
+ * too (between turns nothing is being worked on), with what the user asked to keep.
+ */
+export function compactOnRequest(options: {
+  items: readonly unknown[];
+  generate: SummaryGenerator;
+  /** What follows the command: `/compact keep the test names`. */
+  instructions?: string;
+  maxTranscriptChars?: number;
+}): Promise<CompactResult> {
+  return compactConversation({ ...options, keepLatestRequest: false });
+}
+
 /** Render Responses items as a plain-text transcript for the summarizer. */
 export function renderTranscript(
   items: readonly ResponseItem[],
