@@ -15,12 +15,9 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const helper = join(
-  dirname(fileURLToPath(import.meta.url)),
-  "target",
-  "release",
-  "flixa-sandbox.exe",
-);
+const helper =
+  process.env.FLIXA_SANDBOX_HELPER ||
+  join(dirname(fileURLToPath(import.meta.url)), "target", "release", "flixa-sandbox.exe");
 const root = mkdtempSync(join(tmpdir(), "flixa-sandbox-probe-"));
 const workspace = join(root, "workspace");
 const outside = join(root, "outside");

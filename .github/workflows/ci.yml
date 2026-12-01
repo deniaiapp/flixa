@@ -64,6 +64,12 @@ jobs:
         working-directory: apps/vscode
         run: pnpm exec vsce package --no-dependencies --out flixa.vsix
 
+  # Builds the Windows sandbox helper and runs its probe and the core's sandbox tests.
+  sandbox-helper:
+    uses: ./.github/workflows/sandbox-helper.yml
+    with:
+      check: true
+
   cli-windows:
     name: Flixa CLI (windows-latest)
     runs-on: windows-latest

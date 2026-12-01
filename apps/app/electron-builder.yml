@@ -25,6 +25,8 @@ electronLanguages:
 asarUnpack:
   - node_modules/@anthropic-ai/claude-agent-sdk*/**
   - node_modules/@lydell/node-pty*/**
+  # The sandbox helper (Windows) is a program the main process starts.
+  - dist/native/**
 # Nothing is compiled: every native module comes prebuilt for its platform.
 npmRebuild: false
 # No auto-update feed and no publish target: updates are manual downloads.

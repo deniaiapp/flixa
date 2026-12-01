@@ -1,0 +1,102 @@
+name: Sandbox helper
+
+# Builds the Windows sandbox helper (native/sandbox-windows, flixa-sandbox.exe) for x64 and
+# arm64 and uploads it as the artifact "sandbox-helper" (win32-x64/, win32-arm64/). The
+# release workflows download it into native/sandbox-windows/dist, where the clients' builds
+# take it from (native/sandbox-windows/stage.mjs). The helper is not code-signed.
+#
+# With `check: true` (CI) it also runs the probe and the core's sandbox tests with the x64
+# helper, the second time with the network filters installed: the runner is an
+# administrator, and the filters are removed again at the end. net-install refuses an
+# account whose own programs the filters would cut off, and then the network checks are
+# skipped.
+
+on:
+  workflow_call:
+    inputs:
+      check:
+        description: Run the probe and the core's sandbox tests too.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Sandbox helper (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: native/sandbox-windows
+    env:
+      FLIXA_SANDBOX_HELPER: ${{ github.workspace }}\native\sandbox-windows\dist\win32-x64\flixa-sandbox.exe
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Add the arm64 target
+        run: rustup target add aarch64-pc-windows-msvc
+
+      - name: Format and lint
+        run: cargo fmt --check && cargo clippy --release --locked -- -D warnings
+
+      - name: Build (x64 and arm64)
+        run: |
+          for cpu in x64 arm64; do
+            case "$cpu" in
+              x64) triple=x86_64-pc-windows-msvc ;;
+              arm64) triple=aarch64-pc-windows-msvc ;;
+            esac
+            cargo build --release --locked --target "$triple"
+            mkdir -p "dist/win32-$cpu"
+            cp "target/$triple/release/flixa-sandbox.exe" "dist/win32-$cpu/"
+          done
+          ls -l dist/*
+
+      - name: Upload
+        uses: actions/upload-artifact@v6
+        with:
+          name: sandbox-helper
+          path: native/sandbox-windows/dist
+          if-no-files-found: error
+
+      - name: Setup pnpm
+        if: inputs.check
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node
+        if: inputs.check
+        uses: actions/setup-node@v6
+        with:
+          node-version: "26"
+          cache: pnpm
+
+      - name: Install dependencies
+        if: inputs.check
+        working-directory: .
+        run: pnpm install --frozen-lockfile
+
+      - name: Probe and core tests (no network filters)
+        if: inputs.check
+        run: |
+          node probe.mjs
+          pnpm --filter @deniai/flixa-core exec vitest run src/node/sandbox.test.ts
+
+      - name: Install the network filters
+        id: filters
+        if: inputs.check
+        continue-on-error: true
+        run: ./dist/win32-x64/flixa-sandbox.exe net-install && ./dist/win32-x64/flixa-sandbox.exe net-status
+
+      - name: Probe and core tests (network filters)
+        if: inputs.check && steps.filters.outcome == 'success'
+        run: |
+          node probe.mjs
+          pnpm --filter @deniai/flixa-core exec vitest run src/node/sandbox.test.ts
+
+      - name: Remove the network filters
+        if: always() && inputs.check
+        run: ./dist/win32-x64/flixa-sandbox.exe net-uninstall

@@ -14,6 +14,7 @@
   },
   "files": [
     "dist/flixa-zed.js",
+    "dist/native",
     "README.md",
     "LICENSE"
   ],
@@ -22,7 +23,7 @@
     "access": "public"
   },
   "scripts": {
-    "build": "node scripts/build.mjs",
+    "build": "node scripts/build.mjs && node ../../native/sandbox-windows/stage.mjs dist",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "prepublishOnly": "pnpm run acp:check && pnpm run typecheck && vitest run && pnpm run build",

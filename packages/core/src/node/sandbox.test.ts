@@ -9,6 +9,7 @@ import { bashTool } from "../tools/bash";
 import { BackgroundProcessManager } from "./background";
 import { createNodeToolHost } from "./host";
 import {
+  bundledSandboxHelper,
   createCommandSandbox,
   defaultHiddenPaths,
   loadSandboxSettings,
@@ -16,18 +17,21 @@ import {
   type SandboxNetwork,
 } from "./sandbox";
 
-const HELPER = join(
-  dirname(fileURLToPath(import.meta.url)),
-  "..",
-  "..",
-  "..",
-  "..",
-  "native",
-  "sandbox-windows",
-  "target",
-  "release",
-  "flixa-sandbox.exe",
-);
+/** `FLIXA_SANDBOX_HELPER` (CI points it at the helper it built), or a local build. */
+const HELPER =
+  process.env["FLIXA_SANDBOX_HELPER"] ||
+  join(
+    dirname(fileURLToPath(import.meta.url)),
+    "..",
+    "..",
+    "..",
+    "..",
+    "native",
+    "sandbox-windows",
+    "target",
+    "release",
+    "flixa-sandbox.exe",
+  );
 /** Built with `cargo build --release` in `native/sandbox-windows`; Windows only. */
 const hasHelper = process.platform === "win32" && existsSync(HELPER);
 /** Installed once, as administrator, with `flixa-sandbox net-install`. */
@@ -170,6 +174,34 @@ describe("sandbox settings", () => {
     settings({ sandbox: { enabled: true, hideDefaults: false, hidePaths: [extra] } });
     expect(createCommandSandbox(workspace, { scope })?.hiddenPaths).toEqual([extra]);
   });
+
+  test.skipIf(process.platform !== "win32")(
+    "a client finds the helper its build put beside it, unpacked from an Electron archive",
+    () => {
+      const { root } = folders();
+      const dist = join(root, "resources", "app.asar", "dist");
+      expect(bundledSandboxHelper(dist)).toBeUndefined();
+      const unpacked = join(root, "resources", "app.asar.unpacked", "dist", "native");
+      // Only the x64 one: an Arm computer runs it emulated.
+      mkdirSync(join(unpacked, "win32-x64"), { recursive: true });
+      writeFileSync(join(unpacked, "win32-x64", "flixa-sandbox.exe"), "");
+      expect(bundledSandboxHelper(dist)).toBe(join(unpacked, "win32-x64", "flixa-sandbox.exe"));
+
+      // FLIXA_SANDBOX_HELPER, when set, comes first; the error says what the build lacks.
+      const sandbox = createCommandSandbox(join(root, "workspace"), {
+        settings: {
+          enabled: true,
+          writePaths: [],
+          network: "allow",
+          hidePaths: [],
+          hideDefaults: false,
+        },
+      });
+      if (!process.env["FLIXA_SANDBOX_HELPER"]) {
+        expect(() => sandbox?.wrap("pwsh", [])).toThrow(/this build has no sandbox helper/);
+      }
+    },
+  );
 
   test("on but not to be had: commands do not run", async () => {
     const { workspace, root } = folders();

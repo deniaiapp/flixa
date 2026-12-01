@@ -1,6 +1,7 @@
 import * as acp from '@agentclientprotocol/sdk/unstable';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   describeDeviceAuthKeyProblem,
   initiateDeviceAuth,
@@ -33,6 +34,7 @@ import {
 } from '@deniai/flixa-core';
 import {
   buildProjectContext,
+  bundledSandboxHelper,
   createCommandSandbox,
   createNodeToolHost,
   loadAgentFeatures,
@@ -78,6 +80,9 @@ import {
 import { AGENT_SYSTEM_PROMPT, CHAT_SYSTEM_PROMPT, SLASH_HELP } from './prompts.js';
 
 /** The commands this agent answers itself; a prompt template cannot take their names. */
+/** The sandbox helper the build put beside the bundle in `dist` (Windows); none from the sources. */
+const BUNDLED_SANDBOX_HELPER = bundledSandboxHelper(fileURLToPath(new URL('.', import.meta.url)));
+
 const OWN_SLASH_COMMANDS = [
   'help',
   'clear',
@@ -643,6 +648,7 @@ export class FlixaAgent {
       // The user's sandbox for shell commands, when they turned it on.
       sandbox: createCommandSandbox(session.cwd, {
         additionalRoots: session.additionalDirectories,
+        bundledHelper: BUNDLED_SANDBOX_HELPER,
       }),
     });
   }

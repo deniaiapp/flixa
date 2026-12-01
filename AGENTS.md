@@ -6,19 +6,19 @@ vitest, esbuild.
 
 ## Layout
 
-| Path                     | Package                                     | Notes                                                                                      |
-| ------------------------ | ------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `apps/cli`               | `@deniai/flixa` (npm)                       | Ink/commander CLI. See `apps/cli/AGENTS.md`.                                               |
-| `apps/vscode`            | `flixa` (Marketplace / Open VSX)            | Extension (CommonJS esbuild bundle). See `apps/vscode/AGENTS.md`.                          |
-| `apps/vscode/webview-ui` | `flixa-webview-ui` (private)                | React 19 + Vite + Tailwind 4 chat UI, built into `webview-ui/build` for the VSIX.          |
-| `apps/zed`               | `@deniai/flixa-zed` (npm)                   | ACP agent for Zed. ACP Registry metadata lives in `apps/zed/acp-registry/`.                |
-| `apps/openclaw-flixa`    | `@deniai/openclaw-flixa` (npm)              | OpenClaw CLI backend; its version follows `apps/cli/package.json`.                         |
-| `apps/backend`           | `@deniai/flixa-backend` (private)           | Hono API at `flixa-api.deniai.app` (Docker image). See `apps/backend/AGENTS.md`.           |
-| `apps/app`               | `@deniai/flixa-app` (private)               | Flixa App (Electron): Flixa, Codex, Claude Code, Antigravity, API keys, ACP. No telemetry. |
-| `packages/api-client`    | `@deniai/flixa-api-client` (private)        | Shared API client. Consumed as TypeScript source and bundled into each app.                |
-| `packages/core`          | `@deniai/flixa-core` (private)              | Shared agent tools, tool hosts, approval policy, and agent loop. Bundled too.              |
-| `skills/flixa-ship`      | ClawHub skill                               | Published together with the CLI.                                                           |
-| `native/sandbox-windows` | `flixa-sandbox.exe` (Rust, not shipped yet) | The Windows helper of the command sandbox. Not a pnpm package: `cargo build --release`.    |
+| Path                     | Package                              | Notes                                                                                      |
+| ------------------------ | ------------------------------------ | ------------------------------------------------------------------------------------------ |
+| `apps/cli`               | `@deniai/flixa` (npm)                | Ink/commander CLI. See `apps/cli/AGENTS.md`.                                               |
+| `apps/vscode`            | `flixa` (Marketplace / Open VSX)     | Extension (CommonJS esbuild bundle). See `apps/vscode/AGENTS.md`.                          |
+| `apps/vscode/webview-ui` | `flixa-webview-ui` (private)         | React 19 + Vite + Tailwind 4 chat UI, built into `webview-ui/build` for the VSIX.          |
+| `apps/zed`               | `@deniai/flixa-zed` (npm)            | ACP agent for Zed. ACP Registry metadata lives in `apps/zed/acp-registry/`.                |
+| `apps/openclaw-flixa`    | `@deniai/openclaw-flixa` (npm)       | OpenClaw CLI backend; its version follows `apps/cli/package.json`.                         |
+| `apps/backend`           | `@deniai/flixa-backend` (private)    | Hono API at `flixa-api.deniai.app` (Docker image). See `apps/backend/AGENTS.md`.           |
+| `apps/app`               | `@deniai/flixa-app` (private)        | Flixa App (Electron): Flixa, Codex, Claude Code, Antigravity, API keys, ACP. No telemetry. |
+| `packages/api-client`    | `@deniai/flixa-api-client` (private) | Shared API client. Consumed as TypeScript source and bundled into each app.                |
+| `packages/core`          | `@deniai/flixa-core` (private)       | Shared agent tools, tool hosts, approval policy, and agent loop. Bundled too.              |
+| `skills/flixa-ship`      | ClawHub skill                        | Published together with the CLI.                                                           |
+| `native/sandbox-windows` | `flixa-sandbox.exe` (Rust, unsigned) | The Windows helper of the command sandbox. Not a pnpm package: `cargo build --release`.    |
 
 The webview UI stays nested under `apps/vscode` because the extension loads
 `webview-ui/build` relative to its own root and `vsce` packages only that directory.
@@ -148,7 +148,7 @@ from the repository root: `docker build -f apps/backend/Dockerfile .`
     secrets a command may not read unless the user turns the list off. `createCommandSandbox(workspaceRoot)` is null when it is off; a client gives it
     to `createNodeToolHost({ sandbox })`, whose `runCommand` and background commands then
     run through it. On Windows it is `native/sandbox-windows` (`flixa-sandbox.exe`, found
-    through `FLIXA_SANDBOX_HELPER` until it is shipped): low integrity for the command, a
+    beside each client's bundle, or through `FLIXA_SANDBOX_HELPER`): low integrity for the command, a
     low label on the folders it may change, a medium "no read up" label on the hidden
     ones, and for `local` / `deny` groups of its token
     switched off that persistent WFP filters (`flixa-sandbox net-install`, administrator,

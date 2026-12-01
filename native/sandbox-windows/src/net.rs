@@ -225,6 +225,12 @@ impl Engine {
 
     fn begin(&self) {
         let begun = unsafe { FwpmTransactionBegin0(self.0, 0) };
+        if begun == ERROR_ACCESS_DENIED {
+            fail(
+                "cannot change the filters (administrator rights are needed)",
+                begun,
+            );
+        }
         if begun != ERROR_SUCCESS {
             fail("cannot begin the filter transaction", begun);
         }

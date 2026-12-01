@@ -23,6 +23,7 @@ on:
       - "apps/openclaw-flixa/**"
       - "skills/**"
       - "packages/api-client/**"
+      - "native/sandbox-windows/**"
       - "pnpm-lock.yaml"
       - ".github/workflows/publish-cli.yml"
     tags:
@@ -33,7 +34,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  sandbox-helper:
+    uses: ./.github/workflows/sandbox-helper.yml
+    permissions:
+      contents: read
+
   publish:
+    needs: sandbox-helper
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -77,8 +84,16 @@ jobs:
         working-directory: apps/cli
         run: npm version "${{ steps.package.outputs.version }}-canary.${{ github.run_number }}" --no-git-tag-version
 
+      - name: Get the sandbox helper
+        uses: actions/download-artifact@v7
+        with:
+          name: sandbox-helper
+          path: native/sandbox-windows/dist
+      # The package carries the Windows sandbox helper (dist/native); a build without it fails.
       - name: Build CLI
         run: pnpm --filter @deniai/flixa run build
+        env:
+          FLIXA_REQUIRE_SANDBOX_HELPER: "1"
 
       - name: Build OpenClaw plugin
         env:

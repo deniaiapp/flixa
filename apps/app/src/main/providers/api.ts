@@ -71,6 +71,7 @@ import {
   type SteerMessage,
   type TitleRequest,
 } from "./types";
+import { BUNDLED_SANDBOX_HELPER } from "../sandbox";
 
 const MAX_OUTPUT_TOKENS = 32_000;
 /** Room for a title, and for the thinking a reasoning model does before it. */
@@ -463,7 +464,10 @@ export class ApiProvider implements Provider {
       additionalRoots: project.extraPaths,
       background: this.shells.manager(thread.id),
       // The user's sandbox for shell commands, when they turned it on.
-      sandbox: createCommandSandbox(project.path, { additionalRoots: project.extraPaths }),
+      sandbox: createCommandSandbox(project.path, {
+        additionalRoots: project.extraPaths,
+        bundledHelper: BUNDLED_SANDBOX_HELPER,
+      }),
     });
     // What the user set up for the agent in this workspace, as in every Flixa client:
     // skills, permission rules, hooks, and MCP servers.

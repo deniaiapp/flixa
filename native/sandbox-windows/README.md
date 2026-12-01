@@ -153,5 +153,23 @@ files; without them it checks that `deny` refuses to run. The tests of `packages
 (`sandbox.test.ts`) use the built helper too, and are skipped without it (the network
 ones without the filters).
 
-The helper is not shipped with the clients yet: point `FLIXA_SANDBOX_HELPER` at the built
-file to use the sandbox.
+## Shipping
+
+`.github/workflows/sandbox-helper.yml` builds the helper for x64 and Arm (arm64) Windows
+and uploads it as the artifact `sandbox-helper`; in CI it also runs `probe.mjs` and the
+core's sandbox tests on it, a second time with the network filters installed (the
+runner is an administrator; `net-install` refuses an account whose own programs the
+filters would cut off, and then that part is skipped). The release workflows of the
+CLI, the Zed agent and the app download it into `dist/` here, and each client's build
+runs `stage.mjs`, which copies it beside the bundle:
+`<dist>/native/win32-<arch>/flixa-sandbox.exe`, with `THIRD-PARTY-NOTICES.txt` (the
+licenses of `windows-sys` and the Rust standard library, which the helper is built from).
+The core finds it there (`bundledSandboxHelper`; in the app, unpacked from `app.asar`),
+and `FLIXA_SANDBOX_HELPER` points at another build. A release build without the helper
+fails (`FLIXA_REQUIRE_SANDBOX_HELPER=1`); a local one takes `cargo build --release`'s, or
+goes without.
+
+The helper is not code-signed. Files that npm installs carry no mark of the web, so
+SmartScreen does not ask about it; where Smart App Control is on, Windows blocks unsigned
+programs it does not know, and the sandbox cannot be had there (commands then do not run
+while it is on).

@@ -64,6 +64,7 @@ import {
   type SteerMessage,
   type TitleRequest,
 } from "./types";
+import { BUNDLED_SANDBOX_HELPER } from "../sandbox";
 
 /**
  * Flixa's light models, for the work around a run (thread titles, the AI safety review of
@@ -274,7 +275,10 @@ export class FlixaProvider implements Provider {
       additionalRoots: project.extraPaths,
       background: this.shells.manager(thread.id),
       // The user's sandbox for shell commands, when they turned it on.
-      sandbox: createCommandSandbox(project.path, { additionalRoots: project.extraPaths }),
+      sandbox: createCommandSandbox(project.path, {
+        additionalRoots: project.extraPaths,
+        bundledHelper: BUNDLED_SANDBOX_HELPER,
+      }),
     });
     // Saved items hold references to attached images; the API gets them inline.
     const history = await context.imageRefs.hydrate(context.state.flixaItems ?? [], "dataUrl");
