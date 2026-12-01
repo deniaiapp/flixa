@@ -38,7 +38,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
       - uses: actions/setup-node@v6
         with:
@@ -79,7 +79,7 @@ jobs:
         run: pnpm exec ovsx publish flixa.vsix --trusted-publishing --skip-duplicate
 
       - name: Upload the VSIX
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: flixa-vsix
           path: apps/vscode/flixa.vsix
