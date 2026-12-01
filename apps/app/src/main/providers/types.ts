@@ -10,6 +10,7 @@ import type {
   ProviderStatus,
   RunEvent,
   Thread,
+  ToolQuestion,
 } from "../../shared/types";
 import type { ImageRefs, RunImage } from "../attachments";
 
@@ -35,6 +36,12 @@ export interface RunContext {
   suggestTitle(title: string): void;
   /** Ask the user about a tool call shown in the transcript. Resolves false when aborted. */
   requestApproval(callId: string, note: string): Promise<boolean>;
+  /**
+   * Ask the user the agent's questions, shown with the tool call `callId`. Resolves to the
+   * answers in the questions' order, or to null when the user dismissed them or the run
+   * stopped. Missing where nobody is there to answer.
+   */
+  askUser?(callId: string, questions: readonly ToolQuestion[]): Promise<string[][] | null>;
   /** The agent has the message given to `Provider.steer`; it shows in the transcript here. */
   steered(id: string): void;
 }

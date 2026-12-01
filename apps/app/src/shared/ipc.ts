@@ -142,6 +142,11 @@ export interface AppApi {
   stopBackgroundTask(threadId: string, taskId: string): Promise<void>;
   stopRun(threadId: string): Promise<void>;
   respondApproval(approvalId: string, approved: boolean): Promise<void>;
+  /**
+   * Answer the agent's questions (`ToolPart.questions`): for each question the labels
+   * chosen, or what the user wrote instead. `null` dismisses them without an answer.
+   */
+  respondQuestions(questionsId: string, answers: string[][] | null): Promise<void>;
 
   /** Branch and changed files of the project folder. */
   gitStatus(projectId: string): Promise<GitStatus>;
@@ -271,6 +276,7 @@ export const INVOKE_METHODS = [
   "stopBackgroundTask",
   "stopRun",
   "respondApproval",
+  "respondQuestions",
   "gitStatus",
   "gitBranches",
   "gitCheckout",

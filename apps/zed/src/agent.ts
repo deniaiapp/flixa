@@ -23,6 +23,9 @@ import {
   type ToolCategory,
   type ToolResult,
   resolveAgentCommand,
+  createAskUserQuestionTool,
+  createWebSearchTool,
+  type UserQuestion,
   contextReport,
   responsesContextParts,
   toFunctionToolDefinition,
@@ -586,7 +589,12 @@ export class FlixaAgent {
             ...features.promptBlocks,
           ].join('\n\n'),
           input: session.input,
-          tools: [...CORE_TOOLS, ...features.tools],
+          tools: [
+            ...CORE_TOOLS,
+            ...features.tools,
+            createWebSearchTool(responsesClient),
+            createAskUserQuestionTool((questions) => this.askUser(sessionId, client, questions)),
+          ],
           host: this.createHost(session),
           approval: session.approvalMode,
           beforeToolCall: features.beforeToolCall,
@@ -709,6 +717,63 @@ export class FlixaAgent {
       },
     );
     return response.outcome.outcome === 'selected' && response.outcome.optionId === 'allow';
+  }
+
+  /**
+   * The agent's questions to the user, each as a permission request whose options are the
+   * question's: what ACP has for asking. The user picks one option of each (ACP has no
+   * way to pick several, or to type an answer); a cancelled request dismisses them all.
+   */
+  private async askUser(
+    sessionId: string,
+    client: acp.AgentContext,
+    questions: readonly UserQuestion[],
+  ): Promise<string[][] | null> {
+    const answers: string[][] = [];
+    for (const question of questions) {
+      const described = question.options
+        .filter((option) => option.description)
+        .map((option) => `- ${option.label}: ${option.description}`)
+        .join('\n');
+      const toolCallId = `ask-${randomUUID()}`;
+      const response = await client.request<acp.RequestPermissionResponse>(
+        acp.methods.client.session.requestPermission,
+        {
+          sessionId,
+          toolCall: {
+            toolCallId,
+            title: question.question,
+            kind: 'other',
+            status: 'pending',
+            ...(described
+              ? { content: [{ type: 'content', content: { type: 'text', text: described } }] }
+              : {}),
+          },
+          options: question.options.map((option, index) => ({
+            optionId: `option-${index}`,
+            name: option.label,
+            kind: 'allow_once' as const,
+          })),
+        },
+      );
+      const chosen =
+        response.outcome.outcome === 'selected'
+          ? question.options[Number(response.outcome.optionId.replace('option-', ''))]
+          : undefined;
+      await this.sendSessionUpdate(sessionId, client, {
+        sessionUpdate: 'tool_call_update',
+        toolCallId,
+        status: chosen ? 'completed' : 'failed',
+        content: [
+          { type: 'content', content: { type: 'text', text: chosen?.label ?? 'Not answered' } },
+        ],
+      });
+      if (!chosen) {
+        return null;
+      }
+      answers.push([chosen.label]);
+    }
+    return answers;
   }
 
   private async updateToolCall(

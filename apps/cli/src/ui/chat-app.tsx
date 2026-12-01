@@ -51,7 +51,17 @@ import {
   type CustomCommand,
 } from "@deniai/flixa-core";
 import { loadCustomCommands } from "@deniai/flixa-core/node";
+import type { AskUser } from "@deniai/flixa-core";
 import { getCheckpointStore, resetTodos } from "../agent-tools/tools.ts";
+import {
+  questionRows,
+  startQuestionPrompt,
+  stepQuestionPrompt,
+  submitTypedAnswer,
+  type QuestionKey,
+  type QuestionPromptState,
+  type QuestionStep,
+} from "./questions.ts";
 import { loadToolGuards, prepareUserPrompt, runStopHooks } from "../agent-tools/guards.ts";
 import { getActiveMention, listMentionCandidates } from "../mentions/files.ts";
 import {
@@ -252,6 +262,10 @@ function InteractiveChatApp({
   const [thinkingStatus, setThinkingStatus] = useState<"thinking" | number | null>(null);
   const [pendingApproval, setPendingApproval] = useState<ToolApprovalRequest | null>(null);
   const [approvalChoice, setApprovalChoice] = useState<ApprovalChoice>("approve");
+  /** The agent's questions being asked (`AskUserQuestion`), and the answer being typed. */
+  const [questionPrompt, setQuestionPrompt] = useState<QuestionPromptState | null>(null);
+  const [typedAnswer, setTypedAnswer] = useState("");
+  const questionResolveRef = useRef<((answers: string[][] | null) => void) | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   /** The messages a running Flixa turn takes in; null while no such turn runs. */
   const steerRef = useRef<string[] | null>(null);
@@ -348,6 +362,35 @@ function InteractiveChatApp({
       resolveApproval?.(result.approved === true);
     },
     [],
+  );
+
+  /** The questions are answered (or dismissed, with null): the agent goes on. */
+  const applyQuestionStep = useCallback((step: QuestionStep) => {
+    if (step.kind === "asking") {
+      setQuestionPrompt(step.state);
+      return;
+    }
+    const resolveQuestions = questionResolveRef.current;
+    questionResolveRef.current = null;
+    setQuestionPrompt(null);
+    setTypedAnswer("");
+    setStatus(step.kind === "answered" ? "Answered" : "Questions dismissed");
+    resolveQuestions?.(step.kind === "answered" ? step.answers : null);
+  }, []);
+
+  const askUser = useCallback<AskUser>(
+    (questions, { signal }) =>
+      new Promise((resolve) => {
+        questionResolveRef.current = resolve;
+        setTypedAnswer("");
+        setQuestionPrompt(startQuestionPrompt(questions));
+        setStatus("Waiting for your answer");
+        // A stopped turn takes its questions with it.
+        signal?.addEventListener("abort", () => applyQuestionStep({ kind: "dismissed" }), {
+          once: true,
+        });
+      }),
+    [applyQuestionStep],
   );
 
   const clearConversation = useCallback(
@@ -610,6 +653,7 @@ function InteractiveChatApp({
             acceptEdits,
             signal: abortController.signal,
             pendingInput: () => steers.splice(0),
+            askUser,
             reviewToolSafety: yoloMode ? undefined : reviewToolSafety,
             requestToolApproval: yoloMode ? async () => true : requestToolApproval,
             onEvent: (event) => {
@@ -675,6 +719,7 @@ function InteractiveChatApp({
             planMode,
             yoloMode,
             acceptEdits,
+            askUser,
             reviewToolSafety: yoloMode ? undefined : reviewToolSafety,
             requestToolApproval: yoloMode ? async () => true : requestToolApproval,
             onEvent: (event) => {
@@ -1537,6 +1582,27 @@ function InteractiveChatApp({
 
   useInput(
     (keyInput, key) => {
+      if (questionPrompt) {
+        // While an answer is typed, the keys are the text field's; Escape goes back to the list.
+        const pressed: QuestionKey | null = key.escape
+          ? "escape"
+          : questionPrompt.typing
+            ? null
+            : key.upArrow
+              ? "up"
+              : key.downArrow || key.tab
+                ? "down"
+                : key.return
+                  ? "enter"
+                  : keyInput === " "
+                    ? "space"
+                    : null;
+        if (pressed) {
+          applyQuestionStep(stepQuestionPrompt(questionPrompt, pressed));
+        }
+        return;
+      }
+
       if (pendingApproval) {
         if (key.leftArrow || key.upArrow || key.tab) {
           setApprovalChoice((prev) => (prev === "approve" ? "deny" : "approve"));
@@ -1754,13 +1820,29 @@ function InteractiveChatApp({
               value={input}
               onChange={setInput}
               onSubmit={handleCommand}
-              focus={!isResumeSelectorOpen && !isModelSelectorOpen && pendingApproval === null}
+              focus={
+                !isResumeSelectorOpen &&
+                !isModelSelectorOpen &&
+                pendingApproval === null &&
+                questionPrompt === null
+              }
               placeholder="Ask Flixa for code, diffs, or analysis…"
             />
           </Box>
         </Box>
         {pendingApproval ? (
           <PermissionApprovalDialog request={pendingApproval} choice={approvalChoice} />
+        ) : null}
+        {questionPrompt ? (
+          <QuestionDialog
+            state={questionPrompt}
+            typed={typedAnswer}
+            onType={setTypedAnswer}
+            onSubmit={(text) => {
+              setTypedAnswer("");
+              applyQuestionStep(submitTypedAnswer(questionPrompt, text));
+            }}
+          />
         ) : null}
         {isResumeSelectorOpen ? (
           <ResumeSelector
@@ -1940,6 +2022,80 @@ function ThinkingIndicator({
         </Text>
       ) : (
         <Text color={COLORS.dim}>{text}</Text>
+      )}
+    </Box>
+  );
+}
+
+/** One of the agent's questions: its options in a list, or the field for the user's own answer. */
+function QuestionDialog({
+  state,
+  typed,
+  onType,
+  onSubmit,
+}: {
+  state: QuestionPromptState;
+  typed: string;
+  onType: (text: string) => void;
+  onSubmit: (text: string) => void;
+}): React.JSX.Element | null {
+  const question = state.questions[state.index];
+  if (!question) {
+    return null;
+  }
+  const rows = questionRows(state);
+  const count = state.questions.length > 1 ? ` (${state.index + 1}/${state.questions.length})` : "";
+  return (
+    <Box
+      borderStyle="round"
+      borderColor={COLORS.brand}
+      flexDirection="column"
+      paddingX={1}
+      marginTop={1}
+    >
+      <Box justifyContent="space-between">
+        <Text color={COLORS.brand}>{`${question.header}${count}`}</Text>
+        <Text color={COLORS.dim}>
+          {state.typing
+            ? "Enter confirm · Esc back"
+            : question.multiSelect
+              ? "↑↓ move · Space tick · Enter confirm · Esc dismiss"
+              : "↑↓ move · Enter choose · Esc dismiss"}
+        </Text>
+      </Box>
+      <Text wrap="wrap">{question.question}</Text>
+      {state.typing ? (
+        <Box marginTop={1}>
+          <Text color={COLORS.user}>› </Text>
+          <TextInput
+            value={typed}
+            onChange={onType}
+            onSubmit={onSubmit}
+            placeholder="Your answer…"
+          />
+        </Box>
+      ) : (
+        <Box flexDirection="column" marginTop={1}>
+          {rows.map((label, row) => {
+            const selected = row === state.cursor;
+            const tick = question.multiSelect
+              ? state.checked.includes(row)
+                ? "[x] "
+                : "[ ] "
+              : "";
+            const description = question.options[row]?.description;
+            return (
+              <Box key={label} flexDirection="column">
+                <Text color={selected ? COLORS.success : COLORS.system}>
+                  {`${selected ? ">" : " "} ${tick}${label}`}
+                </Text>
+                {description ? (
+                  <Text color={COLORS.dim} wrap="wrap">{`    ${description}`}</Text>
+                ) : null}
+              </Box>
+            );
+          })}
+        </Box>
       )}
     </Box>
   );

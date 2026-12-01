@@ -4,6 +4,7 @@ import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import {
   CORE_TOOLS,
+  createAskUserQuestionTool,
   DEFAULT_MAX_AGENT_STEPS,
   contextReport,
   createDeniedToolResult,
@@ -475,7 +476,19 @@ export class ApiProvider implements Provider {
       { signal },
     );
     const mode = FLIXA_APPROVAL_MODES[thread.approval];
-    const ownTools = [...CORE_TOOLS, ...this.shells.tools(thread.id), ...features.tools];
+    const ownTools = [
+      ...CORE_TOOLS,
+      ...this.shells.tools(thread.id),
+      ...features.tools,
+      // The agent's questions show with the tool call that asks them.
+      ...(context.askUser
+        ? [
+            createAskUserQuestionTool(async (questions, call) =>
+              call.callId ? ((await context.askUser?.(call.callId, questions)) ?? null) : null,
+            ),
+          ]
+        : []),
+    ];
     const subagents = loadSubagents(project.path);
     const system = [
       await buildAgentInstructions(project.path, project.extraPaths, context.prompt),
@@ -882,6 +895,7 @@ async function executeTool(
       {
         host,
         signal: context.signal,
+        callId,
         onOutput: (output) => context.emit({ type: "tool_output", callId, output }),
       },
       summary,

@@ -510,6 +510,7 @@ async function handleToolCall(
     ...options.toolContext,
     host: options.host,
     signal,
+    callId: call.callId,
     onOutput: (output) => void emit({ type: "tool_output", call, output }),
   };
   const result = await runTool(tool, call.input, context, call.summary);

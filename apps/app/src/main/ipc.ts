@@ -817,6 +817,25 @@ export function registerIpc(deps: IpcDependencies): void {
       assertString(approvalId, "approvalId");
       runs.respondApproval(approvalId, approved === true);
     },
+    respondQuestions: async (questionsId, answers) => {
+      assertString(questionsId, "questionsId");
+      const given: unknown = answers;
+      // What the renderer sends is not trusted to be what its type says.
+      const valid =
+        given === null ||
+        (Array.isArray(given) &&
+          given.length <= 8 &&
+          given.every(
+            (answer) =>
+              Array.isArray(answer) &&
+              answer.length <= 8 &&
+              answer.every((part) => typeof part === "string" && part.length <= 4_000),
+          ));
+      if (!valid) {
+        throw new Error("answers must be a list of answers, or null");
+      }
+      runs.respondQuestions(questionsId, given as string[][] | null);
+    },
 
     gitStatus: async (projectId) => gitStatus(await projectPath(projectId)),
     gitBranches: async (projectId) => gitBranches(await projectPath(projectId)),

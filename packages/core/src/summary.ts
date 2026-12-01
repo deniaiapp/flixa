@@ -11,6 +11,15 @@ export function summarizeToolCall(toolName: string, argumentsText: string): stri
     return shorten(getOptionalString(parsed, "description") ?? "sub-agent task", 100);
   }
 
+  if (toolName === "AskUserQuestion") {
+    const first = Array.isArray(parsed["questions"]) ? (parsed["questions"] as unknown[])[0] : null;
+    const question =
+      first && typeof first === "object"
+        ? (first as Record<string, unknown>)["question"]
+        : undefined;
+    return shorten(typeof question === "string" && question ? question : "question", 100);
+  }
+
   if (toolName === "Skill") {
     return getOptionalString(parsed, "name") ?? toolName;
   }

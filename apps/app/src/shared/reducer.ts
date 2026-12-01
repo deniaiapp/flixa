@@ -146,11 +146,27 @@ export function applyRunEvent(message: AssistantMessage, event: RunEvent): Assis
             : part,
         ),
       };
+    case "questions_asked":
+      return {
+        ...message,
+        parts: updateTool(message.parts, event.callId, (part) => ({
+          ...part,
+          questions: { id: event.questionsId, items: event.questions },
+        })),
+      };
+    case "questions_closed":
+      return {
+        ...message,
+        parts: updateTool(message.parts, event.callId, (part) =>
+          part.questions?.id === event.questionsId ? { ...part, questions: undefined } : part,
+        ),
+      };
     case "tool_finished":
       return {
         ...message,
         parts: updateTool(message.parts, event.callId, (part) => ({
           ...part,
+          questions: undefined,
           status: event.status,
           output: event.output,
           note: event.note ?? part.note,
@@ -196,6 +212,7 @@ export function applyRunEvent(message: AssistantMessage, event: RunEvent): Assis
               ...part,
               status: event.status === "completed" ? "done" : "failed",
               approvalId: undefined,
+              questions: undefined,
               writing: undefined,
             };
           }

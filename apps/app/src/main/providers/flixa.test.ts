@@ -175,4 +175,57 @@ describe("FlixaProvider with a slash command", () => {
     expect(sent).toContain("ARGUMENTS: only the tests");
     expect(sent).not.toContain("/review");
   });
+
+  it("asks the user the agent's questions with the tool call that asks them", async () => {
+    const ask = {
+      questions: [
+        {
+          question: "Which database?",
+          header: "Database",
+          options: [
+            { label: "Postgres", description: "What the others use." },
+            { label: "SQLite", description: "No server." },
+          ],
+          multiSelect: false,
+        },
+      ],
+    };
+    const reply = () => [
+      [
+        {
+          type: "function_call",
+          call_id: "call_ask",
+          name: "AskUserQuestion",
+          arguments: JSON.stringify(ask),
+        },
+      ],
+      [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "SQLite." }] }],
+    ];
+
+    // Nobody to answer: the tool is not offered.
+    const alone = setup("set it up", history, reply());
+    await alone.provider.run(alone.context);
+    const offered = (request: Record<string, unknown> | undefined) =>
+      (request?.["tools"] as Array<{ name: string }>).map((tool) => tool.name);
+    expect(offered(alone.requests[0])).not.toContain("AskUserQuestion");
+
+    const { provider, context, requests } = setup("set it up", history, reply());
+    const asked: unknown[] = [];
+    context.askUser = async (callId, questions) => {
+      asked.push([callId, questions.map((question) => question.header)]);
+      return [["SQLite"]];
+    };
+    await provider.run(context);
+    expect(offered(requests[0])).toContain("AskUserQuestion");
+    expect(asked).toEqual([["call_ask", ["Database"]]]);
+    expect(JSON.stringify(requests[1]?.["input"])).toContain(
+      JSON.stringify(
+        JSON.stringify(
+          { answered: true, answers: [{ question: "Which database?", answer: "SQLite" }] },
+          null,
+          2,
+        ),
+      ).slice(1, -1),
+    );
+  });
 });

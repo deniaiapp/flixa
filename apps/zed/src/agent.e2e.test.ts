@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type * as acp from '@agentclientprotocol/sdk/unstable';
 import { closeMcpConnections } from '@deniai/flixa-core/node';
 import { availableCommands, FlixaAgent, toAcpToolCall } from './agent.js';
@@ -160,6 +161,8 @@ test('runs one tool-using prompt through the ACP agent', async () => {
     'Glob',
     'LS',
     'Delete',
+    'WebSearch',
+    'AskUserQuestion',
     'Task',
   ]);
   const followUp = (requests[1]!.input as Item[]).filter(
@@ -338,6 +341,111 @@ test('a rejected permission reaches the model as a denied tool result', async ()
         update.sessionUpdate === 'tool_call_update' && (update as Item).status === 'failed',
     ),
   ).toBe(true);
+});
+
+test("offers the tools of the editor's MCP servers and asks before calling one", async () => {
+  const requests = mockFetch([
+    () =>
+      sseResponse([
+        {
+          type: 'function_call',
+          call_id: 'call_echo',
+          name: 'mcp__fixture__echo',
+          arguments: JSON.stringify({ message: 'zed' }),
+        },
+      ]),
+    () => sseResponse([message('Echoed.')], 'Echoed.'),
+  ]);
+  const agent = new FlixaAgent(new SessionStore(path.join(directory, 'sessions.json')));
+  const { client, updates, permissions } = createClient('allow');
+  const { sessionId } = await agent.newSession({
+    cwd: directory,
+    mcpServers: [
+      {
+        name: 'fixture',
+        command: process.execPath,
+        args: [
+          fileURLToPath(
+            new URL('../../../packages/core/src/node/fixtures/mcp-server.mjs', import.meta.url),
+          ),
+        ],
+        env: [],
+      },
+    ],
+  });
+
+  // `/mcp` lists it without a request to the model.
+  await agent.prompt({ sessionId, prompt: [{ type: 'text', text: '/mcp' }] }, client);
+  expect(requests).toHaveLength(0);
+  expect(JSON.stringify(updates)).toContain(
+    'fixture — connected, 4 tools (stdio, client: the editor)',
+  );
+
+  await agent.prompt({ sessionId, prompt: [{ type: 'text', text: 'Echo zed.' }] }, client);
+  expect((requests[0]!.tools as Item[]).map((tool) => tool.name)).toContain('mcp__fixture__echo');
+  expect(String(requests[0]!.instructions)).toContain('# MCP servers');
+  // A server's tool asks in the default mode too: the reviewer only judges shell commands.
+  expect(permissions).toHaveLength(1);
+  const output = (requests[1]!.input as Item[]).find(
+    (item) => item.type === 'function_call_output',
+  );
+  expect(output!.output).toBe('echo: zed');
+});
+
+test("asks the user the agent's question as a permission request with its options", async () => {
+  const requests = mockFetch([
+    () =>
+      sseResponse([
+        {
+          type: 'function_call',
+          call_id: 'call_ask',
+          name: 'AskUserQuestion',
+          arguments: JSON.stringify({
+            questions: [
+              {
+                question: 'Which database?',
+                header: 'Database',
+                options: [
+                  { label: 'Postgres', description: 'What the others use.' },
+                  { label: 'SQLite', description: 'No server.' },
+                ],
+                multiSelect: false,
+              },
+            ],
+          }),
+        },
+      ]),
+    () => sseResponse([message('SQLite it is.')], 'SQLite it is.'),
+  ]);
+  const agent = new FlixaAgent(new SessionStore(path.join(directory, 'sessions.json')));
+  const asked: Item[] = [];
+  const client = {
+    notify: async () => undefined,
+    request: async (_method: string, params: Item) => {
+      asked.push(params);
+      return { outcome: { outcome: 'selected', optionId: 'option-1' } };
+    },
+  } as unknown as acp.AgentContext;
+  const { sessionId } = await agent.newSession({ cwd: directory, mcpServers: [] });
+  // Even where every action needs an approval, the question is not one more thing to approve.
+  await agent.setSessionConfigOption({ sessionId, configId: 'approval_mode', value: 'manual' });
+
+  await agent.prompt({ sessionId, prompt: [{ type: 'text', text: 'Set it up.' }] }, client);
+
+  expect((requests[0]!.tools as Item[]).map((tool) => tool.name)).toContain('AskUserQuestion');
+  expect(asked).toHaveLength(1);
+  expect((asked[0]!.toolCall as Item).title).toBe('Which database?');
+  expect((asked[0]!.options as Item[]).map((option) => option.name)).toEqual([
+    'Postgres',
+    'SQLite',
+  ]);
+  const output = (requests[1]!.input as Item[]).find(
+    (item) => item.type === 'function_call_output',
+  );
+  expect(JSON.parse(String(output!.output))).toEqual({
+    answered: true,
+    answers: [{ question: 'Which database?', answer: 'SQLite' }],
+  });
 });
 
 test('replays sessions saved with the old tool names under the new names', async () => {

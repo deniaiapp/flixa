@@ -61,6 +61,8 @@ export type ApprovalDecision =
 export interface ApprovalSubject {
   name: string;
   category: ToolCategory;
+  /** The tool is itself a question to the user: no mode asks before it. */
+  interactive?: boolean;
 }
 
 export function isApprovalMode(value: unknown): value is ApprovalMode {
@@ -77,6 +79,9 @@ export function needsApproval(
   input: Record<string, unknown>,
   mode: ApprovalMode | ApprovalPolicy,
 ): ApprovalDecision {
+  if (tool.interactive) {
+    return { action: "allow", reason: "The tool asks the user itself." };
+  }
   const action = resolveApprovalPolicy(mode)[tool.category];
 
   if (tool.category === "execute" && typeof input["command"] === "string") {

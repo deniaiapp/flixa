@@ -33,6 +33,7 @@ import {
   runPreToolUseHooks,
   type ToolGuards,
 } from "../agent-tools/guards.ts";
+import type { AskUser } from "@deniai/flixa-core";
 import {
   approvalNotification,
   findSubagent,
@@ -46,6 +47,7 @@ import {
 import {
   getToolApprovalRequest,
   getToolSafetyReviewRequest,
+  withAskUser,
   summarizeToolCall,
   type ToolApprovalRequest,
   type ToolSafetyReviewResult,
@@ -100,6 +102,8 @@ export interface SharedAgentRunOptions {
   guards?: ToolGuards;
   /** The user's MCP servers and their tools; connected to when omitted. */
   mcp?: McpFeatures;
+  /** How the agent's questions reach the user (`AskUserQuestion`); without it, no such tool. */
+  askUser?: AskUser;
   /** Offer the Task tool. Sub-agents run with this off so they cannot nest. */
   allowTask?: boolean;
   /** Restrict the offered tools to these names (used for sub-agents). */
@@ -427,7 +431,7 @@ export async function runSharedAgentTurn(
   const guards = options.guards ?? loadToolGuards(cwd());
   const allowTask = options.allowTask !== false;
   const mcp = options.mcp ?? (await loadMcpFeatures(cwd(), { signal: options.signal }));
-  const extraTools = mcp.tools;
+  const extraTools = withAskUser(mcp.tools, options.askUser);
   const toolContext: ToolExecutionContext = {
     workspaceRoot: cwd(),
     allowShell: options.planMode !== true,
