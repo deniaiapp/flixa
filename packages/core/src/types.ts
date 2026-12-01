@@ -38,6 +38,11 @@ export interface CommandResult {
   stderr: string;
   exitCode: number | null;
   timedOut: boolean;
+  /**
+   * Set when the command ran in the host's sandbox: what the agent should know when it
+   * failed (where it could write, and how to ask for a run outside of it).
+   */
+  sandboxNote?: string;
 }
 
 export interface RunCommandOptions {
@@ -46,6 +51,11 @@ export interface RunCommandOptions {
   signal?: AbortSignal;
   /** Receives every chunk of combined stdout/stderr as it arrives. */
   onOutput?: (chunk: string) => void;
+  /**
+   * Run outside the host's sandbox, when it has one. The approval policy asks the user
+   * about every such command, in every mode.
+   */
+  unsandboxed?: boolean;
 }
 
 export interface GrepOptions {
@@ -107,7 +117,10 @@ export interface ToolHost {
   /** Run a shell command in the workspace root. Rejects with an AbortError when aborted. */
   runCommand(options: RunCommandOptions): Promise<CommandResult>;
   /** Start a long-running command without waiting for it. Optional. */
-  startBackgroundCommand?(command: string): Promise<BackgroundCommandStart>;
+  startBackgroundCommand?(
+    command: string,
+    options?: { unsandboxed?: boolean },
+  ): Promise<BackgroundCommandStart>;
 }
 
 /** A change a tool made to one file, for diff views and change tracking. */

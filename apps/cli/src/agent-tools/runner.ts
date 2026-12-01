@@ -113,6 +113,11 @@ export interface ToolApprovalRequest {
   reason: string;
   summary: string;
   details: string[];
+  /**
+   * The command asks to run outside the user's sandbox. Asked in every mode, yolo too:
+   * whoever answers for the user must not say yes to it on their own.
+   */
+  escapesSandbox?: true;
 }
 
 const DEFAULT_AGENT_SYSTEM_PROMPT = [
@@ -450,6 +455,20 @@ export function getToolApprovalRequest(
       reason: "Tools of MCP servers require approval unless an allow rule covers them.",
       summary: summarizeToolCall(toolName, argumentsText),
       details: [`arguments: ${previewForDisplay(argumentsText, 400)}`],
+    };
+  }
+  if (toolName === "Bash" && parseToolArguments(argumentsText)["run_outside_sandbox"] === true) {
+    const escaping = parseToolArguments(argumentsText);
+    return {
+      toolName,
+      title: "Run outside the sandbox?",
+      reason: "The command asks to leave the sandbox, where it can change anything you can.",
+      summary: summarizeToolCall(toolName, argumentsText),
+      details: [
+        `model reason: ${previewForDisplay(getStringArgument(escaping, "reason"))}`,
+        `command: ${previewForDisplay(getStringArgument(escaping, "command"))}`,
+      ],
+      escapesSandbox: true,
     };
   }
   if (permission === "allow" || !isPromptableTool(toolName)) {

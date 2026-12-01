@@ -89,6 +89,10 @@ export function needsApproval(
     if (safety.level === "blocked") {
       return { action: "deny", reason: `Command blocked: ${safety.reason}.` };
     }
+    // The sandbox is the user's; leaving it is theirs to allow, whatever the mode.
+    if (input["run_outside_sandbox"] === true) {
+      return { action: "ask", reason: "The command asks to run outside the sandbox." };
+    }
     if (safety.level === "risky") {
       if (action === "review") {
         return {

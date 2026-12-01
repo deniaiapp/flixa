@@ -18,7 +18,12 @@ import { backgroundProcesses, createNodeToolHost, runProcess } from "@deniai/fli
 import type { FunctionToolDefinition } from "../flixa/api.ts";
 import { fetchWebPage } from "./web-fetch.ts";
 import { CheckpointStore } from "../checkpoints/store.ts";
-import { createTaskTool, skillTool, type SubagentRequest } from "@deniai/flixa-core/node";
+import {
+  createCommandSandbox,
+  createTaskTool,
+  skillTool,
+  type SubagentRequest,
+} from "@deniai/flixa-core/node";
 
 export type { SubagentRequest };
 
@@ -74,6 +79,8 @@ export function getToolHost(workspaceRoot: string): ToolHost {
       workspaceRoot: root,
       ripgrepPath: getRipgrepExecutable(),
       background: backgroundProcesses,
+      // The user's sandbox for shell commands, when they turned it on.
+      sandbox: createCommandSandbox(root),
     });
     hosts.set(root, host);
   }

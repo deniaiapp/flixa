@@ -22,6 +22,7 @@ export {
 } from "./mcp-config";
 export * from "./memory";
 export * from "./permissions";
+export * from "./sandbox";
 export { foldersDownTo, homeFolder, type SearchScope } from "./scope";
 export * from "./skills";
 export * from "./subagents";

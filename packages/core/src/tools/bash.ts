@@ -25,6 +25,11 @@ export const bashTool: AgentTool = {
         description:
           "Start the command in the background (dev servers, watchers) and return an id. Read its output with BashOutput and stop it with KillShell when those tools are available.",
       },
+      run_outside_sandbox: {
+        type: "boolean",
+        description:
+          "Only where commands run in a sandbox, and only after a command failed because of it: run this one outside the sandbox. The user is asked first, so say in reason what it needs to write or reach.",
+      },
       reason: {
         type: "string",
         description: "Why this command is needed and why it is safe to run.",
@@ -47,11 +52,12 @@ export const bashTool: AgentTool = {
       throw new Error(`Command blocked: ${safety.reason}.`);
     }
 
+    const unsandboxed = input["run_outside_sandbox"] === true;
     if (input["run_in_background"] === true) {
       if (!context.host.startBackgroundCommand) {
         throw new Error("Background commands are not supported in this client.");
       }
-      const started = await context.host.startBackgroundCommand(command);
+      const started = await context.host.startBackgroundCommand(command, { unsandboxed });
       return {
         ok: true,
         output: toJson({
@@ -74,6 +80,7 @@ export const bashTool: AgentTool = {
     const result = await context.host.runCommand({
       command,
       timeoutMs,
+      unsandboxed,
       signal: context.signal,
       onOutput: context.onOutput
         ? (chunk) => {
@@ -86,7 +93,15 @@ export const bashTool: AgentTool = {
 
     return {
       ok,
-      output: truncate(toJson({ ok, command, ...toCliShape(result) })),
+      output: truncate(
+        toJson({
+          ok,
+          command,
+          ...toCliShape(result),
+          // Only for a failure: what it ran in may be why.
+          ...(!ok && result.sandboxNote ? { sandbox: result.sandboxNote } : {}),
+        }),
+      ),
       summary: formatShellResultSummary(command, result.exitCode, result.timedOut, timeoutMs),
       displayOutput: [result.stdout, result.stderr].filter((part) => part.trim()).join("\n"),
     };

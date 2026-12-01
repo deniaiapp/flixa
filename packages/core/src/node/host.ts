@@ -14,6 +14,7 @@ import type {
 import { globToRegExp } from "../util";
 import { backgroundProcesses, type BackgroundProcessManager } from "./background";
 import { getShellInvocation, runProcess } from "./process";
+import { sandboxNote, type CommandSandbox } from "./sandbox";
 import { displayPathFor, grepWithJavaScript, toPortable, walkFiles } from "./walk";
 
 const SEARCH_TIMEOUT_MS = 30_000;
@@ -26,6 +27,11 @@ export interface NodeToolHostOptions {
   ripgrepPath?: string;
   /** Background shell registry; `false` disables `run_in_background`. Defaults to a shared one. */
   background?: BackgroundProcessManager | false;
+  /**
+   * The sandbox shell commands run in (`createCommandSandbox`); none when null or unset.
+   * File tools are not commands: they are held to the workspace by `resolvePath`.
+   */
+  sandbox?: CommandSandbox | null;
 }
 
 /** A ToolHost on node:fs and node:child_process, used by the CLI and the Zed agent. */
@@ -34,6 +40,7 @@ export function createNodeToolHost(options: NodeToolHostOptions): ToolHost {
   const roots = [workspaceRoot, ...(options.additionalRoots ?? []).map((root) => resolve(root))];
   const ripgrep = createRipgrepRunner(options.ripgrepPath ?? "rg");
   const background = options.background === undefined ? backgroundProcesses : options.background;
+  const sandbox = options.sandbox ?? null;
 
   const host: ToolHost = {
     workspaceRoot,
@@ -135,18 +142,29 @@ export function createNodeToolHost(options: NodeToolHostOptions): ToolHost {
     },
 
     async runCommand(runOptions) {
-      const { executable, executableArgs } = getShellInvocation(runOptions.command);
-      return runProcess(executable, executableArgs, {
+      const shell = getShellInvocation(runOptions.command);
+      const sandboxed = sandbox && !runOptions.unsandboxed;
+      const { executable, args, env } = sandboxed
+        ? sandbox.wrap(shell.executable, shell.executableArgs)
+        : { executable: shell.executable, args: shell.executableArgs, env: undefined };
+      const result = await runProcess(executable, args, {
         cwd: workspaceRoot,
         timeoutMs: runOptions.timeoutMs,
         signal: runOptions.signal,
         onOutput: runOptions.onOutput,
+        env,
       });
+      return sandboxed ? { ...result, sandboxNote: sandboxNote(sandbox) } : result;
     },
   };
 
   if (background) {
-    host.startBackgroundCommand = async (command) => background.start(command, workspaceRoot);
+    host.startBackgroundCommand = async (command, startOptions) =>
+      background.start(
+        command,
+        workspaceRoot,
+        sandbox && !startOptions?.unsandboxed ? sandbox : undefined,
+      );
   }
 
   // ripgrep prints paths the way they were passed; pass workspace paths relative so the

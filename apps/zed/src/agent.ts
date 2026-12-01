@@ -33,6 +33,7 @@ import {
 } from '@deniai/flixa-core';
 import {
   buildProjectContext,
+  createCommandSandbox,
   createNodeToolHost,
   loadAgentFeatures,
   loadCustomCommands,
@@ -639,6 +640,10 @@ export class FlixaAgent {
     return createNodeToolHost({
       workspaceRoot: session.cwd,
       additionalRoots: session.additionalDirectories,
+      // The user's sandbox for shell commands, when they turned it on.
+      sandbox: createCommandSandbox(session.cwd, {
+        additionalRoots: session.additionalDirectories,
+      }),
     });
   }
 

@@ -176,6 +176,126 @@ assert.equal(loadLatestSessionForCwd(root)?.id, newSession.id);
   ]);
 }
 
+// A tool of an MCP server asks in every mode but yolo, unless an allow rule names it.
+{
+  const { getToolApprovalRequest, getCliApprovalPolicy } =
+    await import("../src/agent-tools/runner.ts");
+  const { loadToolGuards } = await import("../src/agent-tools/guards.ts");
+  const call = ["mcp__github__create_issue", JSON.stringify({ title: "Bug" })] as const;
+  for (const mode of [{}, { autoMode: true }, { acceptEdits: true }, { planMode: true }]) {
+    const request = getToolApprovalRequest(...call, mode);
+    assert.equal(request?.title, "Approve MCP tool call?", JSON.stringify(mode));
+    assert.deepEqual(request?.details, ['arguments: {"title":"Bug"}']);
+    assert.equal(getCliApprovalPolicy(mode).mcp, "ask");
+  }
+  assert.equal(getToolApprovalRequest(...call, { yoloMode: true }), null);
+  assert.equal(getCliApprovalPolicy({ yoloMode: true }).mcp, "allow");
+
+  mkdirSync(join(home, ".flixa"), { recursive: true });
+  writeFileSync(
+    join(home, ".flixa", "settings.json"),
+    JSON.stringify({ permissions: { allow: ["mcp__github"] } }),
+  );
+  const guards = loadToolGuards(root);
+  assert.equal(getToolApprovalRequest(...call, { guards }), null);
+  assert.ok(getToolApprovalRequest("mcp__slack__post", "{}", { guards }));
+
+  // A web search asks like a web fetch: in the default and plan modes, reviewed in auto.
+  const search = ["WebSearch", JSON.stringify({ query: "hono streaming" })] as const;
+  for (const mode of [{}, { acceptEdits: true }, { planMode: true }]) {
+    const request = getToolApprovalRequest(...search, mode);
+    assert.equal(request?.title, "Approve web search?", JSON.stringify(mode));
+    assert.ok(request?.details.includes("query: hono streaming"));
+  }
+  assert.equal(getToolApprovalRequest(...search, { autoMode: true }), null);
+  assert.equal(getToolApprovalRequest(...search, { yoloMode: true }), null);
+  // A command that wants out of the sandbox is asked about in every mode, yolo too.
+  const escape = [
+    "Bash",
+    JSON.stringify({ command: "pnpm install", run_outside_sandbox: true, reason: "the store" }),
+  ] as const;
+  for (const mode of [{}, { autoMode: true }, { yoloMode: true }, { guards }]) {
+    const request = getToolApprovalRequest(...escape, mode);
+    assert.equal(request?.title, "Run outside the sandbox?", JSON.stringify(Object.keys(mode)));
+    assert.equal(request?.escapesSandbox, true);
+  }
+  assert.equal(
+    getToolApprovalRequest("Bash", JSON.stringify({ command: "pnpm test" }), { yoloMode: true }),
+    null,
+  );
+  const { getToolSafetyReviewRequest } = await import("../src/agent-tools/runner.ts");
+  assert.equal(
+    getToolSafetyReviewRequest(...search, { autoMode: true })?.title,
+    "Review web search safety",
+  );
+}
+
+// The agent's questions: what each key does in the chat's question list.
+{
+  const { startQuestionPrompt, stepQuestionPrompt, submitTypedAnswer, questionRows } =
+    await import("../src/ui/questions.ts");
+  const { getAgentToolDefinitions } = await import("../src/agent-tools/tools.ts");
+  const { withAskUser } = await import("../src/agent-tools/runner.ts");
+  type State = ReturnType<typeof startQuestionPrompt>;
+  const press = (state: State, ...keys: Array<Parameters<typeof stepQuestionPrompt>[1]>) => {
+    let step: ReturnType<typeof stepQuestionPrompt> = { kind: "asking", state };
+    for (const key of keys) {
+      assert.equal(step.kind, "asking");
+      step = stepQuestionPrompt((step as { state: State }).state, key);
+    }
+    return step;
+  };
+  const start = startQuestionPrompt([
+    {
+      question: "Which database?",
+      header: "Database",
+      options: [{ label: "Postgres" }, { label: "SQLite" }],
+      multiSelect: false,
+    },
+    {
+      question: "Which checks?",
+      header: "CI",
+      options: [{ label: "Lint" }, { label: "Tests" }, { label: "Build" }],
+      multiSelect: true,
+    },
+  ]);
+  assert.deepEqual(questionRows(start), ["Postgres", "SQLite", "Other (type your answer)"]);
+  // One choice, then several: ticked rows, and the highlighted one when none is ticked.
+  const second = press(start, "down", "enter");
+  assert.equal(second.kind, "asking");
+  const secondState = (second as { state: State }).state;
+  assert.deepEqual([secondState.index, secondState.answers], [1, [["SQLite"]]]);
+  assert.deepEqual(press(secondState, "space", "down", "down", "space", "enter"), {
+    kind: "answered",
+    answers: [["SQLite"], ["Lint", "Build"]],
+  });
+  assert.deepEqual(press(secondState, "down", "enter"), {
+    kind: "answered",
+    answers: [["SQLite"], ["Tests"]],
+  });
+  // The cursor wraps; "Other" opens the text field, and Escape leaves it before the questions.
+  const typing = press(start, "up", "enter");
+  assert.equal((typing as { state: State }).state.typing, true);
+  const typingState = (typing as { state: State }).state;
+  assert.deepEqual(stepQuestionPrompt(typingState, "escape").kind, "asking");
+  assert.deepEqual(submitTypedAnswer(typingState, "  ").kind, "asking");
+  const typed = submitTypedAnswer(typingState, " MySQL ");
+  assert.deepEqual((typed as { state: State }).state.answers, [["MySQL"]]);
+  // A typed answer goes with the other rows that were ticked.
+  const mixed = press(secondState, "space", "up", "space", "enter");
+  assert.deepEqual(submitTypedAnswer((mixed as { state: State }).state, "a smoke test"), {
+    kind: "answered",
+    answers: [["SQLite"], ["Lint", "a smoke test"]],
+  });
+  assert.deepEqual(press(start, "escape"), { kind: "dismissed" });
+
+  // The tool is offered only where a user can answer, and never to a sub-agent.
+  const names = (askUser?: Parameters<typeof withAskUser>[1]) =>
+    getAgentToolDefinitions({ extraTools: withAskUser([], askUser) }).map((tool) => tool.name);
+  assert.ok(names(async () => null).includes("AskUserQuestion"));
+  assert.ok(!names().includes("AskUserQuestion"));
+}
+
 console.log(
-  "CLI regression checks passed (paths, edits, model selection, session continuation, steering).",
+  "CLI regression checks passed (paths, edits, model selection, session continuation, steering, MCP approval, questions).",
 );

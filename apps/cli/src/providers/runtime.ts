@@ -485,7 +485,11 @@ export async function runSharedAgentTurn(
             return denied.output;
           }
 
-          if (!options.yoloMode) {
+          // Yolo answers every question but one: a command that wants out of the sandbox.
+          const escapesSandbox =
+            definition.name === "Bash" &&
+            (input as Record<string, unknown> | undefined)?.["run_outside_sandbox"] === true;
+          if (!options.yoloMode || escapesSandbox) {
             const safetyRequest = getToolSafetyReviewRequest(
               definition.name,
               argumentsText,

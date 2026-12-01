@@ -191,6 +191,90 @@ being opened, so:
 - Project-level `deny` and `ask` rules always apply, but project-level `allow`
   rules are ignored unless `FLIXA_TRUST_PROJECT_SETTINGS=1`.
 
+#### Sandbox for shell commands (Windows, experimental)
+
+With the sandbox on, a command the agent runs can read anything you can, but change
+(write, delete, rename) only the workspace, a temp folder of its own, and the folders you
+name. Turn it on in your own `~/.flixa/settings.json` (a project's settings cannot):
+
+```json
+{
+  "sandbox": {
+    "enabled": true,
+    "writePaths": ["D:\\caches\\pnpm-store"],
+    "network": "local"
+  }
+}
+```
+
+`network` is what a command may reach: `"allow"` (the default) everything, `"local"`
+this machine's own addresses only (dev servers, local databases), `"deny"` nothing. Any
+other value counts as `"deny"`. `local` and `deny` need network filters that an
+administrator installs once, from an elevated terminal:
+
+```sh
+flixa-sandbox net-install      # flixa-sandbox net-uninstall takes them away
+```
+
+Without them, commands do not run while `network` is `local` or `deny`.
+
+- Windows only for now, and the helper is not shipped yet: build
+  `native/sandbox-windows` and point `FLIXA_SANDBOX_HELPER` at `flixa-sandbox.exe`.
+  When the sandbox is on but cannot be had, commands do not run.
+- Reading is not restricted: it guards against a command damaging what is outside the
+  workspace. `local` and `deny` make it harder to send your files somewhere, but names
+  are still resolved (DNS), and with `local` a proxy on your machine is reachable.
+- The folders a command may change are labelled as low integrity, once; the label stays
+  until `flixa-sandbox revoke --write <dir>` takes it off.
+- Package installs, signed commits and global configuration need to write or reach
+  outside. The agent then asks to run that one command outside the sandbox, and you are
+  asked in every mode, yolo included (`--print` has nobody to ask, so it is refused).
+- File tools (`Write`, `Edit`) are not commands; they are held to the workspace as before.
+
+`native/sandbox-windows/README.md` says how it works and what it does not do.
+
+#### MCP servers
+
+The agent can use the tools of [MCP](https://modelcontextprotocol.io) servers. Define
+them under `mcpServers`, in the format Claude Code uses:
+
+```json
+{
+  "mcpServers": {
+    "github": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github"],
+      "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_TOKEN}" }
+    },
+    "docs": {
+      "type": "http",
+      "url": "https://mcp.example.com/mcp",
+      "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" }
+    }
+  }
+}
+```
+
+- Your own servers go in `~/.flixa/mcp.json`. The ones you added to Claude Code
+  (`~/.claude.json`, for every project or for this one) are read too.
+- A project's servers go in `.mcp.json` at its root (or `.flixa/mcp.json`). They
+  start only after you run `/mcp approve <server>` once, and ask again when their
+  definition changes; `FLIXA_TRUST_PROJECT_MCP=1` trusts them all.
+- `type` is `stdio` (a `command`, the default), `http` or `sse` (a `url`).
+  `${VAR}` and `${VAR:-default}` are filled in from your environment. A stdio
+  server gets a minimal environment plus its `env`, not your whole shell's.
+  Servers that need an OAuth sign-in are not supported yet; pass a token in
+  `headers`.
+- Tools are named `mcp__<server>__<tool>`. A call asks for your approval in every
+  mode but yolo. An allow rule lifts that: `"mcp__github"` for a whole server, or
+  `"mcp__github__list_issues"` for one tool. `deny` and `ask` rules and hook
+  matchers take the same names.
+- `/mcp` lists the servers and their tools, and `/mcp reconnect <server>` starts
+  one again. A server that failed to start is not retried until you do that or
+  change its definition. `MCP_TIMEOUT` (30 s) and `MCP_TOOL_TIMEOUT` (10 min) set
+  the limits, in milliseconds.
+- Text results reach the model; images and other binary content are not passed on.
+
 Run once without the interactive UI. Only the final answer goes to stdout, and
 tool progress goes to stderr, so the output is safe to pipe. Tools that need
 approval are denied unless you pass `--yolo`, `--auto`, or `--accept-edits`.

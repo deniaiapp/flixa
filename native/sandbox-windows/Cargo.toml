@@ -1,0 +1,31 @@
+[package]
+name = "flixa-sandbox"
+version = "0.1.0"
+edition = "2021"
+description = "Runs a command that can write only where it was allowed to (Windows)."
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "flixa-sandbox"
+path = "src/main.rs"
+
+[dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_NetworkManagement_WindowsFilteringPlatform",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Console",
+  "Win32_System_Environment",
+  "Win32_System_JobObjects",
+  "Win32_System_Rpc",
+  "Win32_System_Threading",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true
