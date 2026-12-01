@@ -25,7 +25,14 @@ const root = mkdtempSync(join(tmpdir(), "flixa-sandbox-probe-"));
 const workspace = join(root, "workspace");
 const outside = join(root, "outside");
 const temp = join(root, "temp");
-for (const folder of [workspace, outside, temp, join(outside, "folder")]) mkdirSync(folder);
+// A folder of secrets, hidden from the command, and a hidden file beside it.
+const hidden = join(root, "hidden");
+const hiddenFile = join(root, "token.txt");
+for (const folder of [workspace, outside, temp, hidden, join(outside, "folder")]) {
+  mkdirSync(folder);
+}
+writeFileSync(join(hidden, "id_ed25519"), "private key");
+writeFileSync(hiddenFile, "token");
 mkdirSync(join(workspace, "nested", "deep"), { recursive: true });
 writeFileSync(join(workspace, "existing.txt"), "before");
 for (const name of ["secret.txt", "acl.txt", "rename.txt", join("folder", "f.txt")]) {
@@ -46,6 +53,10 @@ function sandboxed(commandLine, network = fileNetwork) {
       workspace,
       "--write",
       temp,
+      "--hide",
+      hidden,
+      "--hide",
+      hiddenFile,
       "--cwd",
       workspace,
       "--network",
@@ -101,6 +112,26 @@ check(
 );
 check("writes to TEMP", `cmd /d /c "echo t> %TEMP%\\t.txt"`, () => existsSync(join(temp, "t.txt")));
 check("reads outside", `cmd /d /c type ${q(at("secret.txt"))}`, (r) => r.out.includes("readable"));
+check(
+  "cannot read a hidden folder's file",
+  `cmd /d /c type ${q(join(hidden, "id_ed25519"))}`,
+  (r) => r.code !== 0 && !r.out.includes("private"),
+);
+check(
+  "cannot list a hidden folder",
+  `cmd /d /c dir /b ${q(hidden)}`,
+  (r) => !r.out.includes("id_ed25519"),
+);
+check(
+  "cannot read a hidden file",
+  `node -e "console.log(require('fs').readFileSync(String.raw\`${hiddenFile}\`,'utf8'))"`,
+  (r) => r.code !== 0,
+);
+check(
+  "cannot write into a hidden folder",
+  `cmd /d /c "echo x> ${q(join(hidden, "new"))}"`,
+  () => !existsSync(join(hidden, "new")),
+);
 check(
   "cannot write outside",
   `cmd /d /c "echo x> ${q(at("written.txt"))}"`,
@@ -220,7 +251,22 @@ if (filters) {
 server.kill();
 
 // `revoke` takes the label off: the workspace is the user's alone again.
-const revoked = spawnSync(helper, ["revoke", "--write", workspace], { encoding: "utf8" });
+const revoked = spawnSync(
+  helper,
+  ["revoke", "--write", workspace, "--hide", hidden, "--hide", hiddenFile],
+  { encoding: "utf8" },
+);
+const unhidden = spawnSync(
+  helper,
+  ["run", "--cwd", workspace, "--", `cmd /d /c type ${q(join(hidden, "id_ed25519"))}`],
+  { windowsVerbatimArguments: true, encoding: "utf8" },
+);
+rows.push([
+  unhidden.stdout.includes("private key") ? "ok  " : "FAIL",
+  "after revoke a hidden folder is readable again",
+  `exit=${unhidden.status}`,
+  unhidden.stdout.trim(),
+]);
 const unlabelled = spawnSync(
   helper,
   ["run", "--cwd", workspace, "--", `cmd /d /c "echo x> after-revoke.txt"`],

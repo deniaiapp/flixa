@@ -10,6 +10,7 @@ import { BackgroundProcessManager } from "./background";
 import { createNodeToolHost } from "./host";
 import {
   createCommandSandbox,
+  defaultHiddenPaths,
   loadSandboxSettings,
   sandboxNote,
   type SandboxNetwork,
@@ -52,6 +53,8 @@ describe("sandbox settings", () => {
       enabled: false,
       writePaths: [],
       network: "allow",
+      hidePaths: [],
+      hideDefaults: true,
     });
     expect(createCommandSandbox(workspace, { scope })).toBeNull();
 
@@ -64,6 +67,8 @@ describe("sandbox settings", () => {
       enabled: true,
       writePaths: [outside],
       network: "allow",
+      hidePaths: [],
+      hideDefaults: true,
     });
 
     // A project cannot turn the sandbox on or off, or widen it.
@@ -94,7 +99,13 @@ describe("sandbox settings", () => {
       const { workspace } = folders();
       // Any program that fails `net-status` stands in for a helper without the filters.
       const sandbox = createCommandSandbox(workspace, {
-        settings: { enabled: true, writePaths: [], network: "deny" },
+        settings: {
+          enabled: true,
+          writePaths: [],
+          network: "deny",
+          hidePaths: [],
+          hideDefaults: false,
+        },
         helperPath: process.execPath,
       });
       expect(() => sandbox?.wrap("pwsh", ["-Command", "1"])).toThrow(
@@ -107,7 +118,13 @@ describe("sandbox settings", () => {
     const { workspace, outside, root, scope } = folders();
     const sandbox = createCommandSandbox(workspace, {
       scope,
-      settings: { enabled: true, writePaths: [outside], network: "allow" },
+      settings: {
+        enabled: true,
+        writePaths: [outside],
+        network: "allow",
+        hidePaths: [],
+        hideDefaults: false,
+      },
       additionalRoots: [join(root, "other")],
       helperPath: join(root, "no-helper.exe"),
     });
@@ -119,10 +136,51 @@ describe("sandbox settings", () => {
     ]);
   });
 
+  test("the user's secrets are hidden unless they say otherwise, and never what may be changed", () => {
+    const { home, workspace, settings, scope } = folders();
+    for (const secret of [".ssh", ".aws", ".flixa", join("AppData", "Roaming", "GitHub CLI")]) {
+      mkdirSync(join(home, secret), { recursive: true });
+    }
+    writeFileSync(join(home, ".npmrc"), "//registry.npmjs.org/:_authToken=x");
+    const extra = join(home, "keys.txt");
+    writeFileSync(extra, "x");
+
+    settings({ sandbox: { enabled: true, hidePaths: [extra, "relative"] } });
+    expect(loadSandboxSettings(scope)).toMatchObject({ hidePaths: [extra], hideDefaults: true });
+    const sandbox = createCommandSandbox(workspace, { scope });
+    // The ones that exist, defaults first; .flixa is the user's settings folder here.
+    expect(sandbox?.hiddenPaths).toEqual([
+      join(home, ".ssh"),
+      join(home, ".aws"),
+      join(home, ".npmrc"),
+      join(home, "AppData", "Roaming", "GitHub CLI"),
+      join(home, ".flixa"),
+      extra,
+    ]);
+    expect(defaultHiddenPaths(home)).toContain(
+      join(home, "AppData", "Local", "Microsoft", "Edge", "User Data"),
+    );
+
+    // A folder the user lets commands change is not hidden, nor what holds it.
+    settings({ sandbox: { enabled: true, writePaths: [join(home, ".aws", "cli", "cache")] } });
+    expect(createCommandSandbox(workspace, { scope })?.hiddenPaths).not.toContain(
+      join(home, ".aws"),
+    );
+
+    settings({ sandbox: { enabled: true, hideDefaults: false, hidePaths: [extra] } });
+    expect(createCommandSandbox(workspace, { scope })?.hiddenPaths).toEqual([extra]);
+  });
+
   test("on but not to be had: commands do not run", async () => {
     const { workspace, root } = folders();
     const sandbox = createCommandSandbox(workspace, {
-      settings: { enabled: true, writePaths: [], network: "allow" },
+      settings: {
+        enabled: true,
+        writePaths: [],
+        network: "allow",
+        hidePaths: [],
+        hideDefaults: false,
+      },
       helperPath: join(root, "no-helper.exe"),
     });
     expect(() => sandbox?.wrap("pwsh", ["-Command", "1"])).toThrow(
@@ -157,8 +215,18 @@ describe("sandbox settings", () => {
 describe.skipIf(!hasHelper)("sandboxed commands (Windows)", { timeout: 60_000 }, () => {
   function setup(network: SandboxNetwork = "allow") {
     const made = folders();
+    // A secret of the test's own: the real user's are not touched.
+    const secret = join(made.outside, "secret");
+    mkdirSync(secret);
+    writeFileSync(join(secret, "key"), "private");
     const sandbox = createCommandSandbox(made.workspace, {
-      settings: { enabled: true, writePaths: [], network },
+      settings: {
+        enabled: true,
+        writePaths: [],
+        network,
+        hidePaths: [secret],
+        hideDefaults: false,
+      },
       helperPath: HELPER,
     });
     const background = new BackgroundProcessManager();
@@ -168,7 +236,7 @@ describe.skipIf(!hasHelper)("sandboxed commands (Windows)", { timeout: 60_000 },
     // A command that succeeds has no note; this is what a failed one would say.
     const note = (result: { sandboxNote?: string }) =>
       result.sandboxNote ?? (sandbox ? sandboxNote(sandbox) : "");
-    return { ...made, host, run, background, sandboxNote: note };
+    return { ...made, secret, host, run, background, sandboxNote: note };
   }
 
   test("a command changes the workspace and its temp folder, and reads what is outside", async () => {
@@ -189,7 +257,25 @@ describe.skipIf(!hasHelper)("sandboxed commands (Windows)", { timeout: 60_000 },
     expect(result.stdout).toContain("from outside");
     expect(readFileSync(join(workspace, "made.txt"), "utf-8")).toContain("made");
     expect(existsSync(join(workspace, "src", "old.txt"))).toBe(false);
-    expect(result.sandboxNote).toContain("can read anything, but change only");
+    expect(result.sandboxNote).toContain("and change only");
+  });
+
+  test("a hidden folder cannot be read or listed, and the note says so", async () => {
+    const { secret, outside, run, sandboxNote: note } = setup();
+    writeFileSync(join(outside, "plain.txt"), "plain");
+    const read = await run(`Get-Content '${join(secret, "key")}' -ErrorAction Stop`);
+    expect(read.exitCode).toBe(1);
+    expect(read.stdout).not.toContain("private");
+    expect((await run(`Get-ChildItem '${secret}' -ErrorAction Stop`)).exitCode).toBe(1);
+    // A file made in it later is hidden too.
+    writeFileSync(join(secret, "later"), "later");
+    expect((await run(`Get-Content '${join(secret, "later")}' -ErrorAction Stop`)).exitCode).toBe(
+      1,
+    );
+    expect((await run(`Get-Content '${join(outside, "plain.txt")}'`)).stdout).toContain("plain");
+    expect(note(read)).toContain(`the user's secrets (${secret})`);
+    // The user reads it as before.
+    expect(readFileSync(join(secret, "key"), "utf-8")).toBe("private");
   });
 
   test("nothing outside can be written, deleted or renamed", async () => {

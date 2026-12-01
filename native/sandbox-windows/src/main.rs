@@ -2,10 +2,10 @@
 //! delete only where it was allowed to.
 //!
 //! ```text
-//! flixa-sandbox grant  --write <dir> [--write <dir>...]
-//! flixa-sandbox revoke --write <dir> [--write <dir>...]
-//! flixa-sandbox run    [--write <dir>...] [--cwd <dir>] [--network allow|local|deny]
-//!                       -- <command line>
+//! flixa-sandbox grant  [--write <dir>...] [--hide <path>...]
+//! flixa-sandbox revoke [--write <dir>...] [--hide <path>...]
+//! flixa-sandbox run    [--write <dir>...] [--hide <path>...] [--cwd <dir>]
+//!                       [--network allow|local|deny] -- <command line>
 //! flixa-sandbox net-install [--user-sid <sid>]     (administrator)
 //! flixa-sandbox net-uninstall                      (administrator)
 //! flixa-sandbox net-status  [--user-sid <sid>]
@@ -19,9 +19,13 @@
 //! low, with a label their content inherits, so those and nothing else can be changed.
 //! `revoke` takes the label off again.
 //!
-//! The command and everything it starts are in a job that ends with this process.
+//! Reading is restricted only where it is asked to be: `grant --hide` labels a folder (and
+//! what is in it, now and later) or a file as medium with "no read up", so that nothing
+//! below medium reads it either. That is for the user's secrets: keys, tokens, browser
+//! profiles. Everything else the user can read, the command can read.
 //!
-//! Not restricted: reading. No administrator rights are needed to run a command.
+//! The command and everything it starts are in a job that ends with this process. No
+//! administrator rights are needed to run a command.
 //!
 //! The network is restricted with `--network local` (this machine's own addresses only)
 //! or `--network deny` (nothing), once an administrator has installed the filters that
@@ -79,8 +83,10 @@ const EXIT_NOT_INSTALLED: i32 = 3;
 
 /// The low integrity level, as a SID.
 const LOW_INTEGRITY_SID: &str = "S-1-16-4096";
-/// A low mandatory label that a folder's content inherits, refusing writes from below.
-const LOW_LABEL_SDDL: &str = "S:(ML;OICI;NW;;;LW)";
+/// The medium integrity level, as a SID: the user's own.
+const MEDIUM_INTEGRITY_SID: &str = "S-1-16-8192";
+const SYSTEM_MANDATORY_LABEL_NO_WRITE_UP: u32 = 0x1;
+const SYSTEM_MANDATORY_LABEL_NO_READ_UP: u32 = 0x2;
 const SE_GROUP_INTEGRITY: u32 = 0x20;
 const SYSTEM_MANDATORY_LABEL_ACE_TYPE: u8 = 0x11;
 const OBJECT_INHERIT_ACE: u8 = 0x1;
@@ -98,10 +104,10 @@ fn last_error(what: &str) -> ! {
 
 fn usage(problem: &str) -> ! {
     eprintln!("flixa-sandbox: {problem}");
-    eprintln!("usage: flixa-sandbox grant --write <dir>...");
-    eprintln!("       flixa-sandbox revoke --write <dir>...");
+    eprintln!("usage: flixa-sandbox grant [--write <dir>...] [--hide <path>...]");
+    eprintln!("       flixa-sandbox revoke [--write <dir>...] [--hide <path>...]");
     eprintln!(
-        "       flixa-sandbox run [--write <dir>...] [--cwd <dir>] [--network allow|local|deny] -- <command line>"
+        "       flixa-sandbox run [--write <dir>...] [--hide <path>...] [--cwd <dir>] [--network allow|local|deny] -- <command line>"
     );
     eprintln!("       flixa-sandbox net-install [--user-sid <sid>]");
     eprintln!("       flixa-sandbox net-uninstall");
@@ -116,6 +122,8 @@ pub(crate) fn wide(text: &OsStr) -> Vec<u16> {
 struct Options {
     command: String,
     write: Vec<OsString>,
+    /// Folders and files a sandboxed command may not read.
+    hide: Vec<OsString>,
     cwd: Option<OsString>,
     /// `run`: what the command may reach on the network.
     network: Network,
@@ -138,6 +146,7 @@ fn parse_options() -> Options {
     let mut options = Options {
         command,
         write: Vec::new(),
+        hide: Vec::new(),
         cwd: None,
         network: Network::Allow,
         user_sid: None,
@@ -149,6 +158,7 @@ fn parse_options() -> Options {
         };
         match arg.to_str() {
             Some("--write") => options.write.push(value("--write")),
+            Some("--hide") => options.hide.push(value("--hide")),
             Some("--cwd") => options.cwd = Some(value("--cwd")),
             Some("--network") => {
                 let text = value("--network");
@@ -216,12 +226,56 @@ fn sid(text: &str) -> PSID {
     sid
 }
 
-/// True when the folder itself (not by inheritance alone) is labelled low for itself and
-/// for what is in it: the label `grant` sets.
-unsafe fn has_low_label(sacl: *const ACL, low: PSID) -> bool {
+/// A label `grant` sets.
+#[derive(Clone, Copy)]
+enum Label {
+    /// Low, refusing writes from below (nothing is below low): what a sandboxed command
+    /// may change.
+    Writable,
+    /// Medium, refusing reads and writes from below: what a sandboxed command may not
+    /// even read.
+    Hidden,
+}
+
+impl Label {
+    fn level(self) -> &'static str {
+        match self {
+            Label::Writable => LOW_INTEGRITY_SID,
+            Label::Hidden => MEDIUM_INTEGRITY_SID,
+        }
+    }
+
+    fn policy(self) -> u32 {
+        match self {
+            Label::Writable => SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
+            Label::Hidden => SYSTEM_MANDATORY_LABEL_NO_WRITE_UP | SYSTEM_MANDATORY_LABEL_NO_READ_UP,
+        }
+    }
+
+    /// A folder's label is inherited by what is in it, now and later; a file has its own.
+    fn sddl(self, folder: bool) -> &'static str {
+        match (self, folder) {
+            (Label::Writable, _) => "S:(ML;OICI;NW;;;LW)",
+            (Label::Hidden, true) => "S:(ML;OICI;NRNW;;;ME)",
+            (Label::Hidden, false) => "S:(ML;;NRNW;;;ME)",
+        }
+    }
+
+    fn what(self) -> &'static str {
+        match self {
+            Label::Writable => "writable",
+            Label::Hidden => "hidden",
+        }
+    }
+}
+
+/// True when the object itself (not by inheritance alone) has the label, for what is in
+/// it too when it is a folder.
+unsafe fn has_label(sacl: *const ACL, kind: Label, folder: bool) -> bool {
     if sacl.is_null() {
         return false;
     }
+    let level = sid(kind.level());
     for index in 0..u32::from((*sacl).AceCount) {
         let mut ace: *mut core::ffi::c_void = null_mut();
         if GetAce(sacl, index, &mut ace) == 0 {
@@ -232,8 +286,9 @@ unsafe fn has_low_label(sacl: *const ACL, low: PSID) -> bool {
         let inherits = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
         if header.AceType == SYSTEM_MANDATORY_LABEL_ACE_TYPE
             && header.AceFlags & INHERIT_ONLY_ACE == 0
-            && header.AceFlags & inherits == inherits
-            && EqualSid(std::ptr::addr_of_mut!((*label).SidStart).cast(), low) != 0
+            && (!folder || header.AceFlags & inherits == inherits)
+            && (*label).Mask & kind.policy() == kind.policy()
+            && EqualSid(std::ptr::addr_of_mut!((*label).SidStart).cast(), level) != 0
         {
             return true;
         }
@@ -241,11 +296,12 @@ unsafe fn has_low_label(sacl: *const ACL, low: PSID) -> bool {
     false
 }
 
-/// Label the folder and everything in it, now and later, as low integrity: what a
-/// sandboxed command may change. Done once: a folder that has the label is left alone,
-/// since setting it again walks all of a large tree.
-fn grant(path: &OsStr, low: PSID) {
+/// Label the folder and everything in it, now and later (or the file), as `kind`. Done
+/// once: what has the label is left alone, since setting it again walks all of a large
+/// tree.
+fn grant(path: &OsStr, kind: Label) {
     let name = wide(path);
+    let folder = std::fs::metadata(path).is_ok_and(|found| found.is_dir());
     let mut current: *mut ACL = null_mut();
     let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
     let found = unsafe {
@@ -269,7 +325,7 @@ fn grant(path: &OsStr, low: PSID) {
             found,
         );
     }
-    let labelled = unsafe { has_low_label(current, low) };
+    let labelled = unsafe { has_label(current, kind, folder) };
     unsafe { LocalFree(descriptor) };
     if labelled {
         return;
@@ -280,14 +336,14 @@ fn grant(path: &OsStr, low: PSID) {
     let (mut present, mut defaulted) = (0, 0);
     unsafe {
         if ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            wide(OsStr::new(LOW_LABEL_SDDL)).as_ptr(),
+            wide(OsStr::new(kind.sddl(folder))).as_ptr(),
             SDDL_REVISION_1,
             &mut label,
             null_mut(),
         ) == 0
             || GetSecurityDescriptorSacl(label, &mut present, &mut sacl, &mut defaulted) == 0
         {
-            last_error("cannot build the low integrity label");
+            last_error("cannot build the integrity label");
         }
     }
     let written = unsafe {
@@ -304,14 +360,14 @@ fn grant(path: &OsStr, low: PSID) {
     unsafe { LocalFree(label) };
     if written != ERROR_SUCCESS {
         fail(
-            &format!("cannot label {} as writable", path.to_string_lossy()),
+            &format!("cannot label {} as {}", path.to_string_lossy(), kind.what()),
             written,
         );
     }
 }
 
-/// Take the label off the folder and what inherited it: they are the user's as before,
-/// and no sandboxed command can change them.
+/// Take the label off the folder (or file) and what inherited it: they are the user's as
+/// before, which a sandboxed command can read but not change.
 fn revoke(path: &OsStr) {
     let name = wide(path);
     // A label list with nothing in it: the folder has no label of its own again.
@@ -526,19 +582,22 @@ fn main() {
         }
         _ => {}
     }
-    if options.command != "run" && options.write.is_empty() {
-        usage("grant and revoke need at least one --write <dir>");
+    if options.command != "run" && options.write.is_empty() && options.hide.is_empty() {
+        usage("grant and revoke need a --write <dir> or a --hide <path>");
     }
     if options.command == "revoke" {
-        for folder in &options.write {
-            revoke(folder);
+        for path in options.write.iter().chain(&options.hide) {
+            revoke(path);
         }
         return;
     }
-    let low = sid(LOW_INTEGRITY_SID);
     for folder in &options.write {
-        grant(folder, low);
+        grant(folder, Label::Writable);
     }
+    for path in &options.hide {
+        grant(path, Label::Hidden);
+    }
+    let low = sid(LOW_INTEGRITY_SID);
     if options.command == "run" {
         let command_line = child_command_line();
         // Fail closed: without the filters a command that may not reach the network

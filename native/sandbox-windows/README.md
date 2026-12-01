@@ -1,14 +1,15 @@
 # flixa-sandbox (Windows)
 
 The helper behind the sandbox for the agent's shell commands on Windows
-(`packages/core/src/node/sandbox.ts`). A command it runs can read what you can read, but
-change (write, delete, rename, change permissions) only the folders it was allowed to,
-and reach on the network only what it was allowed to.
+(`packages/core/src/node/sandbox.ts`). A command it runs can read what you can read but
+the secrets it was told to keep from it, change (write, delete, rename, change
+permissions) only the folders it was allowed to, and reach on the network only what it
+was allowed to.
 
 ```text
-flixa-sandbox grant  --write <dir> [--write <dir>...]
-flixa-sandbox revoke --write <dir> [--write <dir>...]
-flixa-sandbox run    [--write <dir>...] [--cwd <dir>] [--network allow|local|deny] -- <command line>
+flixa-sandbox grant  [--write <dir>...] [--hide <path>...]
+flixa-sandbox revoke [--write <dir>...] [--hide <path>...]
+flixa-sandbox run    [--write <dir>...] [--hide <path>...] [--cwd <dir>] [--network allow|local|deny] -- <command line>
 flixa-sandbox net-install [--user-sid <sid>]     # as administrator
 flixa-sandbox net-uninstall                      # as administrator
 flixa-sandbox net-status  [--user-sid <sid>]
@@ -34,6 +35,21 @@ No administrator rights are needed for this, and nothing is installed.
 
 A write-restricted token was tried first and dropped: Windows does not count deleting as
 writing for such a token, so a sandboxed command could delete any file of yours.
+
+### Secrets
+
+`grant --hide` labels a folder (with a label its content inherits, now and later) or a
+file as medium with **no read up**: a process below medium can neither read nor list it.
+You read it as before, and so do your programs, which run at medium. `revoke --hide`
+takes the label off.
+
+`packages/core` hides your keys and tokens this way by default (`~/.ssh`, `~/.aws`,
+`~/.npmrc`, `~/.flixa`, the profiles of Chromium browsers and more; see
+`defaultHiddenPaths`). Edge keeps working with its profile labelled: its own sandboxed
+processes do not read the profile (checked with a profile of its own, cookies kept across
+restarts). Firefox is not on the list, since its sandboxed content processes read parts
+of its profile. npm and pnpm run with `~/.npmrc` hidden (pnpm warns that it cannot read
+it).
 
 ### Network
 
@@ -74,16 +90,22 @@ administrator rights).
 
 ## What it does not do
 
-- **Reading is not restricted.** A command can read your SSH keys. With the network
-  allowed it can send them somewhere; with `local` or `deny` it has fewer ways to (see
-  below), but the sandbox is built to keep a command from damaging what is outside the
-  workspace, not to keep secrets in.
+- **Reading is restricted only where you hide something.** A secret that is not on the
+  list (a `.env` in another project, a key file somewhere else) can be read, and with
+  the network allowed sent somewhere. The sandbox is built to keep a command from
+  damaging what is outside the workspace; hiding and the network filters narrow what it
+  can take, but do not make a wall.
+- **A hidden file that a program replaces** (writes a new file and renames it over the
+  old one, as git does with `~/.git-credentials`) loses its label until the next
+  `grant`; a hidden folder keeps its label for what is made in it. `packages/core` labels
+  again with a sandbox's first command.
 - **It is not a wall against code written to get out.** Integrity levels are a boundary
   Windows enforces, but the command still runs as you. Treat it as a guard against an
   agent's mistakes.
 - **A label stays** on a folder until `revoke` takes it off, and while it is there any
-  low-integrity program of yours may change the folder, not only this sandbox. The first
-  label walks the tree once (about a second for 10,000 files); after that it is found and
+  low-integrity program of yours may change the folder (or, for a hidden one, may not
+  read it), not only this sandbox. The first label walks the tree once (about a second
+  for 10,000 files; a browser profile has tens of thousands); after that it is found and
   left alone.
 
 What the network filters do not cover:
@@ -123,7 +145,8 @@ cargo build --release          # target/release/flixa-sandbox.exe
 node probe.mjs                 # what a sandboxed command can and cannot do, on this machine
 ```
 
-`probe.mjs` works in a folder of its own under the temp folder and removes it. With the
+`probe.mjs` works in a folder of its own under the temp folder and removes it; its hidden
+folder and file are its own, not yours. With the
 network filters installed it also checks `local` and `deny`, and runs its file checks
 with `--network deny`, which shows that the groups it switches off change nothing for
 files; without them it checks that `deny` refuses to run. The tests of `packages/core`
