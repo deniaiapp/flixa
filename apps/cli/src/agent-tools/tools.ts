@@ -7,7 +7,6 @@ import {
   getOptionalInteger,
   getOptionalString,
   getRequiredString,
-  MAX_READ_CHARS,
   parseToolArguments,
   toFunctionToolDefinition,
   truncate,

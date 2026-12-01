@@ -65,7 +65,7 @@ jobs:
 
       - name: Setup pnpm
         if: inputs.check
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
 
       - name: Setup Node
         if: inputs.check

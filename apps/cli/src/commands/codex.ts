@@ -54,7 +54,7 @@ function upsertFlixaSection(content: string, section: string): string {
   return content.slice(0, idx) + section + "\n" + content.slice(end);
 }
 
-const MODEL_PROVIDER_LINE = /^model_provider[ 	]*=[ 	]*(.*?)[ 	]*$/m;
+const MODEL_PROVIDER_LINE = /^model_provider[ \t]*=[ \t]*(.*?)[ \t]*$/m;
 
 /** Split TOML into the top-level key region (before the first table) and the rest. */
 function splitTopLevel(content: string): { top: string; rest: string } {
