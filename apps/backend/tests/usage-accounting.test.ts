@@ -24,7 +24,6 @@ const { pglite: db } = await createFlixaTestDb();
 let app: Hono;
 let activeAuth: AgentAuthContext;
 const oldAsync = process.env.FLIXA_USAGE_FINALIZE_ASYNC;
-const oldProviderKey = process.env.OPENROUTER_API_KEY;
 const oldDeniKey = process.env.DENI_AI_API_KEY;
 
 before(
@@ -65,7 +64,6 @@ before(
 
 beforeEach(async () => {
   process.env.FLIXA_USAGE_FINALIZE_ASYNC = "false";
-  process.env.OPENROUTER_API_KEY = "local-test-key";
   process.env.DENI_AI_API_KEY = "deni_local_test_key";
   await db.exec("TRUNCATE usage_quota, flixa.usage_reservation, product_usage");
 });
@@ -75,8 +73,6 @@ after(async () => {
   validateAgentAuth.mock.restore();
   if (oldAsync === undefined) delete process.env.FLIXA_USAGE_FINALIZE_ASYNC;
   else process.env.FLIXA_USAGE_FINALIZE_ASYNC = oldAsync;
-  if (oldProviderKey === undefined) delete process.env.OPENROUTER_API_KEY;
-  else process.env.OPENROUTER_API_KEY = oldProviderKey;
   if (oldDeniKey === undefined) delete process.env.DENI_AI_API_KEY;
   else process.env.DENI_AI_API_KEY = oldDeniKey;
   await db.close();
@@ -548,14 +544,14 @@ describe("every route goes through Deni AI API", () => {
       assert.equal(sent[0]!.headers.get("authorization"), "Bearer deni_local_test_key");
       assert.equal(sent[0]!.headers.get("anthropic-beta"), "interleaved-thinking-2025-05-14");
       assert.equal(sent[0]!.body.model, "anthropic/claude-sonnet-5.5");
-      // Deni AI API chooses OpenRouter's provider itself.
-      assert.equal(sent[0]!.body.provider, undefined);
+      // Automatic prompt caching for Claude.
+      assert.notEqual(sent[0]!.body.cache_control, undefined);
     } finally {
       spy.mock.restore();
     }
   });
 
-  test("chat completions, with the effort in the form each upstream takes", async () => {
+  test("chat completions, with the effort as reasoning_effort", async () => {
     const { sent, spy } = capture(() =>
       Response.json({
         id: "chatcmpl_1",
@@ -569,37 +565,26 @@ describe("every route goes through Deni AI API", () => {
       }),
     );
     try {
-      for (const model of ["anthropic/claude-sonnet-5.5", "openai/gpt-6-luna"]) {
-        const response = await app.request("/v1/agent/chat/completions", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            model,
-            messages: [{ role: "user", content: "hi" }],
-            reasoning_effort: "high",
-          }),
-        });
-        assert.equal(response.status, 200, model);
-      }
-      assert.deepEqual(
-        sent.map((s) => s.url),
-        [
-          "https://api.deniai.app/v1/chat/completions",
-          "https://api.deniai.app/v1/chat/completions",
-        ],
-      );
-      // Claude: OpenRouter's form, and a prompt-cache mark; GPT: OpenAI's own form.
-      assert.deepEqual(sent[0]!.body.reasoning, { effort: "high" });
-      assert.equal(sent[0]!.body.reasoning_effort, undefined);
-      assert.notEqual(sent[0]!.body.cache_control, undefined);
-      assert.equal(sent[1]!.body.reasoning_effort, "high");
-      assert.equal(sent[1]!.body.reasoning, undefined);
+      const response = await app.request("/v1/agent/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: "openai/gpt-6-luna",
+          messages: [{ role: "user", content: "hi" }],
+          reasoning_effort: "high",
+        }),
+      });
+      assert.equal(response.status, 200);
+      assert.equal(sent[0]!.url, "https://api.deniai.app/v1/chat/completions");
+      assert.equal(sent[0]!.body.reasoning_effort, "high");
+      assert.equal(sent[0]!.body.reasoning, undefined);
+      assert.equal(sent[0]!.body.cache_control, undefined);
     } finally {
       spy.mock.restore();
     }
   });
 
-  test("compaction, for Claude too", async () => {
+  test("compaction", async () => {
     const { sent, spy } = capture(() =>
       Response.json({ id: "resp_1", object: "response.compaction", output: [], usage: {} }),
     );
@@ -607,13 +592,77 @@ describe("every route goes through Deni AI API", () => {
       const response = await app.request("/v1/agent/responses/compact", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ model: "anthropic/claude-opus-5.5", input: "a long history" }),
+        body: JSON.stringify({ model: "openai/gpt-6.2-sol", input: "a long history" }),
       });
       assert.equal(response.status, 200);
       assert.equal(sent[0]!.url, "https://api.deniai.app/v1/responses/compact");
-      assert.equal(sent[0]!.body.model, "anthropic/claude-opus-5.5");
+      assert.equal(sent[0]!.body.model, "openai/gpt-6.2-sol");
     } finally {
       spy.mock.restore();
     }
   });
+
+  for (const [path, model, body] of [
+    [
+      "/v1/agent/chat/completions",
+      "anthropic/claude-sonnet-5.5",
+      { messages: [{ role: "user", content: "hi" }] },
+    ],
+    [
+      "/v1/agent/chat/completions",
+      "claude-haiku-5-5",
+      { messages: [{ role: "user", content: "hi" }] },
+    ],
+    ["/v1/agent/responses", "anthropic/claude-opus-5.5", { input: "hi" }],
+    ["/v1/agent/responses/compact", "anthropic/claude-opus-5.5", { input: "a long history" }],
+  ] as const) {
+    test(`Claude is refused on ${path} (${model}): it is served on /v1/messages`, async () => {
+      const { sent, spy } = capture(() => Response.json({}));
+      try {
+        const response = await app.request(path, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ model, ...body }),
+        });
+        assert.equal(response.status, 400);
+        const payload = (await response.json()) as {
+          error: { type: string; code: string; param: string; message: string };
+        };
+        assert.equal(payload.error.type, "invalid_request_error");
+        assert.equal(payload.error.code, "unsupported_endpoint");
+        assert.equal(payload.error.param, "model");
+        assert.match(payload.error.message, /POST \/v1\/messages/);
+        // Refused before anything is reserved or sent upstream.
+        assert.equal(sent.length, 0);
+        assert.equal(await used(), 0);
+      } finally {
+        spy.mock.restore();
+      }
+    });
+  }
+
+  for (const headers of [
+    { "x-flixa-client": "vscode/1.0.0" },
+    { "user-agent": "flixa-cli/0.9.0" },
+  ]) {
+    test(`an older Flixa client sending Claude to Responses is asked to update (${Object.keys(headers)[0]})`, async () => {
+      const { sent, spy } = capture(() => Response.json({}));
+      try {
+        const response = await app.request("/v1/agent/responses", {
+          method: "POST",
+          headers: { "content-type": "application/json", ...headers },
+          body: JSON.stringify({ model: "anthropic/claude-sonnet-5.5", input: "hi" }),
+        });
+        // The 403 `client_update_required` older clients already show as an update prompt.
+        assert.equal(response.status, 403);
+        const payload = (await response.json()) as { error: { code: string; message: string } };
+        assert.equal(payload.error.code, "client_update_required");
+        assert.match(payload.error.message, /Please update Flixa/);
+        assert.equal(sent.length, 0);
+        assert.equal(await used(), 0);
+      } finally {
+        spy.mock.restore();
+      }
+    });
+  }
 });

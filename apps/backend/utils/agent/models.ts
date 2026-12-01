@@ -51,9 +51,6 @@ const ANTHROPIC_FABLE_OPUS_EFFORTS: ReasoningEffort[] = ["low", "medium", "high"
 const ANTHROPIC_SONNET_5_5_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
 const ANTHROPIC_HAIKU_5_5_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
 
-const GOOGLE_GEMINI_3_8_FLASH_EFFORTS: ReasoningEffort[] = ["low", "medium", "high"];
-const GOOGLE_GEMINI_FLASH_EFFORTS: ReasoningEffort[] = ["minimal", "low", "medium", "high"];
-
 interface AnthropicCapabilityFlag {
   supported: boolean;
 }
@@ -100,12 +97,9 @@ export interface AnthropicModelDefinition {
 // just under that value: up to $0.50 = Tier 1 (1x), $1 = Tier 2 (2x), $2 = Tier 3 (4x),
 // $4 = Tier 4 (8x), $8 = Tier 5 (16x). Chat and Flixa use the same tier for a model.
 // Slightly under cost: Claude Opus 5 ($5 at 8x), Claude Fable 5 / 5.1 ($10 at 16x).
-// Gemini 3.8 Flash is $0.75 through 2026-12-31 and $1.50 after: move it to Tier 3 then.
 // Rates checked 2026-11-25 against:
 // https://developers.openai.com/api/docs/pricing
 // https://platform.claude.com/docs/en/about-claude/pricing
-// https://ai.google.dev/gemini-api/docs/pricing
-// https://openrouter.ai/api/v1/models
 export const MODEL_DEFINITIONS: ModelDefinition[] = [
   // GPT-6.2 Astra / Sol and GPT-6.1 Terra standard rates verified 2026-11-25:
   // Astra $8 / $40, Sol $2 / $10, Terra $1 / $5 per 1M input / output tokens, with the
@@ -223,28 +217,6 @@ export const MODEL_DEFINITIONS: ModelDefinition[] = [
     maxOutputTokens: 128_000,
     tier: "plus",
   },
-  {
-    id: "google/gemini-3.8-flash",
-    usageTier: 2,
-    label: "Gemini 3.8 Flash",
-    description: "Google's smartest Flash, good at coding.",
-    tags: ["fast", "coding", "agentic"],
-    efforts: GOOGLE_GEMINI_3_8_FLASH_EFFORTS,
-    contextWindow: 1_048_576,
-    maxOutputTokens: 65_536,
-    tier: "free",
-  },
-  {
-    id: "google/gemini-3.5-flash-lite",
-    usageTier: 1,
-    label: "Gemini 3.5 Flash Lite",
-    description: "Efficient for small, focused tasks.",
-    tags: ["fast"],
-    efforts: GOOGLE_GEMINI_FLASH_EFFORTS,
-    contextWindow: 1_048_576,
-    maxOutputTokens: 65_536,
-    tier: "plus",
-  },
 ];
 
 export const DEFAULT_MODEL = "openai/gpt-6-luna";
@@ -316,13 +288,15 @@ export function listModelDefinitions(): Array<
 /**
  * OpenAI's unsuffixed `gpt-5.6` alias is the Sol tier. Resolve it before the
  * provider check so Codex requests get the registered 1M-context metadata and
- * the OpenRouter model id remains deterministic.
+ * the upstream model id remains deterministic.
  */
 const MODEL_ALIASES: ReadonlyMap<string, string> = new Map([
   ["gpt-5.6", "openai/gpt-5.6-sol"],
   ["openai/gpt-5.6", "openai/gpt-5.6-sol"],
   ["claude-fable-5-2", "anthropic/claude-fable-5.2"],
   ["anthropic/claude-fable-5-2", "anthropic/claude-fable-5.2"],
+  ["claude-fable-5-1", "anthropic/claude-fable-5.1"],
+  ["anthropic/claude-fable-5-1", "anthropic/claude-fable-5.1"],
   ["claude-opus-5-5", "anthropic/claude-opus-5.5"],
   ["anthropic/claude-opus-5-5", "anthropic/claude-opus-5.5"],
   ["claude-sonnet-5-5", "anthropic/claude-sonnet-5.5"],

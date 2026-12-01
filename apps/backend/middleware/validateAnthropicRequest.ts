@@ -1,5 +1,4 @@
 import { Context, Next } from "hono";
-import { isDisallowedOpenRouterToolType } from "../utils/agent/serverToolPolicy";
 
 interface AnthropicRequestBody {
   model?: string;
@@ -10,20 +9,10 @@ interface AnthropicRequestBody {
 const VALID_MESSAGE_ROLES = ["user", "assistant"] as const;
 const SYSTEM_COMPAT_ROLES = ["system", "developer"] as const;
 
-// Auth checks the plan tier and billing against `model` only, so client
-// fields that make OpenRouter route to or run other models are not forwarded.
+// Auth checks the plan tier and billing against `model` only, so client fields
+// that make the upstream fall back to or route to other models (Anthropic's
+// `fallbacks`, and the router fields some clients still send) are not forwarded.
 const MODEL_SELECTING_BODY_FIELDS = ["fallbacks", "models", "preset", "route"] as const;
-
-// OpenRouter plugins that neither select nor run another model. Other ids
-// (auto-router, auto-beta-router, pareto-router, fusion, unknown) are dropped.
-const ALLOWED_OPENROUTER_PLUGIN_IDS: ReadonlySet<string> = new Set([
-  "web",
-  "web-fetch",
-  "file-parser",
-  "response-healing",
-  "moderation",
-  "context-compression",
-]);
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -32,24 +21,13 @@ function isObject(value: unknown): value is Record<string, unknown> {
 function toolSelectsModel(tool: unknown): boolean {
   if (!isObject(tool)) return false;
 
-  if (typeof tool.type === "string") {
-    const type = tool.type.toLowerCase();
-    if (type.startsWith("advisor_")) return true;
-    // Model-running and shared-state (bash, shell, apply_patch, files)
-    // OpenRouter server tools; see ALLOWED_OPENROUTER_TOOL_TYPES.
-    if (isDisallowedOpenRouterToolType(type)) return true;
+  // Anthropic's advisor tools run another model.
+  if (typeof tool.type === "string" && tool.type.toLowerCase().startsWith("advisor_")) {
+    return true;
   }
 
   return (
     tool.model !== undefined || (isObject(tool.parameters) && tool.parameters.model !== undefined)
-  );
-}
-
-function isAllowedPlugin(plugin: unknown): boolean {
-  return (
-    isObject(plugin) &&
-    typeof plugin.id === "string" &&
-    ALLOWED_OPENROUTER_PLUGIN_IDS.has(plugin.id)
   );
 }
 
@@ -206,7 +184,7 @@ export async function validateAnthropicRequest(c: Context, next: Next) {
         return c.json(
           {
             error: {
-              message: `Tool at index ${index} is not supported: tools that select or run another model, or use shared server-side storage, are not allowed`,
+              message: `Tool at index ${index} is not supported: tools that select or run another model are not allowed`,
               type: "invalid_request_error",
               param: `tools[${index}]`,
               code: "invalid_tool",
@@ -219,12 +197,6 @@ export async function validateAnthropicRequest(c: Context, next: Next) {
 
     for (const field of MODEL_SELECTING_BODY_FIELDS) {
       delete forwardedBody[field];
-    }
-
-    if (Array.isArray(forwardedBody.plugins)) {
-      forwardedBody.plugins = forwardedBody.plugins.filter(isAllowedPlugin);
-    } else {
-      delete forwardedBody.plugins;
     }
 
     c.set("validatedBody", {

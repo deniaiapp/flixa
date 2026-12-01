@@ -4,8 +4,7 @@ import type { ClientResult } from "./types";
 /**
  * Deni AI API (https://api.deniai.app/v1) is the one upstream of every model. It routes each
  * model on (OpenAI models to their gateway, GPT-6.x Astra / Sol to AgentRouter, Anthropic
- * and Google models to OpenRouter, pinned to Anthropic and failing over to Anthropic's own
- * API), so nothing here knows those upstreams.
+ * models to Anthropic's own API, on /v1/messages only), so nothing here knows those upstreams.
  */
 export function getDeniApiBaseUrl(): string {
   return (process.env.DENI_AI_API_BASE_URL || "https://api.deniai.app/v1").replace(/\/$/, "");
@@ -35,11 +34,12 @@ export function isOpenAIModel(model: string): boolean {
 }
 
 /**
- * True for the models Deni AI API serves through OpenRouter (Anthropic and Google models):
- * the server tools that reach shared OpenRouter state are refused for them.
+ * True for Anthropic models. Deni AI API serves them on /v1/messages only, in Anthropic's own
+ * format, so the OpenAI-style endpoints (chat completions, responses) refuse them.
  */
-export function isOpenRouterRoutedModel(model: string): boolean {
-  return !isOpenAIModel(model) && model.includes("/");
+export function isAnthropicModel(model: string): boolean {
+  const normalized = model.toLowerCase();
+  return normalized.startsWith("anthropic/") || normalized.includes("claude");
 }
 
 /** Deni AI API, for every model. An error when the backend has no key for it. */

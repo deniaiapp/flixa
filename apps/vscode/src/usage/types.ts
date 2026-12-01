@@ -48,14 +48,12 @@ export interface ModelAccessDefinition {
 const FALLBACK_PREMIUM_MODELS = new Set<string>([
   'anthropic/claude-opus-4.6',
   'anthropic/claude-sonnet-4.5',
-  'google/gemini-3-pro-preview',
 ]);
 
 const FALLBACK_TIER_BY_MODEL: Record<string, ModelTierRequirement> = {
   'anthropic/claude-sonnet-4.5': 'plus',
   'anthropic/claude-opus-4.5': 'pro',
   'anthropic/claude-opus-4.6': 'pro',
-  'google/gemini-3-pro-preview': 'pro',
 };
 
 let _premiumModels = new Set<string>(FALLBACK_PREMIUM_MODELS);

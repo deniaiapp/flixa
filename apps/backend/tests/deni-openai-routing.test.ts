@@ -25,7 +25,6 @@ describe("getClient", () => {
       "openai/gpt-6.2-astra",
       "openai/gpt-6.2-sol",
       "anthropic/claude-sonnet-5.5",
-      "google/gemini-3.8-flash",
     ]) {
       const result = getClient(model);
       if ("error" in result) throw new Error(result.error);

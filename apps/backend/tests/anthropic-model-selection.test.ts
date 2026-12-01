@@ -48,40 +48,7 @@ describe("anthropic messages model selection", () => {
     assert.deepEqual(body.thinking, { type: "enabled", budget_tokens: 1024 });
   });
 
-  test("filters plugins by id, keeping only ones that select no model", async () => {
-    const kept = [
-      { id: "web", max_results: 3 },
-      { id: "web-fetch" },
-      { id: "file-parser", pdf: { engine: "pdf-text" } },
-      { id: "response-healing" },
-      { id: "moderation" },
-      { id: "context-compression", engine: "middle-out" },
-    ];
-    const { status, body } = await send({
-      plugins: [
-        ...kept,
-        { id: "auto-router", allowed_models: ["openai/*"] },
-        { id: "auto-beta-router" },
-        { id: "pareto-router", min_coding_score: 0.9 },
-        { id: "fusion", model: "openai/gpt-5.5", analysis_models: ["openai/gpt-5.5"] },
-        { id: "some-future-plugin" },
-        { enabled: true },
-        "web",
-      ],
-    });
-
-    assert.equal(status, 200);
-    assert.deepEqual(body.plugins, kept);
-  });
-
-  test("leaves plugins absent when the client sent none", async () => {
-    const { status, body } = await send({});
-
-    assert.equal(status, 200);
-    assert.equal("plugins" in body, false);
-  });
-
-  test("accepts custom, Anthropic built-in and non-model OpenRouter tools", async () => {
+  test("accepts custom and Anthropic built-in tools", async () => {
     const tools = [
       {
         name: "read_file",
@@ -95,10 +62,6 @@ describe("anthropic messages model selection", () => {
       { type: "bash_20250124", name: "bash" },
       { type: "text_editor_20250124", name: "str_replace_editor" },
       { type: "web_search_20250305", name: "web_search", max_uses: 3 },
-      { type: "openrouter:datetime", parameters: { timezone: "UTC" } },
-      { type: "openrouter:web_search", parameters: { engine: "exa", max_results: 5 } },
-      { type: "openrouter:web_fetch", parameters: { max_uses: 2 } },
-      { type: "openrouter:experimental__search_models", parameters: { max_results: 5 } },
     ];
     const { status, body } = await send({ tools });
 
@@ -108,21 +71,12 @@ describe("anthropic messages model selection", () => {
 
   for (const tool of [
     { type: "advisor_20260301", name: "advisor", model: "claude-opus-4-8" },
-    { type: "openrouter:advisor", parameters: { model: "openai/gpt-5.5" } },
-    { type: "openrouter:advisor" },
-    { type: "openrouter:fusion", parameters: { analysis_models: ["openai/gpt-5.5"] } },
-    { type: "openrouter:subagent", parameters: { model: "openai/gpt-5.5" } },
-    { type: "openrouter:image_generation", parameters: { model: "openai/gpt-image-1" } },
-    { type: "openrouter:some_future_tool" },
-    { type: "OpenRouter:advisor" },
-    { type: "openrouter:bash" },
-    { type: "openrouter:shell", parameters: { engine: "openrouter" } },
-    { type: "openrouter:apply_patch" },
-    { type: "openrouter:files" },
-    { type: "openrouter:web_search", parameters: { model: "openai/gpt-5.5" } },
+    { type: "advisor_20260301", name: "advisor" },
+    { type: "Advisor_20260301", name: "advisor" },
+    { type: "web_search_20250305", name: "web_search", parameters: { model: "openai/gpt-5.5" } },
     { name: "lookup", model: "openai/gpt-5.5", input_schema: { type: "object" } },
   ]) {
-    test(format("rejects tool that selects a model or uses shared storage: %j", tool), async () => {
+    test(format("rejects tool that selects or runs another model: %j", tool), async () => {
       const { status, body } = await send({
         tools: [{ name: "read_file", input_schema: { type: "object" } }, tool],
       });

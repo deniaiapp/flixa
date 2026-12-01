@@ -1,8 +1,8 @@
 import { Context, Next } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
-import { isOpenRouterRoutedModel } from "../utils/agent/clients";
+import { isAnthropicModel } from "../utils/agent/clients";
 import { resolveAvailableModelId } from "../utils/agent/models";
-import { findResponsesToolPolicyViolation } from "../utils/agent/serverToolPolicy";
+import { detectClientSignal } from "../utils/deni/clientSignal";
 
 interface ChatRequestBody {
   messages?: unknown[];
@@ -106,24 +106,35 @@ function invalidRequest(
   );
 }
 
+/** What a Flixa client that sends Claude here is told: only an older version does that. */
+export const CLAUDE_CLIENT_UPDATE_MESSAGE =
+  "Please update Flixa to keep using Claude models. This version sends them to an endpoint that no longer serves them.";
+
 /**
- * Reject server tools that run other models or reach shared OpenRouter
- * state. `model` must already be resolved to the id getClient routes on.
+ * Claude models are served on POST /v1/messages only, in Anthropic's own format: Deni AI API
+ * does not translate them to or from the OpenAI formats. Refused here, before
+ * `validateAgentAuth` reserves any usage. `model` must already be resolved.
+ *
+ * Current Flixa clients send Claude to /v1/messages, so a Flixa client that sends it here is
+ * an older version: it gets 403 `client_update_required`, which those versions already show
+ * as an update prompt. Other clients are told where Claude is served.
  */
-function validateResponsesToolPolicy(
-  c: Context,
-  body: ResponsesRequestBody | ResponsesCompactRequestBody,
-  model: string,
-) {
-  const violation = findResponsesToolPolicyViolation(
-    body,
-    isOpenRouterRoutedModel(model) ? "openrouter" : "other",
-  );
-  if (!violation) {
+function refuseMessagesOnlyModel(c: Context, model: string) {
+  if (!isAnthropicModel(model)) {
     return null;
   }
 
-  return invalidRequest(c, violation.message, violation.param, "invalid_tool");
+  const { client } = detectClientSignal(c.req.raw.headers);
+  if (client === "flixa" || client === "flixa_cli") {
+    return invalidRequest(c, CLAUDE_CLIENT_UPDATE_MESSAGE, "model", "client_update_required", 403);
+  }
+
+  return invalidRequest(
+    c,
+    `${model} is served on POST /v1/messages (the Anthropic Messages API) only, not on this endpoint.`,
+    "model",
+    "unsupported_endpoint",
+  );
 }
 
 function validateNumericParams(
@@ -594,9 +605,15 @@ export async function validateAgentRequest(c: Context, next: Next) {
       return toolsError;
     }
 
+    const resolvedModel = resolveAvailableModelId(model);
+    const endpointError = refuseMessagesOnlyModel(c, resolvedModel);
+    if (endpointError) {
+      return endpointError;
+    }
+
     c.set("validatedBody", {
       ...body,
-      model: resolveAvailableModelId(model),
+      model: resolvedModel,
     });
     await next();
   } catch {
@@ -817,9 +834,9 @@ export async function validateResponsesRequest(c: Context, next: Next) {
     }
 
     const resolvedModel = resolveAvailableModelId(model);
-    const toolPolicyError = validateResponsesToolPolicy(c, body, resolvedModel);
-    if (toolPolicyError) {
-      return toolPolicyError;
+    const endpointError = refuseMessagesOnlyModel(c, resolvedModel);
+    if (endpointError) {
+      return endpointError;
     }
 
     c.set("validatedBody", {
@@ -877,9 +894,9 @@ export async function validateResponsesCompactRequest(c: Context, next: Next) {
     }
 
     const resolvedModel = resolveAvailableModelId(model);
-    const toolPolicyError = validateResponsesToolPolicy(c, body, resolvedModel);
-    if (toolPolicyError) {
-      return toolPolicyError;
+    const endpointError = refuseMessagesOnlyModel(c, resolvedModel);
+    if (endpointError) {
+      return endpointError;
     }
 
     c.set("validatedBody", {

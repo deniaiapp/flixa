@@ -5,12 +5,7 @@
  * 3. Compaction when context grows — client-driven via /responses/compact
  *    (or optional client-supplied context_management). No automatic server-side
  *    compact threshold is applied here.
- *
- * OpenRouter's Responses API is stateless: store / previous_response_id are
- * rejected, so retained reasoning uses encrypted_content replay instead.
  */
-
-export type ResponsesProviderKind = "openrouter" | "openai";
 
 export type ContextManagementEntry = {
   type: string;
@@ -23,16 +18,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * Merge client include list with retained-reasoning requirements.
- * When store is false (or OpenRouter), encrypted reasoning must be returned so
- * clients can replay it on subsequent turns.
+ * When store is false, encrypted reasoning must be returned so clients can
+ * replay it on subsequent turns.
  */
 export function ensureRetainedReasoningInclude(
   include: string[] | undefined,
   store: boolean | undefined,
-  provider: ResponsesProviderKind,
 ): string[] {
   const next = new Set(include ?? []);
-  const needsEncrypted = provider === "openrouter" || store === false || store === undefined;
+  const needsEncrypted = store === false || store === undefined;
 
   if (needsEncrypted) {
     next.add("reasoning.encrypted_content");
@@ -87,20 +81,15 @@ export function resolveContextManagement(
 }
 
 /**
- * Apply OpenAI agent best-practice defaults and provider constraints.
+ * Apply OpenAI agent best-practice defaults.
  * Does not auto-enable server-side compaction.
  */
 export function applyResponsesBestPractices(
   request: Record<string, unknown>,
-  provider: ResponsesProviderKind,
 ): Record<string, unknown> {
   const next = { ...request };
 
-  // OpenRouter rejects store / previous_response_id.
-  if (provider === "openrouter") {
-    next.store = false;
-    delete next.previous_response_id;
-  } else if (next.store === undefined) {
+  if (next.store === undefined) {
     // Proxy default: stay ZDR-friendly; clients replay encrypted reasoning.
     next.store = false;
   }
@@ -112,7 +101,6 @@ export function applyResponsesBestPractices(
       ? next.include.filter((item): item is string => typeof item === "string")
       : undefined,
     store,
-    provider,
   );
 
   next.reasoning = ensureRetainedReasoningConfig(next.reasoning);

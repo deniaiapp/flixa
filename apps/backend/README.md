@@ -1,6 +1,6 @@
 # Flixa Backend
 
-The Flixa API: agent endpoints (Responses, Chat Completions, Anthropic Messages) for Flixa's clients, with its accounts, plans and usage. Every model is served through [Deni AI API](https://api.deniai.app), which routes each one on: OpenAI models to their gateway, GPT-6.x Astra / Sol to AgentRouter, Anthropic and Google models to OpenRouter (Anthropic pinned as the provider, with Anthropic's own API as failover).
+The Flixa API: agent endpoints (Responses, Chat Completions, Anthropic Messages) for Flixa's clients, with its accounts, plans and usage. Every model is served through [Deni AI API](https://api.deniai.app), which routes each one on: OpenAI models to their gateway, GPT-6.x Astra / Sol to AgentRouter, Anthropic models to Anthropic's own API. Claude models are served on `POST /v1/messages` only, in Anthropic's format; the OpenAI-style endpoints refuse them (400 `unsupported_endpoint`; a Flixa client, which only an older version does this, gets 403 `client_update_required`, shown as an update prompt), since nothing translates between the two formats.
 
 Built with **TypeScript**, **Hono**, and **Node.js**.
 
@@ -59,11 +59,11 @@ OpenAI-style agent endpoint (Deni AI API's `/v1/chat/completions`).
 }
 ```
 
-**Note:** `model` is a Flixa model id (`GET /v1/models`), such as `openai/gpt-6-luna` or `anthropic/claude-sonnet-5.5`.
+**Note:** `model` is a Flixa model id (`GET /v1/models`), such as `openai/gpt-6-luna`. Claude models (`anthropic/…`) are refused here with 400 `unsupported_endpoint` (403 `client_update_required` for an older Flixa client): use `POST /v1/messages`.
 
 #### POST `/v1/messages`
 
-Anthropic-compatible Messages API endpoint for Claude Code. Requires a direct Anthropic API key and supports `x-api-key` authentication.
+Anthropic Messages API endpoint, the only one that serves Claude models (Claude Code, and the Flixa clients for Claude). The request goes to Deni AI API's `/v1/messages` as it is, apart from the model id (the catalog id), dropped model-selecting fields (`fallbacks`, `models`, `preset`, `route`), refused tools that run another model (`advisor_*`, a `model` field), and automatic prompt caching. Accepts the Flixa key as `Authorization: Bearer` or `x-api-key`.
 
 **Request Body (Anthropic format):**
 
@@ -159,7 +159,7 @@ CLIENT_SIGNAL_ALLOWED_LOG_ENABLED=false
 # FLIXA_AUTH_DISABLED=true
 ```
 
-`DENI_AI_API_KEY` is the key of every model and of `/v1/agent/search`: `/v1/agent/chat/completions` goes to Deni AI API's `/v1/chat/completions`, `/v1/agent/responses` to `/v1/responses`, `/v1/agent/responses/compact` to `/v1/responses/compact`, and `/v1/messages` to `/v1/messages` (the model as its catalog id, the client's `anthropic-*` headers passed on). The backend keeps adding prompt-cache marks for Claude and Gemini (`FLIXA_PROMPT_CACHE`), which Deni AI API passes on unchanged. Without the key, every model answers 500 (`missing_provider_key`).
+`DENI_AI_API_KEY` is the key of every model and of `/v1/agent/search`: `/v1/agent/chat/completions` goes to Deni AI API's `/v1/chat/completions`, `/v1/agent/responses` to `/v1/responses`, `/v1/agent/responses/compact` to `/v1/responses/compact` (OpenAI models only), and `/v1/messages` to `/v1/messages` (Claude models; the model as its catalog id, the client's `anthropic-*` headers passed on). On `/v1/messages` the backend adds a top-level prompt-cache mark when the client set none (`FLIXA_PROMPT_CACHE`), which Deni AI API passes on unchanged. Without the key, every model answers 500 (`missing_provider_key`).
 
 `FLIXA_UPSTREAM_TIMEOUT_MS` is an upstream connect/idle timeout. Streaming
 requests refresh it whenever a chunk arrives, so a healthy long-running stream

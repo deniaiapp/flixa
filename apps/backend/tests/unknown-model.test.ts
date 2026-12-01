@@ -30,7 +30,7 @@ describe("unlisted models", () => {
   for (const model of [
     "openai/gpt-5.5",
     "anthropic/claude-opus-4.8",
-    "google/gemini-3-pro-preview",
+    "google/gemini-3.8-flash",
     "made-up",
   ]) {
     test(format("%s is rejected with 404 model_not_found", model), async () => {

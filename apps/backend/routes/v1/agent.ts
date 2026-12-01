@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import OpenAI from "openai";
-import Anthropic from "@anthropic-ai/sdk";
+import type Anthropic from "@anthropic-ai/sdk";
 import {
   validateAgentRequest,
   validateResponsesRequest,
@@ -18,7 +18,6 @@ import {
   type ClientResult,
   getClient,
   getDeniApiBaseUrl,
-  isOpenRouterRoutedModel,
   resolveAvailableModelId,
   convertMessagesToResponsesInput,
   normalizeResponsesInputItems,
@@ -29,7 +28,6 @@ import {
   rewriteCollaborationNamesInSseEventBlock,
   sanitizeReservedCollaborationInResponsesRequest,
   toDeniResponsesRequest,
-  type ResponsesProviderKind,
 } from "../../utils/agent";
 import { createUpstreamTimeout, type UpstreamTimeout } from "../../utils/agent/upstream";
 import {
@@ -298,15 +296,6 @@ function getResponsesHeaders(clientResult: ResponsesClientResult): Record<string
   };
 }
 
-/**
- * How a Responses request is shaped for a model: as for OpenAI's own API, or as for
- * OpenRouter's Responses compatibility, which Deni AI API hands Anthropic and Google
- * models to unchanged.
- */
-function responsesProviderKind(model: string): ResponsesProviderKind {
-  return isOpenRouterRoutedModel(model) ? "openrouter" : "openai";
-}
-
 /** The client's `anthropic-*` headers (beta flags, version), for Deni AI API's /messages. */
 function forwardedAnthropicHeaders(requestHeaders: Headers): Record<string, string> {
   const headers: Record<string, string> = {
@@ -513,10 +502,7 @@ function normalizeResponsesInput(body: ResponsesRequest): unknown {
   return undefined;
 }
 
-function normalizeResponsesRequest(
-  body: ResponsesRequest,
-  provider: ResponsesProviderKind,
-): Record<string, unknown> {
+function normalizeResponsesRequest(body: ResponsesRequest): Record<string, unknown> {
   const normalizedInput = normalizeResponsesInput(body);
   const normalized: Record<string, unknown> = {
     model: body.model,
@@ -542,19 +528,14 @@ function normalizeResponsesRequest(
     normalized.truncation = body.truncation;
   }
 
-  // These controls are OpenAI Responses options. Do not send them to
-  // OpenRouter, whose Responses compatibility layer does not guarantee the
-  // same provider-specific fields.
-  if (provider === "openai") {
-    if (body.service_tier !== undefined) {
-      normalized.service_tier = body.service_tier;
-    }
-    if (body.prompt_cache_key !== undefined) {
-      normalized.prompt_cache_key = body.prompt_cache_key;
-    }
-    if (body.prompt_cache_retention !== undefined) {
-      normalized.prompt_cache_retention = body.prompt_cache_retention;
-    }
+  if (body.service_tier !== undefined) {
+    normalized.service_tier = body.service_tier;
+  }
+  if (body.prompt_cache_key !== undefined) {
+    normalized.prompt_cache_key = body.prompt_cache_key;
+  }
+  if (body.prompt_cache_retention !== undefined) {
+    normalized.prompt_cache_retention = body.prompt_cache_retention;
   }
 
   if (body.temperature !== undefined) {
@@ -612,15 +593,12 @@ function normalizeResponsesRequest(
     normalized.context_management = body.context_management;
   }
 
-  const withBestPractices = applyResponsesBestPractices(normalized, provider);
+  const withBestPractices = applyResponsesBestPractices(normalized);
   sanitizeReservedCollaborationInResponsesRequest(withBestPractices, body.model);
   return withBestPractices;
 }
 
-function normalizeCompactRequest(
-  body: ResponsesCompactRequest,
-  provider: ResponsesProviderKind,
-): Record<string, unknown> {
+function normalizeCompactRequest(body: ResponsesCompactRequest): Record<string, unknown> {
   const input =
     body.input !== undefined
       ? (() => {
@@ -647,11 +625,6 @@ function normalizeCompactRequest(
     normalized.previous_response_id = body.previous_response_id;
   }
 
-  // Compact is always stateless / ZDR-friendly on our side.
-  if (provider === "openrouter") {
-    delete normalized.previous_response_id;
-  }
-
   sanitizeReservedCollaborationInResponsesRequest(normalized, body.model);
   return normalized;
 }
@@ -669,11 +642,7 @@ async function proxyResponsesUpstream(options: {
   const url = getResponsesBaseUrl();
   const headers = getResponsesHeaders(clientResult);
 
-  // Prompt caching marks for Claude and Gemini; Deni AI API passes them on unchanged.
-  const upstreamBody: Record<string, unknown> = applyAutomaticPromptCaching(
-    { ...providerRequest },
-    model,
-  );
+  const upstreamBody: Record<string, unknown> = { ...providerRequest };
 
   // Last-mile guard: Responses input items must be flat even when a provider
   // request was assembled by a compatibility path after normalization.
@@ -1070,31 +1039,21 @@ router.post("/agent/chat/completions", validateAgentRequest, validateAgentAuth, 
         ? normalizeOpenAIChatToolChoice(tool_choice, hasToolResult)
         : undefined;
 
-    // OpenAI SDK types lag newer effort value (`max`); pass through as-is. Deni AI API hands
-    // an Anthropic or Google model's request to OpenRouter unchanged, which takes the effort
-    // as `reasoning`; prompt caching marks for those models go through the same way.
-    const routedToOpenRouter = isOpenRouterRoutedModel(model);
-    const requestParams = applyAutomaticPromptCaching(
-      {
-        model,
-        messages,
-        stream: stream ?? false,
-        stream_options: stream ? { include_usage: true } : undefined,
-        temperature,
-        max_tokens,
-        top_p,
-        frequency_penalty,
-        presence_penalty,
-        ...(reasoning_effort
-          ? routedToOpenRouter
-            ? { reasoning: { effort: reasoning_effort } }
-            : { reasoning_effort: reasoning_effort as OpenAI.ReasoningEffort }
-          : {}),
-        tools: tools && tools.length > 0 ? tools : undefined,
-        tool_choice: normalizedToolChoice,
-      },
+    // OpenAI SDK types lag newer effort value (`max`); pass through as-is.
+    const requestParams = {
       model,
-    ) as
+      messages,
+      stream: stream ?? false,
+      stream_options: stream ? { include_usage: true } : undefined,
+      temperature,
+      max_tokens,
+      top_p,
+      frequency_penalty,
+      presence_penalty,
+      ...(reasoning_effort ? { reasoning_effort: reasoning_effort as OpenAI.ReasoningEffort } : {}),
+      tools: tools && tools.length > 0 ? tools : undefined,
+      tool_choice: normalizedToolChoice,
+    } as
       | OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming
       | OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming;
 
@@ -1260,24 +1219,6 @@ router.post("/agent/chat/completions", validateAgentRequest, validateAgentAuth, 
       );
     }
 
-    if (error instanceof Anthropic.APIError) {
-      const statusCode = (error.status || 500) as ContentfulStatusCode;
-      const apiError = error as {
-        type?: string;
-        code?: string | null;
-      };
-      return c.json(
-        {
-          error: {
-            message: publicErrorMessage(statusCode),
-            type: apiError.type || "api_error",
-            param: null,
-            code: apiError.code || null,
-          },
-        },
-        statusCode,
-      );
-    }
     return c.json(
       {
         error: {
@@ -1325,9 +1266,7 @@ router.post("/agent/responses", validateResponsesRequest, validateAgentAuth, asy
     return await proxyResponsesUpstream({
       auth,
       clientResult,
-      providerRequest: toDeniResponsesRequest(
-        normalizeResponsesRequest(body, responsesProviderKind(body.model)),
-      ),
+      providerRequest: toDeniResponsesRequest(normalizeResponsesRequest(body)),
       stream: body.stream ?? false,
       model: body.model,
     });
@@ -1350,24 +1289,6 @@ router.post("/agent/responses", validateResponsesRequest, validateAgentAuth, asy
       );
     }
 
-    if (error instanceof Anthropic.APIError) {
-      const statusCode = (error.status || 500) as ContentfulStatusCode;
-      const apiError = error as {
-        type?: string;
-        code?: string | null;
-      };
-      return c.json(
-        {
-          error: {
-            message: publicErrorMessage(statusCode),
-            type: apiError.type || "api_error",
-            param: null,
-            code: apiError.code || null,
-          },
-        },
-        statusCode,
-      );
-    }
     return c.json(
       {
         error: {
@@ -1417,7 +1338,7 @@ router.post(
         );
       }
 
-      const compactBody = normalizeCompactRequest(body, responsesProviderKind(body.model));
+      const compactBody = normalizeCompactRequest(body);
       const compactUrl = `${getResponsesBaseUrl()}/compact`;
       const headers = getResponsesHeaders(clientResult);
 

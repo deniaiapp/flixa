@@ -201,14 +201,13 @@ describe("Codex long-context model support", () => {
     );
   });
 
-  test("allows only GPT-6 Luna, GPT-6.1 Terra, Haiku 5.5, Sonnet 5.5, and Gemini 3.8 Flash on the free plan and flags it as default", () => {
+  test("allows only GPT-6 Luna, GPT-6.1 Terra, Haiku 5.5, and Sonnet 5.5 on the free plan and flags it as default", () => {
     const free = MODEL_DEFINITIONS.filter((model) => model.tier === "free");
     const defaults = listModelDefinitions().filter((model) => model.default);
 
     assert.deepEqual(free.map((model) => model.id).sort(), [
       "anthropic/claude-haiku-5.5",
       "anthropic/claude-sonnet-5.5",
-      "google/gemini-3.8-flash",
       "openai/gpt-6-luna",
       "openai/gpt-6.1-terra",
     ]);
@@ -255,10 +254,6 @@ describe("Codex long-context model support", () => {
       getModelTokenUsageMultiplier("anthropic/claude-fable-5.1", undefined, afterPromotions),
       16,
     );
-    assert.equal(
-      getModelTokenUsageMultiplier("google/gemini-3.8-flash", undefined, afterPromotions),
-      2,
-    );
   });
 
   test("v8 launch: Claude Opus 5.5 counts half through 2026-12-01 (JST)", () => {
@@ -299,11 +294,6 @@ describe("Codex long-context model support", () => {
       "high",
       "xhigh",
       "max",
-    ]);
-    assert.deepEqual(getModelDefinition("google/gemini-3.8-flash")?.efforts, [
-      "low",
-      "medium",
-      "high",
     ]);
     assert.equal(getModelDefinition("glm-4.6"), undefined);
     assert.equal(getModelDefinition("grok-code-fast-1"), undefined);
