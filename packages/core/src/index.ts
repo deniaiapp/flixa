@@ -10,6 +10,7 @@ export * from "./commands";
 export * from "./context";
 export * from "./instructions";
 export * from "./agent-loop";
+export * from "./ask-user";
 export * from "./web-search";
 export * from "./tools/index";
 export {

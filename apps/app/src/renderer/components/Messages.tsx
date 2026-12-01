@@ -11,6 +11,7 @@ import type {
 import { api } from "../lib/api";
 import { formatTokens } from "../lib/format";
 import { MARKDOWN_PLUGINS } from "../lib/markdown";
+import { answerParts, toggleAnswer } from "../lib/questions";
 import { runActivity } from "../lib/run-status";
 import { formatElapsed } from "../lib/time";
 import { usePresence } from "../lib/use-presence";
@@ -77,6 +78,119 @@ function StatusIcon({ status }: { status: ToolPart["status"] }) {
   }
 }
 
+/**
+ * The agent's questions, under the tool call that asks them: the options of each as
+ * buttons (one choice, or several where the question allows them), and a field for an
+ * answer in the user's own words.
+ */
+function Questions({ questions }: { questions: NonNullable<ToolPart["questions"]> }) {
+  const [chosen, setChosen] = useState<string[][]>(() => questions.items.map(() => []));
+  const [written, setWritten] = useState<string[]>(() => questions.items.map(() => ""));
+  const [responding, setResponding] = useState(false);
+  const answers = questions.items.map((_question, index) =>
+    answerParts(chosen[index] ?? [], written[index] ?? ""),
+  );
+  const respond = async (given: string[][] | null) => {
+    setResponding(true);
+    try {
+      await api.respondQuestions(questions.id, given);
+    } finally {
+      setResponding(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3 px-3 pb-3">
+      {questions.items.map((question, index) => (
+        <fieldset key={`${index}-${question.header}`} className="min-w-0 space-y-1.5">
+          <legend className="text-[12px] leading-relaxed">
+            <span className="mr-2 rounded bg-hover px-1.5 py-0.5 text-[11px] text-dim">
+              {question.header}
+            </span>
+            {question.question}
+          </legend>
+          <div
+            role={question.multiSelect ? "group" : "radiogroup"}
+            aria-label={question.question}
+            className="flex flex-col gap-1"
+          >
+            {question.options.map((option) => {
+              const on = (chosen[index] ?? []).includes(option.label);
+              return (
+                <button
+                  key={option.label}
+                  type="button"
+                  role={question.multiSelect ? "checkbox" : "radio"}
+                  aria-checked={on}
+                  disabled={responding}
+                  onClick={() => {
+                    setChosen((previous) =>
+                      previous.map((labels, at) =>
+                        at === index
+                          ? toggleAnswer(labels, option.label, question.multiSelect)
+                          : labels,
+                      ),
+                    );
+                    // One answer to such a question: a choice takes the place of what was written.
+                    if (!question.multiSelect) {
+                      setWritten((previous) =>
+                        previous.map((text, at) => (at === index ? "" : text)),
+                      );
+                    }
+                  }}
+                  className={`rounded-md border px-2.5 py-1.5 text-left text-[12px] disabled:opacity-50 ${
+                    on ? "border-accent bg-accent/10" : "border-line-strong hover:bg-hover"
+                  }`}
+                >
+                  <span className="font-medium">{option.label}</span>
+                  {option.description ? (
+                    <span className="block text-dim">{option.description}</span>
+                  ) : null}
+                </button>
+              );
+            })}
+            <input
+              type="text"
+              value={written[index] ?? ""}
+              disabled={responding}
+              aria-label={`Your own answer to: ${question.question}`}
+              placeholder="Or answer in your own words"
+              onChange={(event) => {
+                const text = event.target.value;
+                setWritten((previous) => previous.map((old, at) => (at === index ? text : old)));
+                if (!question.multiSelect && text.trim()) {
+                  setChosen((previous) =>
+                    previous.map((labels, at) => (at === index ? [] : labels)),
+                  );
+                }
+              }}
+              className="h-7 rounded-md border border-line-strong bg-canvas px-2 text-[12px] outline-none focus:border-accent disabled:opacity-50"
+            />
+          </div>
+        </fieldset>
+      ))}
+      <div className="flex items-center justify-end gap-2">
+        <button
+          type="button"
+          disabled={responding}
+          onClick={() => void respond(null)}
+          className="h-7 rounded-md border border-line-strong px-3 text-[12px] hover:bg-hover disabled:opacity-50"
+        >
+          Dismiss
+        </button>
+        <button
+          type="button"
+          disabled={responding || !answers.every((answer) => answer.length > 0)}
+          onClick={() => void respond(answers)}
+          className="h-7 rounded-md bg-accent px-3 text-[12px] font-medium text-white hover:bg-accent-strong disabled:opacity-50"
+        >
+          Answer
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function ToolRow({ part }: { part: ToolPart }) {
   const [open, setOpen] = useState(false);
   const [responding, setResponding] = useState(false);
@@ -95,11 +209,14 @@ function ToolRow({ part }: { part: ToolPart }) {
   const pending = part.status === "pending_approval";
   // While the model writes the call, nothing runs yet. Not "Writing": that reads as
   // writing a file, and a Write call would show "Write … Writing".
-  const statusLabel =
-    part.writing && part.status === "running" ? "Preparing" : STATUS_LABELS[part.status];
+  const statusLabel = part.questions
+    ? "Waiting for you"
+    : part.writing && part.status === "running"
+      ? "Preparing"
+      : STATUS_LABELS[part.status];
 
   return (
-    <div className={pending ? "bg-amber-500/8" : ""}>
+    <div className={pending || part.questions ? "bg-amber-500/8" : ""}>
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
@@ -139,6 +256,7 @@ function ToolRow({ part }: { part: ToolPart }) {
           </button>
         </div>
       ) : null}
+      {part.questions ? <Questions key={part.questions.id} questions={part.questions} /> : null}
       {part.status === "denied" && part.note ? (
         <p className="px-3 pb-2 pl-[2.375rem] text-[12px] text-dim">{part.note}</p>
       ) : null}

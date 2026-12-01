@@ -12,6 +12,8 @@ import {
   compactOnRequest,
   contextReport,
   CORE_TOOLS,
+  createAskUserQuestionTool,
+  createWebSearchTool,
   createResponse,
   createResponsesSummarizer,
   estimateTokens,
@@ -293,7 +295,20 @@ export class FlixaProvider implements Provider {
       await buildAgentInstructions(project.path, project.extraPaths, context.prompt),
       ...features.promptBlocks,
     ].join("\n\n");
-    const tools = [...CORE_TOOLS, ...this.shells.tools(thread.id), ...features.tools];
+    const tools = [
+      ...CORE_TOOLS,
+      ...this.shells.tools(thread.id),
+      ...features.tools,
+      createWebSearchTool(client),
+      // The agent's questions show with the tool call that asks them.
+      ...(context.askUser
+        ? [
+            createAskUserQuestionTool(async (questions, call) =>
+              call.callId ? ((await context.askUser?.(call.callId, questions)) ?? null) : null,
+            ),
+          ]
+        : []),
+    ];
     /** Compactions of this turn so far; each one's number is its id in the reply. */
     let compactions = 0;
 

@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { ASK_USER_TOOL_NAME } from "../ask-user";
 import { foldersDownTo, homeFolder, type SearchScope } from "./scope";
 
 export interface SubagentDefinition {
@@ -114,7 +115,8 @@ export function findSubagent(
 /**
  * Resolves the tool names a sub-agent may use. `null` tools means every available tool.
  * Listed tools are matched exactly (case-sensitive, after trimming) against `allToolNames`;
- * `Task` is always removed so sub-agents cannot spawn other sub-agents.
+ * `Task` is always removed so sub-agents cannot spawn other sub-agents, and so is
+ * `AskUserQuestion`: the user talks with the agent, which asks them what a task needs.
  */
 export function resolveSubagentTools(
   def: SubagentDefinition,
@@ -126,7 +128,7 @@ export function resolveSubagentTools(
   const requested = def.tools ?? allToolNames;
   for (const rawName of requested) {
     const name = typeof rawName === "string" ? rawName.trim() : "";
-    if (!name || name === "Task" || !available.has(name)) {
+    if (!name || name === "Task" || name === ASK_USER_TOOL_NAME || !available.has(name)) {
       continue;
     }
     if (!resolved.includes(name)) {

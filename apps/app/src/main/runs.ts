@@ -13,6 +13,7 @@ import type {
   RunStatus,
   ThreadEvent,
   UserMessage,
+  ToolQuestion,
 } from "../shared/types";
 import type { ProviderRegistry } from "./providers/registry";
 import { errorMessage, type Provider, type RunContext } from "./providers/types";
@@ -35,6 +36,11 @@ interface PendingApproval {
   resolve: (approved: boolean) => void;
 }
 
+interface PendingQuestions {
+  threadId: string;
+  resolve: (answers: string[][] | null) => void;
+}
+
 /** Something the user may want to hear about while the window is in the background. */
 export type RunNotice =
   | { kind: "finished"; threadId: string; title: string; status: Exclude<RunStatus, "running"> }
@@ -44,6 +50,7 @@ export type RunNotice =
 export class RunManager {
   private readonly runs = new Map<string, ActiveRun>();
   private readonly approvals = new Map<string, PendingApproval>();
+  private readonly questions = new Map<string, PendingQuestions>();
   /** Follow-ups sent while a thread was running. In memory only. */
   private readonly queues = new Map<string, QueuedMessage[]>();
   /** Threads whose run is being set up; they count as running. */
@@ -383,6 +390,7 @@ export class RunManager {
       emit,
       suggestTitle: (title) => void this.retitle(stored, cleanTitle(title)),
       requestApproval: (callId, note) => this.requestApproval(threadId, run, callId, note, emit),
+      askUser: (callId, questions) => this.askUser(threadId, run, callId, questions, emit),
       steered: (id) => {
         const message = this.queued(threadId).find((candidate) => candidate.id === id);
         if (!message) {
@@ -557,6 +565,7 @@ export class RunManager {
     });
   }
 
+  /** A run that ends takes what it asked the user with it: approvals and questions. */
   private rejectApprovals(threadId: string): void {
     for (const [approvalId, pending] of this.approvals) {
       if (pending.threadId === threadId) {
@@ -564,6 +573,50 @@ export class RunManager {
         pending.resolve(false);
       }
     }
+    for (const [questionsId, pending] of this.questions) {
+      if (pending.threadId === threadId) {
+        this.questions.delete(questionsId);
+        pending.resolve(null);
+      }
+    }
+  }
+
+  respondQuestions(questionsId: string, answers: string[][] | null): void {
+    const pending = this.questions.get(questionsId);
+    if (!pending) {
+      return;
+    }
+    this.questions.delete(questionsId);
+    pending.resolve(answers);
+  }
+
+  private askUser(
+    threadId: string,
+    run: ActiveRun,
+    callId: string,
+    questions: readonly ToolQuestion[],
+    emit: (event: RunEvent) => void,
+  ): Promise<string[][] | null> {
+    if (run.controller.signal.aborted) {
+      return Promise.resolve(null);
+    }
+    const questionsId = randomUUID();
+    emit({ type: "questions_asked", questionsId, callId, questions: [...questions] });
+    this.notify({
+      kind: "approval",
+      threadId,
+      title: run.stored.thread.title,
+      note: questions[0]?.question ?? "The agent has a question",
+    });
+    return new Promise<string[][] | null>((resolve) => {
+      this.questions.set(questionsId, {
+        threadId,
+        resolve: (answers) => {
+          emit({ type: "questions_closed", questionsId, callId });
+          resolve(answers);
+        },
+      });
+    });
   }
 
   /** Update the saved transcript, forward the event, and save at most every 750 ms. */

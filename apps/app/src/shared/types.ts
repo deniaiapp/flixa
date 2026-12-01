@@ -350,6 +350,16 @@ export const NO_PROJECT: Project = {
 
 export type ToolStatus = "pending_approval" | "running" | "done" | "failed" | "denied";
 
+/** One of the agent's questions to the user (the `AskUserQuestion` tool). */
+export interface ToolQuestion {
+  question: string;
+  /** A few words that name the question. */
+  header: string;
+  options: Array<{ label: string; description?: string }>;
+  /** The user may choose several options. */
+  multiSelect: boolean;
+}
+
 export interface ToolPart {
   type: "tool";
   callId: string;
@@ -363,6 +373,8 @@ export interface ToolPart {
   note?: string;
   /** Set while the call waits for the user. */
   approvalId?: string;
+  /** The agent's questions, while the call waits for the user's answers to them. */
+  questions?: { id: string; items: ToolQuestion[] };
   /** The model is still writing the call; its name and title may yet change. */
   writing?: boolean;
 }
@@ -665,6 +677,9 @@ export type RunEvent =
   | { type: "tool_output"; callId: string; output: string }
   | { type: "approval_requested"; approvalId: string; callId: string; note: string }
   | { type: "approval_resolved"; approvalId: string; callId: string; approved: boolean }
+  /** The agent asks the user, in the tool call `callId`; `questions_closed` follows. */
+  | { type: "questions_asked"; questionsId: string; callId: string; questions: ToolQuestion[] }
+  | { type: "questions_closed"; questionsId: string; callId: string }
   | {
       type: "tool_finished";
       callId: string;

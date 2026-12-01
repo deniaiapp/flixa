@@ -1,5 +1,7 @@
 import {
   CORE_TOOLS,
+  createAskUserQuestionTool,
+  createWebSearchTool,
   runAgentLoop,
   type AgentEvent,
   type AgentLoopResult,
@@ -13,6 +15,7 @@ import { getCompactTokenThreshold } from '../llm/compact';
 import { loadAgentFeatures, withMcpServers, withSubagents } from '@deniai/flixa-core/node';
 import { buildAgentSystemPrompt, latestUserText, withLatestUserText } from './systemPrompt';
 import { getApiKey, getModel, getReasoningEffort } from '../llm/provider';
+import { askUserInEditor } from './askUser';
 import { createVscodeToolHost } from './host';
 
 export interface ExtensionAgentTurnOptions {
@@ -77,7 +80,12 @@ export async function runExtensionAgentTurn(
           ...features.promptBlocks,
         ].join('\n\n'),
         input,
-        tools: [...CORE_TOOLS, ...features.tools],
+        tools: [
+          ...CORE_TOOLS,
+          ...features.tools,
+          createWebSearchTool(getAgentResponsesClient()),
+          createAskUserQuestionTool((questions, call) => askUserInEditor(questions, call.signal)),
+        ],
         host: createVscodeToolHost({
           workspaceRoot: options.workspaceRoot,
           getApprovalMode: () => options.approvalMode,

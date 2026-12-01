@@ -136,6 +136,8 @@ export interface ToolResult {
 export interface ToolContext {
   host: ToolHost;
   signal?: AbortSignal;
+  /** The id of the call being run, when the caller has one. */
+  callId?: string;
   /** Defaults to true. When false, Bash refuses to run. */
   allowShell?: boolean;
   /** Defaults to true. When false, Write/Edit/Delete refuse to run. */
@@ -152,6 +154,11 @@ export interface AgentTool {
   description: string;
   parameters: JsonSchema;
   category: ToolCategory;
+  /**
+   * The tool is itself a question to the user (`AskUserQuestion`): it runs in every
+   * approval mode without asking first.
+   */
+  interactive?: boolean;
   /** Short title for approval cards and tool-call rows, e.g. `Edit src/a.ts`. */
   title?: (input: Record<string, unknown>) => string;
   /** Throws on invalid input or failure; the agent loop turns errors into a failed result. */

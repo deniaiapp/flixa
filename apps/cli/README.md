@@ -130,7 +130,11 @@ Inside chat:
 - The agent can start background commands (`Bash` with `run_in_background`, then
   `BashOutput` / `KillShell`), delegate work to sub-agents (`Task`), and load
   skills (`Skill`).
-- `/agents`, `/skills`, `/permissions` and `/hooks` show what is configured.
+- `/agents`, `/skills`, `/permissions`, `/hooks` and `/mcp` show what is configured.
+- The agent can ask you instead of guessing (`AskUserQuestion`): a question with two to
+  four options appears above the prompt. Up/Down move, Enter chooses (Space ticks where
+  several can be chosen), "Other" lets you type your own answer, and Esc dismisses the
+  questions. Not offered with `--print`, where nobody is there to answer.
 
 #### Sub-agents and skills
 

@@ -182,6 +182,17 @@ Details:
   (`agents/<name>.md` in the same folders), and gets back only its report; its tool calls
   show in the thread. A one-line message that begins with `#` is saved as a note to the
   project's `AGENTS.md` instead of being sent, and `/memory` shows or adds notes.
+  Flixa's own agent can search the web (`WebSearch`): it asks first unless the thread
+  allows everything or an allow rule names `WebSearch`, and a search is paid from your
+  usage at what it costs (about 24,000 units for five pages). The API-key providers have
+  no search. The agent can also ask you instead of guessing: its questions show as a card under the
+  tool call, with the options to choose from and a field for your own answer.
+  **MCP servers** work for both as well: the ones in `~/.flixa/mcp.json`, the ones you
+  added to Claude Code (`~/.claude.json`), and a project's `.mcp.json` once you approved
+  them with `/mcp approve <server>` (`/mcp` lists them and their tools). A server's tool
+  asks before it runs in every approval mode but the one that asks nothing, unless an
+  allow rule names it (`mcp__<server>` or `mcp__<server>__<tool>`). The format and the
+  limits are the Flixa CLI's (see its README).
 - **Progress**: while an agent works, the line under its reply shows a spinner, what it
   is doing (thinking, writing, running a tool, waiting for your approval, compacting), and
   how long the turn has been going.

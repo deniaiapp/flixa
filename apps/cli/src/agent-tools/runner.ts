@@ -1,6 +1,8 @@
 import { cwd } from "node:process";
 import { FlixaApiError } from "@deniai/flixa-api-client";
 import {
+  createAskUserQuestionTool,
+  createWebSearchTool,
   needsApproval,
   previewForDisplay,
   runAgentLoop,
@@ -9,6 +11,7 @@ import {
   type AgentTool,
   type AgentToolCall,
   type ApprovalPolicy,
+  type AskUser,
   type ResponseItem,
   responsesContextParts,
   type ContextPart,
@@ -67,6 +70,8 @@ export interface AgentRunOptions {
   guards?: ToolGuards;
   /** The user's MCP servers and their tools; connected to when omitted. */
   mcp?: McpFeatures;
+  /** How the agent's questions reach the user (`AskUserQuestion`); without it, no such tool. */
+  askUser?: AskUser;
   /**
    * Messages the user sent while the turn runs; asked after each step. What it returns
    * joins the conversation, and a turn that was about to end goes on with it.
@@ -145,8 +150,15 @@ export async function runAgentTurn(options: AgentRunOptions): Promise<AgentRunRe
   const guards = options.guards ?? loadToolGuards(workspaceRoot);
   const allowTask = options.allowTask !== false;
   const mcp = options.mcp ?? (await loadMcpFeatures(workspaceRoot, { signal: options.signal }));
-  // Beside the CLI's own tools: the MCP servers'.
-  const extraTools = mcp.tools;
+  const client = {
+    apiKey: options.apiKey,
+    baseUrl: options.baseUrl,
+    headers: getFlixaCliClientHeaders(),
+    fetch: options.fetch,
+  };
+  // Beside the CLI's own tools: the MCP servers', the web search of the Flixa API, and
+  // the agent's questions where a user can answer.
+  const extraTools = withAskUser([...mcp.tools, createWebSearchTool(client)], options.askUser);
   const tools = getAgentTools({
     allowShell,
     allowFileEdits,
@@ -169,12 +181,7 @@ export async function runAgentTurn(options: AgentRunOptions): Promise<AgentRunRe
   let result;
   try {
     result = await runAgentLoop({
-      client: {
-        apiKey: options.apiKey,
-        baseUrl: options.baseUrl,
-        headers: getFlixaCliClientHeaders(),
-        fetch: options.fetch,
-      },
+      client,
       model: options.model,
       instructions: [buildSystemPrompt(options), ...mcp.promptBlocks].join("\n\n"),
       input: baseHistory.map((message) => ({ role: message.role, content: message.content })),
@@ -356,6 +363,11 @@ async function runSubagentTurn(
   });
 
   return runSubagentStopHooks(guards, definition.name, result.finalText, parent.signal);
+}
+
+/** A turn's extra tools: the MCP servers', and `AskUserQuestion` where a user can answer. */
+export function withAskUser(tools: readonly AgentTool[], askUser?: AskUser): AgentTool[] {
+  return askUser ? [...tools, createAskUserQuestionTool(askUser)] : [...tools];
 }
 
 type CliModeOptions = Pick<

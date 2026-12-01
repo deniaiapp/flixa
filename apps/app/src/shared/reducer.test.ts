@@ -97,6 +97,38 @@ describe("applyRunEvent", () => {
     expect(result.parts[0]).toMatchObject({ status: "done", output: "ok", approvalId: undefined });
   });
 
+  it("shows the agent's questions with their tool call until they are answered", () => {
+    const questions = [
+      {
+        question: "Which database?",
+        header: "Database",
+        options: [{ label: "Postgres" }, { label: "SQLite" }],
+        multiSelect: false,
+      },
+    ];
+    const asked = apply([
+      { type: "tool_started", callId: "c1", name: "AskUserQuestion", title: "Ask: Database" },
+      { type: "questions_asked", questionsId: "q1", callId: "c1", questions },
+    ]);
+    expect(asked.parts[0]).toMatchObject({
+      status: "running",
+      questions: { id: "q1", items: questions },
+    });
+    // An answer to questions that are no longer the call's changes nothing.
+    expect(
+      applyRunEvent(asked, { type: "questions_closed", questionsId: "old", callId: "c1" }).parts[0],
+    ).toMatchObject({ questions: { id: "q1" } });
+    const closed = applyRunEvent(asked, {
+      type: "questions_closed",
+      questionsId: "q1",
+      callId: "c1",
+    });
+    expect(closed.parts[0]).toMatchObject({ status: "running", questions: undefined });
+    // A run that stops takes its questions with it.
+    const stopped = applyRunEvent(asked, { type: "run_finished", status: "cancelled" });
+    expect(stopped.parts[0]).toMatchObject({ status: "failed", questions: undefined });
+  });
+
   it("marks a denied approval", () => {
     const result = apply([
       { type: "tool_started", callId: "c1", name: "Write", title: "Write a.ts" },
