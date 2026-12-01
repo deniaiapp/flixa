@@ -476,9 +476,7 @@ describe("Responses route streaming", () => {
     }
   });
 
-  test("sends GPT-6.2 Sol to AgentRouter under its own model id", async () => {
-    const previousKey = process.env.AGENTROUTER_API_KEY;
-    process.env.AGENTROUTER_API_KEY = "agentrouter-local-test-key";
+  test("sends every model to Deni AI API under its catalog id", async () => {
     let upstreamUrl = "";
     let upstreamInit: RequestInit | undefined;
     const fetchSpy = mockFetch(async (url, init) => {
@@ -493,16 +491,129 @@ describe("Responses route streaming", () => {
         body: JSON.stringify({ model: "openai/gpt-6.2-sol", input: "hello" }),
       });
       assert.equal(response.status, 200);
-      assert.equal(upstreamUrl, "https://agentrouter.org/v1/responses");
-      assert.equal(JSON.parse(String(upstreamInit?.body)).model, "gpt-6.2-sol");
+      // Deni AI API sends GPT-6.2 Sol on to AgentRouter itself.
+      assert.equal(upstreamUrl, "https://api.deniai.app/v1/responses");
+      assert.equal(JSON.parse(String(upstreamInit?.body)).model, "openai/gpt-6.2-sol");
       assert.equal(
         (upstreamInit?.headers as Record<string, string> | undefined)?.Authorization,
-        "Bearer agentrouter-local-test-key",
+        "Bearer deni_local_test_key",
       );
     } finally {
       fetchSpy.mock.restore();
-      if (previousKey === undefined) delete process.env.AGENTROUTER_API_KEY;
-      else process.env.AGENTROUTER_API_KEY = previousKey;
+    }
+  });
+});
+
+describe("every route goes through Deni AI API", () => {
+  function capture(reply: () => Response) {
+    const sent: Array<{ url: string; headers: Headers; body: Record<string, unknown> }> = [];
+    const spy = mockFetch(async (url, init) => {
+      sent.push({
+        url: String(url instanceof Request ? url.url : url),
+        headers: new Headers(url instanceof Request ? url.headers : init?.headers),
+        body: JSON.parse(
+          String(url instanceof Request ? await url.clone().text() : init?.body),
+        ) as Record<string, unknown>,
+      });
+      return reply();
+    });
+    return { sent, spy };
+  }
+
+  test("Anthropic messages, under the catalog id, with the client's anthropic-* headers", async () => {
+    const { sent, spy } = capture(() =>
+      Response.json({
+        id: "msg_1",
+        type: "message",
+        role: "assistant",
+        content: [{ type: "text", text: "hi" }],
+        usage: { input_tokens: 3, output_tokens: 1 },
+      }),
+    );
+    try {
+      const response = await app.request("/v1/messages", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "anthropic-beta": "interleaved-thinking-2025-05-14",
+        },
+        body: JSON.stringify({
+          model: "claude-sonnet-5-5",
+          max_tokens: 16,
+          messages: [{ role: "user", content: "hi" }],
+        }),
+      });
+      assert.equal(response.status, 200);
+      assert.equal(sent[0]!.url, "https://api.deniai.app/v1/messages");
+      assert.equal(sent[0]!.headers.get("authorization"), "Bearer deni_local_test_key");
+      assert.equal(sent[0]!.headers.get("anthropic-beta"), "interleaved-thinking-2025-05-14");
+      assert.equal(sent[0]!.body.model, "anthropic/claude-sonnet-5.5");
+      // Deni AI API chooses OpenRouter's provider itself.
+      assert.equal(sent[0]!.body.provider, undefined);
+    } finally {
+      spy.mock.restore();
+    }
+  });
+
+  test("chat completions, with the effort in the form each upstream takes", async () => {
+    const { sent, spy } = capture(() =>
+      Response.json({
+        id: "chatcmpl_1",
+        object: "chat.completion",
+        created: 1,
+        model: "m",
+        choices: [
+          { index: 0, message: { role: "assistant", content: "hi" }, finish_reason: "stop" },
+        ],
+        usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
+      }),
+    );
+    try {
+      for (const model of ["anthropic/claude-sonnet-5.5", "openai/gpt-6-luna"]) {
+        const response = await app.request("/v1/agent/chat/completions", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            model,
+            messages: [{ role: "user", content: "hi" }],
+            reasoning_effort: "high",
+          }),
+        });
+        assert.equal(response.status, 200, model);
+      }
+      assert.deepEqual(
+        sent.map((s) => s.url),
+        [
+          "https://api.deniai.app/v1/chat/completions",
+          "https://api.deniai.app/v1/chat/completions",
+        ],
+      );
+      // Claude: OpenRouter's form, and a prompt-cache mark; GPT: OpenAI's own form.
+      assert.deepEqual(sent[0]!.body.reasoning, { effort: "high" });
+      assert.equal(sent[0]!.body.reasoning_effort, undefined);
+      assert.notEqual(sent[0]!.body.cache_control, undefined);
+      assert.equal(sent[1]!.body.reasoning_effort, "high");
+      assert.equal(sent[1]!.body.reasoning, undefined);
+    } finally {
+      spy.mock.restore();
+    }
+  });
+
+  test("compaction, for Claude too", async () => {
+    const { sent, spy } = capture(() =>
+      Response.json({ id: "resp_1", object: "response.compaction", output: [], usage: {} }),
+    );
+    try {
+      const response = await app.request("/v1/agent/responses/compact", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: "anthropic/claude-opus-5.5", input: "a long history" }),
+      });
+      assert.equal(response.status, 200);
+      assert.equal(sent[0]!.url, "https://api.deniai.app/v1/responses/compact");
+      assert.equal(sent[0]!.body.model, "anthropic/claude-opus-5.5");
+    } finally {
+      spy.mock.restore();
     }
   });
 });

@@ -104,14 +104,7 @@ export interface ResponsesCompactRequest {
   previous_response_id?: string;
 }
 
+/** The upstream of a model: Deni AI API, for every model (see `getClient`). */
 export type ClientResult =
-  | { type: "openrouter"; providerName: string }
-  | {
-      type: "openai";
-      client: OpenAI;
-      providerName: string;
-      /** Model id the provider expects, when it differs from the requested one. */
-      upstreamModel?: string;
-    }
   | { type: "deni"; client: OpenAI; providerName: string }
   | { error: string };

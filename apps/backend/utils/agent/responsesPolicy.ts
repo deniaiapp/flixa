@@ -17,25 +17,6 @@ export type ContextManagementEntry = {
   compact_threshold?: number | null;
 };
 
-export function isChatViaResponsesEnabled(): boolean {
-  const value = process.env.FLIXA_CHAT_VIA_RESPONSES?.toLowerCase();
-  // Default on: OpenAI recommends Responses over Chat Completions for agents.
-  return value !== "0" && value !== "false" && value !== "off";
-}
-
-/** Models where Responses + retained reasoning is the recommended path. */
-export function isOpenAIFamilyModel(model: string): boolean {
-  const normalized = model.toLowerCase();
-  return (
-    normalized.startsWith("openai/") ||
-    normalized.includes("gpt-") ||
-    normalized.includes("o1") ||
-    normalized.includes("o3") ||
-    normalized.includes("o4") ||
-    normalized.includes("codex")
-  );
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }

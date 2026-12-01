@@ -14,27 +14,15 @@ import {
   type AgentRequest,
   type ResponsesRequest,
   type ResponsesCompactRequest,
-  applyAnthropicNativePromptCaching,
   applyAutomaticPromptCaching,
-  AGENTROUTER_PROVIDER_NAME,
-  AGENTROUTER_USER_AGENT,
+  type ClientResult,
   getClient,
-  isAnthropicModel,
-  convertAnthropicResponseToOpenAI,
-  convertAnthropicStreamEventToOpenAI,
-  convertMessagesToAnthropic,
-  convertToolsToAnthropic,
-  extractAnthropicSystemPrompt,
+  getDeniApiBaseUrl,
+  isOpenRouterRoutedModel,
+  resolveAvailableModelId,
   convertMessagesToResponsesInput,
-  convertToolsToOpenRouter,
-  convertResponsesToChatCompletion,
-  convertResponsesStreamEventToChatChunks,
-  convertResponsesUsageToChatUsage,
   normalizeResponsesInputItems,
-  createResponsesToChatStreamState,
   applyResponsesBestPractices,
-  isChatViaResponsesEnabled,
-  isOpenAIFamilyModel,
   assertNoReservedCollaborationToolsInUpstreamBody,
   rewriteCollaborationNamesInChatPayload,
   rewriteCollaborationNamesInResponsesPayload,
@@ -66,19 +54,6 @@ const router = new Hono<{
 router.get("/agent", (c) => {
   return c.json({ object: "agent", status: "ok" }, 200);
 });
-
-const anthropicFailoverClient = new Anthropic({
-  apiKey: process.env.ANTHROPIC_API_KEY || "",
-});
-
-const OPENROUTER_MESSAGES_FAILOVER_TTL_MS = 60 * 60 * 1000;
-const openRouterMessagesFailoverCache = new Map<
-  string,
-  {
-    expiresAt: number;
-    status: number;
-  }
->();
 
 // Resolved once at startup so the hot path can skip all debug work
 // (summaries, extra SSE JSON.parse passes) with a single boolean check.
@@ -310,106 +285,39 @@ function collectAnthropicUsageFromSseEvent(
   return usageSnapshot;
 }
 
-type ResponsesClientResult = Extract<
-  ReturnType<typeof getClient>,
-  { type: "openrouter" | "openai" | "deni" }
->;
+type ResponsesClientResult = Extract<ClientResult, { type: "deni" }>;
 
-function getResponsesBaseUrl(clientResult: ResponsesClientResult): string {
-  if (clientResult.type === "openrouter") {
-    return "https://openrouter.ai/api/v1/responses";
-  }
-
-  return `${clientResult.client.baseURL}/responses`;
+function getResponsesBaseUrl(): string {
+  return `${getDeniApiBaseUrl()}/responses`;
 }
 
 function getResponsesHeaders(clientResult: ResponsesClientResult): Record<string, string> {
-  if (clientResult.type === "openrouter") {
-    return {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
-      "HTTP-Referer": "https://flixa.deniai.app",
-      "X-OpenRouter-Title": "Deni AI Flixa",
-      "X-OpenRouter-Categories": "cli-agent,ide-extension",
-      "X-OpenRouter-Experimental-Metadata": "enabled",
-    };
-  }
-
   return {
     "Content-Type": "application/json",
     Authorization: `Bearer ${clientResult.client.apiKey ?? ""}`,
-    ...(clientResult.providerName === AGENTROUTER_PROVIDER_NAME
-      ? { "User-Agent": AGENTROUTER_USER_AGENT }
-      : {}),
   };
 }
 
-function getOpenRouterProviderRouting(model: string): { only: string[] } | undefined {
-  if (isAnthropicModel(model)) {
-    return { only: ["anthropic"] };
-  }
-
-  return undefined;
+/**
+ * How a Responses request is shaped for a model: as for OpenAI's own API, or as for
+ * OpenRouter's Responses compatibility, which Deni AI API hands Anthropic and Google
+ * models to unchanged.
+ */
+function responsesProviderKind(model: string): ResponsesProviderKind {
+  return isOpenRouterRoutedModel(model) ? "openrouter" : "openai";
 }
 
-function hasAnthropicFailoverKey(): boolean {
-  return Boolean(process.env.ANTHROPIC_API_KEY);
-}
-
-function shouldFailoverToAnthropic(status: number, model: string): boolean {
-  return status === 402 && isAnthropicModel(model) && hasAnthropicFailoverKey();
-}
-
-function getOpenRouterMessagesFailoverCacheKey(model: string): string {
-  return model.toLowerCase();
-}
-
-function getOpenRouterMessagesFailoverState(
-  model: string,
-): { expiresAt: number; status: number } | null {
-  const cacheKey = getOpenRouterMessagesFailoverCacheKey(model);
-  const state = openRouterMessagesFailoverCache.get(cacheKey);
-  if (!state) {
-    return null;
-  }
-
-  if (state.expiresAt <= Date.now()) {
-    openRouterMessagesFailoverCache.delete(cacheKey);
-    return null;
-  }
-
-  return state;
-}
-
-function setOpenRouterMessagesFailoverState(model: string, status: number): void {
-  openRouterMessagesFailoverCache.set(getOpenRouterMessagesFailoverCacheKey(model), {
-    expiresAt: Date.now() + OPENROUTER_MESSAGES_FAILOVER_TTL_MS,
-    status,
-  });
-}
-
-function clearOpenRouterMessagesFailoverState(model: string): void {
-  openRouterMessagesFailoverCache.delete(getOpenRouterMessagesFailoverCacheKey(model));
-}
-
-function toAnthropicModelName(model: string): string {
-  return model.startsWith("anthropic/") ? model.slice("anthropic/".length) : model;
-}
-
-function getAnthropicHeaders(requestHeaders: Headers): Record<string, string> {
+/** The client's `anthropic-*` headers (beta flags, version), for Deni AI API's /messages. */
+function forwardedAnthropicHeaders(requestHeaders: Headers): Record<string, string> {
   const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    "x-api-key": process.env.ANTHROPIC_API_KEY || "",
     "anthropic-version": requestHeaders.get("anthropic-version") || "2023-06-01",
   };
-
   for (const [key, value] of requestHeaders.entries()) {
     const normalizedKey = key.toLowerCase();
     if (normalizedKey.startsWith("anthropic-") && normalizedKey !== "anthropic-version") {
       headers[normalizedKey] = value;
     }
   }
-
   return headers;
 }
 
@@ -521,51 +429,6 @@ function normalizeResponsesToolChoice(
   return toolChoice;
 }
 
-function normalizeOpenRouterToolChoice(
-  toolChoice: AgentRequest["tool_choice"],
-  hasToolResult = false,
-): unknown {
-  if (hasToolResult && toolChoice !== undefined && toolChoice !== "none") {
-    return "auto";
-  }
-
-  if (
-    toolChoice === undefined ||
-    toolChoice === "none" ||
-    toolChoice === "auto" ||
-    toolChoice === "required"
-  ) {
-    return toolChoice;
-  }
-
-  if (!toolChoice || typeof toolChoice !== "object") {
-    return undefined;
-  }
-
-  const toolChoiceRecord = toolChoice as unknown as Record<string, unknown>;
-  const functionRecord =
-    toolChoiceRecord.function &&
-    typeof toolChoiceRecord.function === "object" &&
-    !Array.isArray(toolChoiceRecord.function)
-      ? (toolChoiceRecord.function as Record<string, unknown>)
-      : null;
-
-  if (
-    toolChoiceRecord.type === "function" &&
-    functionRecord &&
-    typeof functionRecord.name === "string"
-  ) {
-    return {
-      type: "function",
-      function: {
-        name: functionRecord.name,
-      },
-    };
-  }
-
-  return undefined;
-}
-
 function normalizeOpenAIChatToolChoice(
   toolChoice: AgentRequest["tool_choice"],
   hasToolResult: boolean,
@@ -620,49 +483,6 @@ function normalizeAnthropicToolChoiceAfterToolResult(
   }
 
   return { type: "auto" };
-}
-
-function normalizeAnthropicChatToolChoice(
-  toolChoice: AgentRequest["tool_choice"],
-  hasToolResult: boolean,
-): Anthropic.Messages.MessageCreateParams["tool_choice"] {
-  if (hasToolResult && toolChoice !== undefined && toolChoice !== "none") {
-    return { type: "auto" };
-  }
-
-  if (toolChoice === undefined) {
-    return undefined;
-  }
-
-  if (toolChoice === "none" || toolChoice === "auto") {
-    return { type: toolChoice };
-  }
-
-  if (toolChoice === "required") {
-    return { type: "any" };
-  }
-
-  if (!toolChoice || typeof toolChoice !== "object") {
-    return undefined;
-  }
-
-  const toolChoiceRecord = toolChoice as unknown as Record<string, unknown>;
-  const functionRecord =
-    toolChoiceRecord.function &&
-    typeof toolChoiceRecord.function === "object" &&
-    !Array.isArray(toolChoiceRecord.function)
-      ? (toolChoiceRecord.function as Record<string, unknown>)
-      : null;
-
-  if (
-    toolChoiceRecord.type === "function" &&
-    functionRecord &&
-    typeof functionRecord.name === "string"
-  ) {
-    return { type: "tool", name: functionRecord.name };
-  }
-
-  return undefined;
 }
 
 function hasChatToolTranscript(input: unknown[]): boolean {
@@ -797,63 +617,6 @@ function normalizeResponsesRequest(
   return withBestPractices;
 }
 
-/**
- * Build a Responses request from a Chat Completions body so OpenAI-style
- * agent traffic can use retained reasoning under the hood.
- */
-function buildResponsesRequestFromChat(
-  body: AgentRequest,
-  provider: ResponsesProviderKind,
-): Record<string, unknown> {
-  const hasToolResult = hasChatToolResult(body.messages);
-  const input = convertMessagesToResponsesInput(body.messages);
-  const tools = normalizeResponsesTools(body.tools);
-  const toolChoice =
-    tools && tools.length > 0
-      ? normalizeResponsesToolChoice(
-          body.tool_choice as ResponsesRequest["tool_choice"],
-          hasToolResult,
-        )
-      : undefined;
-
-  const reasoning = body.reasoning_effort ? { effort: body.reasoning_effort } : undefined;
-
-  const normalized: Record<string, unknown> = {
-    model: body.model,
-    input,
-    stream: body.stream ?? false,
-  };
-
-  if (body.temperature !== undefined) {
-    normalized.temperature = body.temperature;
-  }
-  if (body.top_p !== undefined) {
-    normalized.top_p = body.top_p;
-  }
-  if (body.max_tokens !== undefined) {
-    normalized.max_output_tokens = body.max_tokens;
-  }
-  if (reasoning !== undefined) {
-    normalized.reasoning = reasoning;
-  }
-  if (tools !== undefined) {
-    normalized.tools = tools;
-  }
-  if (toolChoice !== undefined) {
-    normalized.tool_choice = toolChoice;
-  }
-
-  const withBestPractices = applyResponsesBestPractices(normalized, provider);
-  sanitizeReservedCollaborationInResponsesRequest(withBestPractices, body.model);
-  return withBestPractices;
-}
-
-function shouldRouteChatViaResponses(model: string): boolean {
-  // Prefer Responses for OpenAI family only — retained reasoning is
-  // OpenAI-centric; keep other providers on Chat Completions.
-  return isChatViaResponsesEnabled() && !isAnthropicModel(model) && isOpenAIFamilyModel(model);
-}
-
 function normalizeCompactRequest(
   body: ResponsesCompactRequest,
   provider: ResponsesProviderKind,
@@ -899,31 +662,18 @@ async function proxyResponsesUpstream(options: {
   clientResult: ResponsesClientResult;
   providerRequest: Record<string, unknown>;
   stream: boolean;
-  /** When true, convert Responses payload/stream back to Chat Completions. */
-  asChatCompletion?: boolean;
   model: string;
 }): Promise<Response> {
-  const { auth, requestId, clientResult, providerRequest, stream, asChatCompletion, model } =
-    options;
+  const { auth, requestId, clientResult, providerRequest, stream, model } = options;
   const providerName = clientResult.providerName;
-  const url = getResponsesBaseUrl(clientResult);
+  const url = getResponsesBaseUrl();
   const headers = getResponsesHeaders(clientResult);
 
-  const upstreamBody: Record<string, unknown> =
-    clientResult.type === "openrouter"
-      ? applyAutomaticPromptCaching(
-          {
-            ...providerRequest,
-            provider: getOpenRouterProviderRouting(model),
-          } as Record<string, unknown>,
-          model,
-        )
-      : providerRequest;
-
-  // AgentRouter takes its own model ids (no `openai/` prefix).
-  if (clientResult.type === "openai" && clientResult.upstreamModel) {
-    upstreamBody.model = clientResult.upstreamModel;
-  }
+  // Prompt caching marks for Claude and Gemini; Deni AI API passes them on unchanged.
+  const upstreamBody: Record<string, unknown> = applyAutomaticPromptCaching(
+    { ...providerRequest },
+    model,
+  );
 
   // Last-mile guard: Responses input items must be flat even when a provider
   // request was assembled by a compatibility path after normalization.
@@ -940,7 +690,6 @@ async function proxyResponsesUpstream(options: {
     provider: providerName,
     model,
     stream,
-    asChatCompletion: asChatCompletion ?? false,
     hasContextManagement: upstreamBody.context_management !== undefined,
     store: upstreamBody.store,
     include: upstreamBody.include,
@@ -981,17 +730,6 @@ async function proxyResponsesUpstream(options: {
   }
 
   if (stream && response.body) {
-    if (asChatCompletion) {
-      return createChatStreamFromResponsesUpstream(
-        auth,
-        requestId,
-        providerName,
-        model,
-        response,
-        upstreamTimeout,
-      );
-    }
-
     return createResponsesPassthroughStream(auth, response, upstreamTimeout);
   }
 
@@ -1006,22 +744,6 @@ async function proxyResponsesUpstream(options: {
     parsedResponse = JSON.parse(responseBody) as Record<string, unknown>;
   } catch {
     parsedResponse = null;
-  }
-
-  if (asChatCompletion) {
-    const chatCompletion = rewriteCollaborationNamesInChatPayload(
-      convertResponsesToChatCompletion(parsedResponse ?? {}, model),
-    ) as Record<string, unknown>;
-    await finalizeUsage(auth, chatCompletion.usage);
-    agentDebugLog("chat.response_via_responses", () => ({
-      requestId,
-      provider: providerName,
-      response: summarizeChatCompletionResponse(chatCompletion),
-    }));
-    return new Response(JSON.stringify(chatCompletion), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
   }
 
   const clientFacing =
@@ -1117,159 +839,6 @@ function createResponsesPassthroughStream(
   });
 }
 
-function createChatStreamFromResponsesUpstream(
-  auth: AgentAuthContext,
-  requestId: string | undefined,
-  providerName: string,
-  model: string,
-  response: Response,
-  upstreamTimeout: UpstreamTimeout,
-): Response {
-  const reader = response.body!.getReader();
-  const decoder = new TextDecoder();
-  const encoder = new TextEncoder();
-  const streamState = createResponsesToChatStreamState(model);
-  const streamDebug = createChatStreamDebugSummary();
-  let usageSnapshot: Record<string, number> = {};
-  let usageSettled = false;
-  let cancelled = false;
-  let finished = false;
-
-  const readable = new ReadableStream({
-    async start(controller) {
-      let buffer = "";
-
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (cancelled) return;
-          if (done) break;
-          upstreamTimeout.refresh();
-
-          buffer += decoder.decode(value, { stream: true });
-          const eventBlocks = buffer.split(/\r?\n\r?\n/);
-          buffer = eventBlocks.pop() ?? "";
-
-          for (const eventBlock of eventBlocks) {
-            const payload = eventBlock
-              .split(/\r?\n/)
-              .filter((line) => line.startsWith("data:"))
-              .map((line) => line.slice(5).trimStart())
-              .join("\n");
-
-            if (!payload || payload === "[DONE]") {
-              continue;
-            }
-
-            let event: unknown;
-            try {
-              event = JSON.parse(payload);
-            } catch {
-              continue;
-            }
-
-            usageSnapshot = collectResponsesUsageFromSseEvent(eventBlock, usageSnapshot, auth);
-
-            const chunks = convertResponsesStreamEventToChatChunks(event, streamState);
-            for (const rawChunk of chunks) {
-              const chunk = rewriteCollaborationNamesInChatPayload(rawChunk) as Record<
-                string,
-                unknown
-              >;
-              const data = JSON.stringify(chunk);
-              collectChatDebugFromSseEvent(`data: ${data}\n\n`, streamDebug);
-              if (chunk.usage) {
-                usageSnapshot = mergeUsageSnapshot(usageSnapshot, chunk.usage);
-              }
-              controller.enqueue(encoder.encode(`data: ${data}\n\n`));
-              if (
-                Array.isArray(chunk.choices) &&
-                chunk.choices[0] &&
-                typeof chunk.choices[0] === "object" &&
-                (chunk.choices[0] as { finish_reason?: unknown }).finish_reason
-              ) {
-                finished = true;
-              }
-            }
-          }
-        }
-
-        if (cancelled) return;
-        buffer += decoder.decode();
-        if (buffer.trim()) {
-          usageSnapshot = collectResponsesUsageFromSseEvent(buffer, usageSnapshot, auth);
-        }
-
-        if (!finished) {
-          const usage = convertResponsesUsageToChatUsage(usageSnapshot);
-          const finalChunk = {
-            id: streamState.id,
-            object: "chat.completion.chunk",
-            created: streamState.created,
-            model: streamState.model,
-            choices: [
-              {
-                index: 0,
-                delta: {},
-                finish_reason: streamState.finishReason ?? "stop",
-                logprobs: null,
-              },
-            ],
-            ...(usage ? { usage } : {}),
-          };
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify(finalChunk)}\n\n`));
-        }
-
-        usageSettled = true;
-        await finalizeUsage(auth, streamState.usage ?? usageSnapshot, false);
-        upstreamTimeout.dispose();
-        agentDebugLog("chat.stream_complete_via_responses", {
-          requestId,
-          provider: providerName,
-          usage: streamState.usage ?? usageSnapshot,
-          stream: streamDebug,
-        });
-        controller.enqueue(encoder.encode("data: [DONE]\n\n"));
-        controller.close();
-      } catch (error) {
-        if (cancelled) return;
-        upstreamTimeout.dispose();
-        agentDebugLog("chat.stream_error_via_responses", {
-          requestId,
-          provider: providerName,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        if (!usageSettled) {
-          usageSettled = true;
-          await finalizeUsage(auth, usageSnapshot, false);
-        }
-        controller.error(error);
-      }
-    },
-    cancel() {
-      cancelled = true;
-      upstreamTimeout.abort();
-      upstreamTimeout.dispose();
-      reader.cancel().catch(() => {});
-      if (!usageSettled) {
-        usageSettled = true;
-        return finalizeUsage(auth, streamState.usage ?? usageSnapshot, false).catch((error) =>
-          console.error("[Usage] finalize-on-cancel failed:", error),
-        );
-      }
-    },
-  });
-
-  return new Response(readable, {
-    status: 200,
-    headers: {
-      "Content-Type": "text/event-stream",
-      "Cache-Control": "no-cache",
-      Connection: "keep-alive",
-    },
-  });
-}
-
 function collectResponsesUsageFromSseEvent(
   eventBlock: string,
   usageSnapshot: Record<string, number>,
@@ -1305,35 +874,6 @@ function collectResponsesUsageFromSseEvent(
 
     if (event.item?.usage) {
       return mergeUsageSnapshot(usageSnapshot, event.item.usage);
-    }
-  } catch {
-    return usageSnapshot;
-  }
-
-  return usageSnapshot;
-}
-
-function collectChatUsageFromSseEvent(
-  eventBlock: string,
-  usageSnapshot: Record<string, number>,
-  auth: AgentAuthContext,
-): Record<string, number> {
-  const payload = eventBlock
-    .split(/\r?\n/)
-    .filter((line) => line.startsWith("data:"))
-    .map((line) => line.slice(5).trimStart())
-    .join("\n");
-
-  if (!payload || payload === "[DONE]") {
-    return usageSnapshot;
-  }
-
-  try {
-    const event = JSON.parse(payload) as { usage?: unknown };
-    auth.usageEstimate?.observe(event);
-
-    if (event.usage) {
-      return mergeUsageSnapshot(usageSnapshot, event.usage);
     }
   } catch {
     return usageSnapshot;
@@ -1466,311 +1006,6 @@ function summarizeChatCompletionResponse(response: unknown): Record<string, unkn
   };
 }
 
-async function createAnthropicChatFailoverResponse(
-  auth: AgentAuthContext,
-  requestId: string,
-  body: AgentRequest,
-  hasToolResult: boolean,
-): Promise<Response> {
-  // Anthropic API version 2026-10-21 (SDK 1.x) no longer accepts temperature or top_p, so the
-  // failover request drops the client's sampling settings.
-  const { messages, model, stream, max_tokens, tools, tool_choice } = body;
-  const anthropicModel = toAnthropicModelName(model);
-  const anthropicMessages = convertMessagesToAnthropic(messages);
-  const anthropicTools = convertToolsToAnthropic(tools);
-  const system = extractAnthropicSystemPrompt(messages);
-  const normalizedToolChoice = normalizeAnthropicChatToolChoice(tool_choice, hasToolResult);
-
-  // The native Anthropic API has no top-level cache_control (unlike
-  // OpenRouter), so add explicit breakpoints to keep prompt caching working
-  // during failover.
-  const requestParams = applyAnthropicNativePromptCaching({
-    model: anthropicModel,
-    messages: anthropicMessages,
-    stream: stream ?? false,
-    max_tokens: max_tokens ?? 4096,
-    system,
-    tools: anthropicTools,
-    tool_choice: normalizedToolChoice,
-  } satisfies Anthropic.Messages.MessageCreateParams);
-
-  agentDebugLog("chat.failover_request", () => ({
-    requestId,
-    provider: "anthropic",
-    model: anthropicModel,
-    stream: requestParams.stream,
-    toolChoice: normalizedToolChoice,
-    tools: summarizeTools(anthropicTools),
-    messages: summarizeChatMessages(anthropicMessages),
-  }));
-
-  if (stream) {
-    const upstreamTimeout = createUpstreamTimeout();
-    let streamResponse: AsyncIterable<Anthropic.MessageStreamEvent>;
-    try {
-      streamResponse = await anthropicFailoverClient.messages.create(
-        {
-          ...requestParams,
-          stream: true,
-        },
-        { signal: upstreamTimeout.signal },
-      );
-      upstreamTimeout.refresh();
-    } catch (error) {
-      upstreamTimeout.dispose();
-      throw error;
-    }
-
-    const encoder = new TextEncoder();
-    let usageSnapshot: Record<string, number> = {};
-    let usageSettled = false;
-    let cancelled = false;
-    const readable = new ReadableStream({
-      async start(controller) {
-        let messageId = `chatcmpl_${requestId}`;
-        const streamDebug = createChatStreamDebugSummary();
-
-        try {
-          for await (const event of streamResponse) {
-            if (cancelled) return;
-            upstreamTimeout.refresh();
-            auth.usageEstimate?.observe(event);
-            if (event.type === "message_start") {
-              messageId = event.message.id;
-              usageSnapshot = mergeUsageSnapshot(usageSnapshot, event.message.usage);
-            }
-
-            if (event.type === "message_delta" && event.usage) {
-              usageSnapshot = mergeUsageSnapshot(usageSnapshot, event.usage);
-            }
-
-            const chunk = convertAnthropicStreamEventToOpenAI(event, messageId, model);
-            if (!chunk) {
-              continue;
-            }
-
-            const data = JSON.stringify(chunk);
-            collectChatDebugFromSseEvent(`data: ${data}\n\n`, streamDebug);
-            controller.enqueue(encoder.encode(`data: ${data}\n\n`));
-          }
-
-          if (cancelled) return;
-          usageSettled = true;
-          await finalizeUsage(auth, usageSnapshot, false);
-          upstreamTimeout.dispose();
-          agentDebugLog("chat.failover_stream_complete", {
-            requestId,
-            provider: "anthropic",
-            usage: usageSnapshot,
-            stream: streamDebug,
-          });
-          controller.enqueue(encoder.encode("data: [DONE]\n\n"));
-          controller.close();
-        } catch (error) {
-          if (cancelled) return;
-          upstreamTimeout.dispose();
-          agentDebugLog("chat.failover_stream_error", {
-            requestId,
-            provider: "anthropic",
-            error: error instanceof Error ? error.message : String(error),
-          });
-          console.error("[Stream Error] provider=anthropic failover:", error);
-          if (!usageSettled) {
-            usageSettled = true;
-            await finalizeUsage(auth, usageSnapshot, false);
-          }
-          controller.error(error);
-        }
-      },
-      cancel() {
-        cancelled = true;
-        upstreamTimeout.abort();
-        upstreamTimeout.dispose();
-        // The client disconnected mid-stream; upstream tokens were still
-        // consumed, so meter what we have observed so far.
-        if (!usageSettled) {
-          usageSettled = true;
-          return finalizeUsage(auth, usageSnapshot, false).catch((error) =>
-            console.error("[Usage] finalize-on-cancel failed:", error),
-          );
-        }
-      },
-    });
-
-    return new Response(readable, {
-      status: 200,
-      headers: {
-        "Content-Type": "text/event-stream",
-        "Cache-Control": "no-cache",
-        Connection: "keep-alive",
-      },
-    });
-  }
-
-  const upstreamTimeout = createUpstreamTimeout();
-  let response: Anthropic.Message;
-  try {
-    response = await anthropicFailoverClient.messages.create(
-      {
-        ...requestParams,
-        stream: false,
-      },
-      { signal: upstreamTimeout.signal },
-    );
-    upstreamTimeout.refresh();
-  } catch (error) {
-    upstreamTimeout.dispose();
-    throw error;
-  }
-  upstreamTimeout.dispose();
-  const openAiResponse = convertAnthropicResponseToOpenAI(response, model);
-
-  await finalizeUsage(auth, response.usage);
-  agentDebugLog("chat.failover_response", () => ({
-    requestId,
-    provider: "anthropic",
-    response: summarizeChatCompletionResponse(openAiResponse),
-  }));
-
-  return new Response(JSON.stringify(openAiResponse), {
-    status: 200,
-    headers: { "Content-Type": "application/json" },
-  });
-}
-
-async function createAnthropicMessagesFailoverResponse(
-  auth: AgentAuthContext,
-  requestHeaders: Headers,
-  body: Anthropic.Messages.MessageCreateParams,
-): Promise<Response> {
-  // The native Anthropic API has no top-level cache_control (unlike
-  // OpenRouter), so add explicit breakpoints to keep prompt caching working
-  // during failover.
-  const anthropicBody = applyAnthropicNativePromptCaching({
-    ...body,
-    model: toAnthropicModelName(body.model),
-    tool_choice: normalizeAnthropicToolChoiceAfterToolResult(body),
-  });
-
-  const upstreamTimeout = createUpstreamTimeout();
-  let response: Response;
-  try {
-    response = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: getAnthropicHeaders(requestHeaders),
-      body: JSON.stringify(anthropicBody),
-      signal: upstreamTimeout.signal,
-    });
-    upstreamTimeout.refresh();
-  } catch (error) {
-    upstreamTimeout.dispose();
-    throw error;
-  }
-
-  if (!response.ok) {
-    const errorBody = await response.text();
-    upstreamTimeout.dispose();
-    console.error("[Anthropic messages failover error]:", response.status, errorBody);
-    await releaseReservedUsage(auth);
-    return publicUpstreamErrorResponse(response.status, errorBody);
-  }
-
-  if (body.stream && response.body) {
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let usageSnapshot: Record<string, number> = {};
-    let usageSettled = false;
-    let cancelled = false;
-    const readable = new ReadableStream({
-      async start(controller) {
-        let buffer = "";
-
-        try {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (cancelled) return;
-            if (done) break;
-            upstreamTimeout.refresh();
-
-            buffer += decoder.decode(value, { stream: true });
-            const eventBlocks = buffer.split(/\r?\n\r?\n/);
-            buffer = eventBlocks.pop() ?? "";
-            for (const eventBlock of eventBlocks) {
-              usageSnapshot = collectAnthropicUsageFromSseEvent(eventBlock, usageSnapshot, auth);
-            }
-
-            controller.enqueue(value);
-          }
-
-          buffer += decoder.decode();
-          if (buffer.trim()) {
-            usageSnapshot = collectAnthropicUsageFromSseEvent(buffer, usageSnapshot, auth);
-          }
-
-          usageSettled = true;
-          await finalizeUsage(auth, usageSnapshot, false);
-          upstreamTimeout.dispose();
-          controller.close();
-        } catch (error) {
-          if (cancelled) return;
-          upstreamTimeout.dispose();
-          console.error("[Stream Error] provider=anthropic failover (messages):", error);
-          if (!usageSettled) {
-            usageSettled = true;
-            await finalizeUsage(auth, usageSnapshot, false);
-          }
-          controller.error(error);
-        }
-      },
-      cancel() {
-        cancelled = true;
-        upstreamTimeout.abort();
-        upstreamTimeout.dispose();
-        reader.cancel().catch(() => {});
-        // The client disconnected mid-stream; upstream tokens were still
-        // consumed, so meter what we have observed so far.
-        if (!usageSettled) {
-          usageSettled = true;
-          return finalizeUsage(auth, usageSnapshot, false).catch((error) =>
-            console.error("[Usage] finalize-on-cancel failed:", error),
-          );
-        }
-      },
-    });
-
-    return new Response(readable, {
-      status: response.status,
-      headers: {
-        "Content-Type": response.headers.get("content-type") || "text/event-stream",
-        "Cache-Control": response.headers.get("cache-control") || "no-cache",
-        Connection: "keep-alive",
-      },
-    });
-  }
-
-  let responseBody: string;
-  try {
-    responseBody = await response.text();
-  } finally {
-    upstreamTimeout.dispose();
-  }
-  let parsedResponse: { usage?: unknown } | null = null;
-
-  try {
-    parsedResponse = JSON.parse(responseBody) as { usage?: unknown };
-  } catch {
-    parsedResponse = null;
-  }
-
-  await finalizeUsage(auth, parsedResponse?.usage);
-  return new Response(responseBody, {
-    status: response.status,
-    headers: {
-      "Content-Type": response.headers.get("content-type") || "application/json",
-    },
-  });
-}
-
 /**
  * POST /v1/agent/chat/completions
  * OpenAI-style agent endpoint using official SDKs
@@ -1828,284 +1063,40 @@ router.post("/agent/chat/completions", validateAgentRequest, validateAgentAuth, 
       );
     }
 
-    // OpenAI recommendation: prefer Responses API (retained reasoning)
-    // for OpenAI-family models. Client-facing shape stays Chat Completions.
-    // Deni AI API's /v1/responses drops reasoning settings, so Deni-routed
-    // models stay on its /v1/chat/completions (forwarded as-is) below.
-    if (
-      shouldRouteChatViaResponses(model) &&
-      (clientResult.type === "openrouter" || clientResult.type === "openai")
-    ) {
-      const provider: ResponsesProviderKind = clientResult.type;
-      const responsesBody = buildResponsesRequestFromChat(body, provider);
-
-      agentDebugLog("chat.via_responses", {
-        requestId,
-        provider: clientResult.providerName,
-        model,
-        stream: stream ?? false,
-      });
-
-      return await proxyResponsesUpstream({
-        auth,
-        requestId,
-        clientResult,
-        providerRequest: responsesBody,
-        stream: stream ?? false,
-        asChatCompletion: true,
-        model,
-      });
-    }
-
-    // Call OpenRouter Chat Completions directly for OpenRouter models
-    if (clientResult.type === "openrouter") {
-      const providerName = clientResult.providerName;
-      const normalizedToolChoice = normalizeOpenRouterToolChoice(tool_choice, hasToolResult);
-      const openrouterBody = applyAutomaticPromptCaching(
-        {
-          model,
-          provider: getOpenRouterProviderRouting(model),
-          messages,
-          stream: stream ?? false,
-          stream_options: stream ? { include_usage: true } : undefined,
-          temperature: temperature ?? undefined,
-          max_tokens: max_tokens ?? undefined,
-          top_p: top_p ?? undefined,
-          frequency_penalty: frequency_penalty ?? undefined,
-          presence_penalty: presence_penalty ?? undefined,
-          reasoning: reasoning_effort ? { effort: reasoning_effort } : undefined,
-          tools: convertToolsToOpenRouter(tools),
-          tool_choice: normalizedToolChoice,
-        },
-        model,
-      );
-      assertNoReservedCollaborationToolsInUpstreamBody(
-        openrouterBody as unknown as Record<string, unknown>,
-        model,
-      );
-
-      agentDebugLog("chat.upstream_request", () => ({
-        requestId,
-        provider: providerName,
-        model,
-        stream: openrouterBody.stream,
-        toolChoice: summarizeToolChoice(normalizedToolChoice),
-        tools: summarizeTools(openrouterBody.tools),
-        messages: summarizeChatMessages(messages),
-      }));
-
-      const upstreamTimeout = createUpstreamTimeout();
-      let response: Response;
-      try {
-        response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
-            "HTTP-Referer": "https://flixa.deniai.app",
-            "X-OpenRouter-Title": "Deni AI Flixa",
-            "X-OpenRouter-Categories": "cli-agent,ide-extension",
-            "X-OpenRouter-Experimental-Metadata": "enabled",
-          },
-          body: JSON.stringify(openrouterBody),
-          signal: upstreamTimeout.signal,
-        });
-        upstreamTimeout.refresh();
-      } catch (error) {
-        upstreamTimeout.dispose();
-        throw error;
-      }
-
-      if (!response.ok) {
-        const errorBody = await response.text();
-        upstreamTimeout.dispose();
-        agentDebugLog("chat.upstream_error", {
-          requestId,
-          provider: providerName,
-          status: response.status,
-          contentType: response.headers.get("content-type"),
-          bodyLength: errorBody.length,
-        });
-
-        if (shouldFailoverToAnthropic(response.status, model)) {
-          agentDebugLog("chat.failover_start", {
-            requestId,
-            fromProvider: providerName,
-            toProvider: "anthropic",
-            status: response.status,
-          });
-          return await createAnthropicChatFailoverResponse(auth, requestId, body, hasToolResult);
-        }
-
-        logUpstreamError(
-          { endpoint: "chat.completions", provider: providerName, model, userId: auth.userId },
-          response.status,
-          errorBody,
-        );
-        await releaseReservedUsage(auth);
-        return publicUpstreamErrorResponse(response.status, errorBody);
-      }
-
-      if (stream && response.body) {
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        const encoder = new TextEncoder();
-        const streamDebug = createChatStreamDebugSummary();
-        let usageSnapshot: Record<string, number> = {};
-        let usageSettled = false;
-        let cancelled = false;
-
-        const readable = new ReadableStream({
-          async start(controller) {
-            let buffer = "";
-
-            try {
-              while (true) {
-                const { done, value } = await reader.read();
-                if (cancelled) return;
-                if (done) break;
-                upstreamTimeout.refresh();
-
-                buffer += decoder.decode(value, { stream: true });
-                const eventBlocks = buffer.split(/\r?\n\r?\n/);
-                buffer = eventBlocks.pop() ?? "";
-
-                for (const eventBlock of eventBlocks) {
-                  const clientFacingEvent = rewriteCollaborationNamesInSseEventBlock(eventBlock);
-                  usageSnapshot = collectChatUsageFromSseEvent(
-                    clientFacingEvent,
-                    usageSnapshot,
-                    auth,
-                  );
-                  collectChatDebugFromSseEvent(clientFacingEvent, streamDebug);
-                  controller.enqueue(encoder.encode(`${clientFacingEvent}\n\n`));
-                }
-              }
-
-              if (cancelled) return;
-              buffer += decoder.decode();
-              if (buffer.trim()) {
-                const clientFacingEvent = rewriteCollaborationNamesInSseEventBlock(buffer);
-                usageSnapshot = collectChatUsageFromSseEvent(
-                  clientFacingEvent,
-                  usageSnapshot,
-                  auth,
-                );
-                collectChatDebugFromSseEvent(clientFacingEvent, streamDebug);
-                controller.enqueue(encoder.encode(clientFacingEvent));
-              }
-
-              usageSettled = true;
-              await finalizeUsage(auth, usageSnapshot, false);
-              upstreamTimeout.dispose();
-              agentDebugLog("chat.stream_complete", {
-                requestId,
-                provider: providerName,
-                usage: usageSnapshot,
-                stream: streamDebug,
-              });
-              controller.close();
-            } catch (error) {
-              if (cancelled) return;
-              upstreamTimeout.dispose();
-              agentDebugLog("chat.stream_error", {
-                requestId,
-                provider: providerName,
-                error: error instanceof Error ? error.message : String(error),
-              });
-              console.error(`[Stream Error] provider=${providerName}:`, error);
-              if (!usageSettled) {
-                usageSettled = true;
-                await finalizeUsage(auth, usageSnapshot, false);
-              }
-              controller.error(error);
-            }
-          },
-          cancel() {
-            cancelled = true;
-            upstreamTimeout.abort();
-            upstreamTimeout.dispose();
-            reader.cancel().catch(() => {});
-            // The client disconnected mid-stream; upstream tokens were
-            // still consumed, so meter what we have observed so far.
-            if (!usageSettled) {
-              usageSettled = true;
-              return finalizeUsage(auth, usageSnapshot, false).catch((error) =>
-                console.error("[Usage] finalize-on-cancel failed:", error),
-              );
-            }
-          },
-        });
-
-        return new Response(readable, {
-          status: response.status,
-          headers: {
-            "Content-Type": response.headers.get("content-type") || "text/event-stream",
-            "Cache-Control": response.headers.get("cache-control") || "no-cache",
-            Connection: "keep-alive",
-          },
-        });
-      }
-
-      let responseBody: string;
-      try {
-        responseBody = await response.text();
-      } finally {
-        upstreamTimeout.dispose();
-      }
-      let parsedResponse: Record<string, unknown> | null = null;
-
-      try {
-        parsedResponse = JSON.parse(responseBody) as Record<string, unknown>;
-      } catch {
-        parsedResponse = null;
-      }
-
-      const clientFacing =
-        parsedResponse !== null
-          ? (rewriteCollaborationNamesInChatPayload(parsedResponse) as Record<string, unknown>)
-          : null;
-      await finalizeUsage(auth, clientFacing?.usage ?? parsedResponse?.usage);
-      agentDebugLog("chat.response", () => ({
-        requestId,
-        provider: providerName,
-        status: response.status,
-        response: summarizeChatCompletionResponse(clientFacing ?? parsedResponse),
-      }));
-      return new Response(clientFacing !== null ? JSON.stringify(clientFacing) : responseBody, {
-        status: response.status,
-        headers: {
-          "Content-Type": response.headers.get("content-type") || "application/json",
-        },
-      });
-    }
-
-    // Use OpenAI SDK for Deni AI API / voids.top (fallback)
+    // Deni AI API's /v1/chat/completions, for every model.
     const { client, providerName } = clientResult;
-    const upstreamModel =
-      clientResult.type === "openai" ? (clientResult.upstreamModel ?? model) : model;
     const normalizedToolChoice =
       tools && tools.length > 0
         ? normalizeOpenAIChatToolChoice(tool_choice, hasToolResult)
         : undefined;
 
-    // OpenAI SDK types lag newer effort value (`max`); pass through as-is.
-    const requestParams:
+    // OpenAI SDK types lag newer effort value (`max`); pass through as-is. Deni AI API hands
+    // an Anthropic or Google model's request to OpenRouter unchanged, which takes the effort
+    // as `reasoning`; prompt caching marks for those models go through the same way.
+    const routedToOpenRouter = isOpenRouterRoutedModel(model);
+    const requestParams = applyAutomaticPromptCaching(
+      {
+        model,
+        messages,
+        stream: stream ?? false,
+        stream_options: stream ? { include_usage: true } : undefined,
+        temperature,
+        max_tokens,
+        top_p,
+        frequency_penalty,
+        presence_penalty,
+        ...(reasoning_effort
+          ? routedToOpenRouter
+            ? { reasoning: { effort: reasoning_effort } }
+            : { reasoning_effort: reasoning_effort as OpenAI.ReasoningEffort }
+          : {}),
+        tools: tools && tools.length > 0 ? tools : undefined,
+        tool_choice: normalizedToolChoice,
+      },
+      model,
+    ) as
       | OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming
-      | OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming = {
-      model: upstreamModel,
-      messages,
-      stream: stream ?? false,
-      stream_options: stream ? { include_usage: true } : undefined,
-      temperature,
-      max_tokens,
-      top_p,
-      frequency_penalty,
-      presence_penalty,
-      reasoning_effort: reasoning_effort as OpenAI.ReasoningEffort | undefined,
-      tools: tools && tools.length > 0 ? tools : undefined,
-      tool_choice: normalizedToolChoice,
-    };
+      | OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming;
 
     assertNoReservedCollaborationToolsInUpstreamBody(
       requestParams as unknown as Record<string, unknown>,
@@ -2331,38 +1322,12 @@ router.post("/agent/responses", validateResponsesRequest, validateAgentAuth, asy
       );
     }
 
-    if (clientResult.type === "deni") {
-      return await proxyResponsesUpstream({
-        auth,
-        clientResult,
-        providerRequest: toDeniResponsesRequest(normalizeResponsesRequest(body, "openai")),
-        stream: body.stream ?? false,
-        model: body.model,
-      });
-    }
-
-    if (clientResult.type !== "openrouter" && clientResult.type !== "openai") {
-      await releaseReservedUsage(auth);
-      return c.json(
-        {
-          error: {
-            message: "Internal server error",
-            type: "server_error",
-            param: null,
-            code: "unsupported_provider",
-          },
-        },
-        500,
-      );
-    }
-
-    const provider: ResponsesProviderKind = clientResult.type;
-    const normalizedResponsesRequest = normalizeResponsesRequest(body, provider);
-
     return await proxyResponsesUpstream({
       auth,
       clientResult,
-      providerRequest: normalizedResponsesRequest,
+      providerRequest: toDeniResponsesRequest(
+        normalizeResponsesRequest(body, responsesProviderKind(body.model)),
+      ),
       stream: body.stream ?? false,
       model: body.model,
     });
@@ -2452,43 +1417,8 @@ router.post(
         );
       }
 
-      // Deni AI API and AgentRouter have no /v1/responses/compact. 400 (not 5xx)
-      // so clients do not retry and can fall back to local compaction.
-      if (clientResult.type === "deni" || clientResult.providerName === AGENTROUTER_PROVIDER_NAME) {
-        await releaseReservedUsage(auth);
-        return c.json(
-          {
-            error: {
-              message:
-                "Responses compaction is not available for this model. Use client-side compaction.",
-              type: "invalid_request_error",
-              param: "model",
-              code: "unsupported_model",
-            },
-          },
-          400,
-        );
-      }
-
-      if (clientResult.type !== "openrouter" && clientResult.type !== "openai") {
-        await releaseReservedUsage(auth);
-        return c.json(
-          {
-            error: {
-              message: "Internal server error",
-              type: "server_error",
-              param: null,
-              code: "unsupported_provider",
-            },
-          },
-          500,
-        );
-      }
-
-      const provider: ResponsesProviderKind = clientResult.type;
-      const compactBody = normalizeCompactRequest(body, provider);
-      // Upstream paths are .../responses → .../responses/compact
-      const compactUrl = `${getResponsesBaseUrl(clientResult)}/compact`;
+      const compactBody = normalizeCompactRequest(body, responsesProviderKind(body.model));
+      const compactUrl = `${getResponsesBaseUrl()}/compact`;
       const headers = getResponsesHeaders(clientResult);
 
       const upstreamTimeout = createUpstreamTimeout();
@@ -2567,8 +1497,8 @@ router.post(
 
 /**
  * POST /v1/messages
- * Anthropic-compatible endpoint for Claude Code.
- * Routes through OpenRouter with Anthropic provider routing for BYOK traffic.
+ * Anthropic-compatible endpoint for Claude Code, through Deni AI API's /v1/messages (which
+ * passes the Anthropic format on unchanged and fails over to Anthropic's own API).
  *
  * Aliases for clients that nest Anthropic paths under an agent base URL:
  *   POST /v1/agent/messages
@@ -2582,10 +1512,9 @@ for (const messagesPath of ["/messages", "/agent/messages", "/agent/v1/messages"
       const body = c.get("validatedBody") as Anthropic.Messages.MessageCreateParams;
       const { model, stream } = body;
 
-      if (!process.env.OPENROUTER_API_KEY) {
-        console.error(
-          `[Provider config] model=${model} user=${auth.userId} OPENROUTER_API_KEY is required for the messages endpoint`,
-        );
+      const clientResult = getClient(model);
+      if ("error" in clientResult) {
+        console.error(`[Provider config] model=${model} user=${auth.userId} ${clientResult.error}`);
         await releaseReservedUsage(auth);
         return c.json(
           {
@@ -2600,45 +1529,32 @@ for (const messagesPath of ["/messages", "/agent/messages", "/agent/v1/messages"
         );
       }
 
-      // Prefix model with anthropic/ for OpenRouter routing.
-      const openRouterModel = model.startsWith("anthropic/") ? model : `anthropic/${model}`;
-
-      const cachedFailoverState = getOpenRouterMessagesFailoverState(openRouterModel);
-      if (cachedFailoverState && isAnthropicModel(openRouterModel) && hasAnthropicFailoverKey()) {
-        agentDebugLog("messages.failover_cache_hit", {
-          provider: "openrouter",
-          model: openRouterModel,
-          status: cachedFailoverState.status,
-          expiresAt: new Date(cachedFailoverState.expiresAt).toISOString(),
-        });
-        return await createAnthropicMessagesFailoverResponse(auth, c.req.raw.headers, body);
-      }
+      // Anthropic ids (`claude-sonnet-5-5`) as the catalog ids Deni AI API knows.
+      const deniModel = resolveAvailableModelId(
+        model.startsWith("anthropic/") ? model : `anthropic/${model}`,
+      );
 
       // Pass through Anthropic format, but do not keep forcing tool use after a tool result.
-      const openRouterBody = applyAutomaticPromptCaching(
+      const deniBody = applyAutomaticPromptCaching(
         {
           ...body,
-          model: openRouterModel,
-          provider: getOpenRouterProviderRouting(openRouterModel),
+          model: deniModel,
           tool_choice: normalizeAnthropicToolChoiceAfterToolResult(body),
         },
-        openRouterModel,
+        deniModel,
       );
 
       const upstreamTimeout = createUpstreamTimeout();
       let response: Response;
       try {
-        response = await fetch("https://openrouter.ai/api/v1/messages", {
+        response = await fetch(`${getDeniApiBaseUrl()}/messages`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
-            "HTTP-Referer": "https://flixa.deniai.app",
-            "X-OpenRouter-Title": "Deni AI Flixa",
-            "X-OpenRouter-Categories": "cli-agent,ide-extension",
-            "X-OpenRouter-Experimental-Metadata": "enabled",
+            Authorization: `Bearer ${clientResult.client.apiKey ?? ""}`,
+            ...forwardedAnthropicHeaders(c.req.raw.headers),
           },
-          body: JSON.stringify(openRouterBody),
+          body: JSON.stringify(deniBody),
           signal: upstreamTimeout.signal,
         });
         upstreamTimeout.refresh();
@@ -2650,27 +1566,17 @@ for (const messagesPath of ["/messages", "/agent/messages", "/agent/v1/messages"
       if (!response.ok) {
         const errorBody = await response.text();
         upstreamTimeout.dispose();
-        console.error("[OpenRouter messages error]:", response.status, errorBody);
-
-        if (shouldFailoverToAnthropic(response.status, openRouterModel)) {
-          setOpenRouterMessagesFailoverState(openRouterModel, response.status);
-          agentDebugLog("messages.failover_cache_set", {
-            provider: "openrouter",
-            model: openRouterModel,
-            status: response.status,
-            ttlMs: OPENROUTER_MESSAGES_FAILOVER_TTL_MS,
-          });
-          return await createAnthropicMessagesFailoverResponse(auth, c.req.raw.headers, body);
-        }
-
+        logUpstreamError(
+          { endpoint: "messages", provider: clientResult.providerName, model, userId: auth.userId },
+          response.status,
+          errorBody,
+        );
         await releaseReservedUsage(auth);
         return publicUpstreamErrorResponse(response.status, errorBody);
       }
 
-      clearOpenRouterMessagesFailoverState(openRouterModel);
-
       if (stream && response.body) {
-        // Pipe the SSE stream directly from OpenRouter to the client.
+        // Pipe the SSE stream directly from Deni AI API to the client.
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let usageSnapshot: Record<string, number> = {};
@@ -2714,7 +1620,7 @@ for (const messagesPath of ["/messages", "/agent/messages", "/agent/v1/messages"
             } catch (error) {
               if (cancelled) return;
               upstreamTimeout.dispose();
-              console.error("[Stream Error] provider=openrouter (messages):", error);
+              console.error("[Stream Error] provider=deni-ai (messages):", error);
               if (!usageSettled) {
                 usageSettled = true;
                 await finalizeUsage(auth, usageSnapshot, false);

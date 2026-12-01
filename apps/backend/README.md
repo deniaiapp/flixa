@@ -1,20 +1,19 @@
 # Flixa Backend
 
-OpenAI API style backend with `/v1/agent/chat/completions` router proxying directly to OpenRouter or an OpenAI-compatible upstream.
+The Flixa API: agent endpoints (Responses, Chat Completions, Anthropic Messages) for Flixa's clients, with its accounts, plans and usage. Every model is served through [Deni AI API](https://api.deniai.app), which routes each one on: OpenAI models to their gateway, GPT-6.x Astra / Sol to AgentRouter, Anthropic and Google models to OpenRouter (Anthropic pinned as the provider, with Anthropic's own API as failover).
 
 Built with **TypeScript**, **Hono**, and **Node.js**.
 
 ## Features
 
 - OpenAI-compatible API structure
-- Direct HTTP proxying to OpenRouter or OpenAI-compatible APIs
+- One upstream, Deni AI API, for every model
 - Streaming support (Server-Sent Events)
 - Request validation
 - Error handling in OpenAI format
 - TypeScript for type safety
 - Hono web framework (fast & lightweight)
 - Node.js 26+ runtime (TypeScript run via `tsx`, production bundle via esbuild)
-- Support for all OpenRouter models
 
 ## Prerequisites
 
@@ -41,7 +40,7 @@ docker build -f apps/backend/Dockerfile -t flixa-backend .
 
 #### POST `/v1/agent/chat/completions`
 
-OpenAI-style agent endpoint (OpenRouter or OpenAI-compatible upstream).
+OpenAI-style agent endpoint (Deni AI API's `/v1/chat/completions`).
 
 **Request Body:**
 
@@ -60,7 +59,7 @@ OpenAI-style agent endpoint (OpenRouter or OpenAI-compatible upstream).
 }
 ```
 
-**Note:** The `model` field should use OpenRouter model format (e.g., `openai/gpt-4`, `anthropic/claude-3-opus`, `google/gemini-pro`, etc.). See [OpenRouter Models](https://openrouter.ai/models) for available models.
+**Note:** `model` is a Flixa model id (`GET /v1/models`), such as `openai/gpt-6-luna` or `anthropic/claude-sonnet-5.5`.
 
 #### POST `/v1/messages`
 
@@ -151,13 +150,6 @@ Create a `.env` file:
 PORT=3000
 DENI_AI_API_KEY=deni_your_deni_ai_api_key_here
 # DENI_AI_API_BASE_URL=https://api.deniai.app/v1
-# AGENTROUTER_API_KEY=your_agentrouter_api_key_here
-# AGENTROUTER_BASE_URL=https://agentrouter.org/v1
-OPENROUTER_API_KEY=your_openrouter_api_key_here
-OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
-OPENAI_COMPAT_BASE_URL=https://capi.voids.top/v2
-OPENAI_COMPAT_API_KEY=a
-ANTHROPIC_API_KEY=your_anthropic_api_key_here
 # Optional performance safeguards
 FLIXA_UPSTREAM_TIMEOUT_MS=120000
 FLIXA_USAGE_FINALIZE_ASYNC=false
@@ -167,10 +159,7 @@ CLIENT_SIGNAL_ALLOWED_LOG_ENABLED=false
 # FLIXA_AUTH_DISABLED=true
 ```
 
-Get your OpenRouter API key from [OpenRouter](https://openrouter.ai/keys).
-`DENI_AI_API_KEY` is also the key of `/v1/agent/search`. It is required for OpenAI models (`openai/...`), which go through Deni AI API: Chat Completions to `/v1/chat/completions` and `/v1/agent/responses` to `/v1/responses`. Deni AI API has no Responses compaction, so `/v1/agent/responses/compact` returns `400` for these models.
-When `AGENTROUTER_API_KEY` is set, `openai/gpt-6.2-astra` and `openai/gpt-6.2-sol` go to AgentRouter instead (`AGENTROUTER_BASE_URL`, default `https://agentrouter.org/v1`): requests are sent to its `/responses` as `gpt-6.2-astra` / `gpt-6.2-sol` with `User-Agent: Flixa/<backend version>`, and `/v1/agent/responses/compact` returns `400` for them too. Without the key they stay on Deni AI API.
-`OPENROUTER_API_KEY` is required when any other `model` includes `/` (OpenRouter format). If you use an OpenAI-compatible model name without `/`, requests go to `OPENAI_COMPAT_BASE_URL`.
+`DENI_AI_API_KEY` is the key of every model and of `/v1/agent/search`: `/v1/agent/chat/completions` goes to Deni AI API's `/v1/chat/completions`, `/v1/agent/responses` to `/v1/responses`, `/v1/agent/responses/compact` to `/v1/responses/compact`, and `/v1/messages` to `/v1/messages` (the model as its catalog id, the client's `anthropic-*` headers passed on). The backend keeps adding prompt-cache marks for Claude and Gemini (`FLIXA_PROMPT_CACHE`), which Deni AI API passes on unchanged. Without the key, every model answers 500 (`missing_provider_key`).
 
 `FLIXA_UPSTREAM_TIMEOUT_MS` is an upstream connect/idle timeout. Streaming
 requests refresh it whenever a chunk arrives, so a healthy long-running stream
@@ -357,15 +346,7 @@ an internet-facing or production instance. Optionally set
 
 ## Supported Models
 
-This backend supports all models available through OpenRouter, including:
-
-- OpenAI models (gpt-4, gpt-3.5-turbo, etc.)
-- Anthropic models (claude-3-opus, claude-3-sonnet, etc.)
-- Google models (gemini-pro, etc.)
-- Meta models (llama-2, etc.)
-- And many more...
-
-See the full list at [OpenRouter Models](https://openrouter.ai/models).
+The models are Flixa's own list (`utils/agent/models.ts`, `GET /v1/models`); each must also be in Deni AI API's catalog, which serves it.
 
 ## Usage
 
