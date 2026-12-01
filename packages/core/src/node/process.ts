@@ -82,6 +82,8 @@ export async function runProcess(
     timeoutMs: number;
     signal?: AbortSignal;
     onOutput?: (chunk: string) => void;
+    /** Variables beside the process's own. */
+    env?: Record<string, string>;
   },
 ): Promise<CommandResult> {
   return await new Promise((resolvePromise, reject) => {
@@ -92,6 +94,7 @@ export async function runProcess(
 
     const child = spawn(executable, args, {
       cwd: options.cwd,
+      ...(options.env ? { env: { ...process.env, ...options.env } } : {}),
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
       // A process group lets us stop grandchildren that would otherwise keep the pipes open.

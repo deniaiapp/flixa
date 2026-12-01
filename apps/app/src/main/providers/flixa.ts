@@ -27,6 +27,7 @@ import {
   type ResponsesClientConfig,
 } from "@deniai/flixa-core";
 import {
+  createCommandSandbox,
   createNodeToolHost,
   loadAgentFeatures,
   loadCustomCommands,
@@ -272,6 +273,8 @@ export class FlixaProvider implements Provider {
       workspaceRoot: project.path,
       additionalRoots: project.extraPaths,
       background: this.shells.manager(thread.id),
+      // The user's sandbox for shell commands, when they turned it on.
+      sandbox: createCommandSandbox(project.path, { additionalRoots: project.extraPaths }),
     });
     // Saved items hold references to attached images; the API gets them inline.
     const history = await context.imageRefs.hydrate(context.state.flixaItems ?? [], "dataUrl");

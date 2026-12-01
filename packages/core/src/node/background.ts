@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { getShellInvocation } from "./process";
+import type { CommandSandbox } from "./sandbox";
 
 const MAX_RUNNING = 8;
 const MAX_BUFFER_CHARS = 200_000;
@@ -61,7 +62,8 @@ export class BackgroundProcessManager {
 
   constructor(private readonly options: BackgroundProcessManagerOptions = {}) {}
 
-  start(command: string, cwd: string): BackgroundStartResult {
+  /** `sandbox`: what the command runs in, when the host has one for it. */
+  start(command: string, cwd: string, sandbox?: CommandSandbox): BackgroundStartResult {
     if (this.countRunning() >= MAX_RUNNING) {
       throw new Error("Too many background processes (max 8). Kill one first.");
     }
@@ -84,11 +86,15 @@ export class BackgroundProcessManager {
     this.processes.set(id, entry);
     this.ensureExitHandler();
 
-    const { executable, executableArgs } = getShellInvocation(command);
+    const shell = getShellInvocation(command);
 
     try {
-      const child = spawn(executable, executableArgs, {
+      const { executable, args, env } = sandbox
+        ? sandbox.wrap(shell.executable, shell.executableArgs)
+        : { executable: shell.executable, args: shell.executableArgs, env: undefined };
+      const child = spawn(executable, args, {
         cwd,
+        ...(env ? { env: { ...process.env, ...env } } : {}),
         stdio: ["ignore", "pipe", "pipe"],
         detached: process.platform !== "win32",
       });

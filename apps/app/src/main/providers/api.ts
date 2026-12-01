@@ -20,6 +20,7 @@ import {
   type ToolResult,
 } from "@deniai/flixa-core";
 import {
+  createCommandSandbox,
   createNodeToolHost,
   createTaskTool,
   findSubagent,
@@ -461,6 +462,8 @@ export class ApiProvider implements Provider {
       workspaceRoot: project.path,
       additionalRoots: project.extraPaths,
       background: this.shells.manager(thread.id),
+      // The user's sandbox for shell commands, when they turned it on.
+      sandbox: createCommandSandbox(project.path, { additionalRoots: project.extraPaths }),
     });
     // What the user set up for the agent in this workspace, as in every Flixa client:
     // skills, permission rules, hooks, and MCP servers.

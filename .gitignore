@@ -3,6 +3,7 @@ node_modules/
 
 # build output
 out/
+target/
 dist/
 build/
 vscode-out/

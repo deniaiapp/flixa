@@ -367,8 +367,9 @@ async function promptForToolApproval(request: ToolApprovalRequest): Promise<bool
   });
 }
 
-async function allowAllToolApprovals(_request: ToolApprovalRequest): Promise<boolean> {
-  return true;
+/** `--yolo`: yes to everything, but there is nobody here to let a command out of the sandbox. */
+async function allowAllToolApprovals(request: ToolApprovalRequest): Promise<boolean> {
+  return request.escapesSandbox !== true;
 }
 
 async function runVerificationCommand(

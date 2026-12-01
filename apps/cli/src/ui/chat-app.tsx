@@ -561,6 +561,13 @@ function InteractiveChatApp({
     [settleApprovalRequest],
   );
 
+  /** Yolo mode says yes to everything but a command that wants out of the sandbox. */
+  const approveAllButSandboxEscapes = useCallback(
+    (request: ToolApprovalRequest): Promise<boolean> =>
+      request.escapesSandbox ? requestToolApproval(request) : Promise.resolve(true),
+    [requestToolApproval],
+  );
+
   const sendPrompt = useCallback(
     async (prompt: string, displayText?: string) => {
       const trimmedPrompt = prompt.trim();
@@ -655,7 +662,7 @@ function InteractiveChatApp({
             pendingInput: () => steers.splice(0),
             askUser,
             reviewToolSafety: yoloMode ? undefined : reviewToolSafety,
-            requestToolApproval: yoloMode ? async () => true : requestToolApproval,
+            requestToolApproval: yoloMode ? approveAllButSandboxEscapes : requestToolApproval,
             onEvent: (event) => {
               if (event.type === "tool_start") {
                 setStatus(`Running ${event.toolName}…`);
@@ -721,7 +728,7 @@ function InteractiveChatApp({
             acceptEdits,
             askUser,
             reviewToolSafety: yoloMode ? undefined : reviewToolSafety,
-            requestToolApproval: yoloMode ? async () => true : requestToolApproval,
+            requestToolApproval: yoloMode ? approveAllButSandboxEscapes : requestToolApproval,
             onEvent: (event) => {
               if (event.type === "tool_start") {
                 setStatus(`Running ${event.toolName}…`);

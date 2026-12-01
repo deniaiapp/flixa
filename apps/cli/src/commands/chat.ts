@@ -285,7 +285,7 @@ async function runSingleTurn(
   }
 
   try {
-    const guards = loadToolGuards(cwd(), session.id);
+    const guards = loadToolGuards(cwd(), session.id, session.history.length > 0);
     const prepared = await prepareUserPrompt(prompt, guards);
     if (prepared.blockedReason) {
       throw new Error(prepared.blockedReason);
@@ -762,6 +762,7 @@ async function promptForToolApproval(request: ToolApprovalRequest): Promise<bool
   });
 }
 
-async function allowAllToolApprovals(_request: ToolApprovalRequest): Promise<boolean> {
-  return true;
+/** `--yolo`: yes to everything, but there is nobody here to let a command out of the sandbox. */
+async function allowAllToolApprovals(request: ToolApprovalRequest): Promise<boolean> {
+  return request.escapesSandbox !== true;
 }
