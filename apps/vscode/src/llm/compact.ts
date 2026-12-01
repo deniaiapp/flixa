@@ -7,6 +7,7 @@ import {
   migrateLegacyResponseItems,
   type ResponsesClientConfig,
 } from '@deniai/flixa-core';
+import { loadToolGuards, runPreCompactHooks } from '@deniai/flixa-core/node';
 import { log } from '../logger';
 
 // One size and one estimate for every Flixa client.
@@ -243,8 +244,19 @@ export async function compactInputWindow(options: {
   signal?: AbortSignal;
   /** What follows the command: `/compact keep the test names`. */
   instructions?: string;
+  /** The folder whose PreCompact hooks run first, when there is one. */
+  workspaceRoot?: string;
+  sessionId?: string;
 }): Promise<{ input: unknown[]; tokensBefore: number; tokensAfter: number }> {
   log('[Flixa] compacting context locally', { items: options.input.length });
+  if (options.workspaceRoot) {
+    await runPreCompactHooks(
+      loadToolGuards(options.workspaceRoot, options.sessionId),
+      'manual',
+      options.instructions,
+      options.signal,
+    );
+  }
   const result = await compactOnRequest({
     items: options.input,
     generate: createResponsesSummarizer({

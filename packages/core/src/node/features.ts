@@ -5,7 +5,9 @@ import {
   evaluateToolPermission,
   guardToolCall,
   loadToolGuards,
+  notifyUser,
   runPostToolUseHooks,
+  runPreCompactHooks,
   runStopHooks,
   runUserPromptHooks,
   type ToolGuards,
@@ -74,10 +76,21 @@ export interface AgentFeatures {
   ): Promise<{ prompt: string; blockedReason?: string }>;
   /** Runs the `Stop` hooks after a turn; what they say is for the user. */
   finishTurn(signal?: AbortSignal): Promise<string[]>;
+  /**
+   * For `AgentLoopOptions.beforeCompact`: runs the `PreCompact` hooks before the agent
+   * summarizes a conversation that filled its context.
+   */
+  beforeCompact(signal?: AbortSignal): Promise<void>;
 }
 
 export interface AgentFeatureOptions {
+  /**
+   * The conversation's id. With one, the `SessionStart` hooks run with its first message
+   * in this process (`endAgentSessions` runs `SessionEnd` for the sessions that started).
+   */
   sessionId?: string;
+  /** The conversation was saved and is taken up again: its `SessionStart` source is `resume`. */
+  resumed?: boolean;
   scope?: SearchScope;
   /** How the client asks the user about a tool call. Missing means such a call is refused. */
   requestApproval?: (request: ToolApprovalRequest) => Promise<boolean>;
@@ -89,8 +102,16 @@ export function loadAgentFeatures(
   options: AgentFeatureOptions = {},
 ): AgentFeatures {
   const guards = loadToolGuards(workspaceRoot, options.sessionId, options.scope);
+  if (options.resumed) {
+    guards.sessionSource = "resume";
+  }
   const skills = formatSkillsForPrompt(loadSkills(workspaceRoot, options.scope));
-  const ask = options.requestApproval ?? (async () => false);
+  const askClient = options.requestApproval ?? (async () => false);
+  /** Ask the user, and tell their `Notification` hooks that the agent waits for them. */
+  const ask = (request: ToolApprovalRequest): Promise<boolean> => {
+    notifyUser(guards, approvalNotification(request.call.title));
+    return askClient(request);
+  };
   /** Calls the user has answered for because an ask rule matched them. */
   const answered = new Set<string>();
 
@@ -134,5 +155,13 @@ export function loadAgentFeatures(
 
     preparePrompt: (prompt, signal, typed) => runUserPromptHooks(prompt, guards, signal, typed),
     finishTurn: (signal) => runStopHooks(guards, signal),
+    async beforeCompact(signal) {
+      await runPreCompactHooks(guards, "auto", undefined, signal);
+    },
   };
+}
+
+/** What a `Notification` hook is told when a tool call waits for the user's approval. */
+export function approvalNotification(title: string): string {
+  return `Flixa needs your approval: ${title}`;
 }

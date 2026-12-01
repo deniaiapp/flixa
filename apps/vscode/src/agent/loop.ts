@@ -10,7 +10,7 @@ import {
 } from '@deniai/flixa-core';
 import { getFlixaClientHeaders } from '../api/flixaClientHeaders';
 import { getCompactTokenThreshold } from '../llm/compact';
-import { loadAgentFeatures, withSubagents } from '@deniai/flixa-core/node';
+import { loadAgentFeatures, withMcpServers, withSubagents } from '@deniai/flixa-core/node';
 import { buildAgentSystemPrompt, latestUserText, withLatestUserText } from './systemPrompt';
 import { getApiKey, getModel, getReasoningEffort } from '../llm/provider';
 import { createVscodeToolHost } from './host';
@@ -19,6 +19,8 @@ export interface ExtensionAgentTurnOptions {
   /** Responses input for the conversation so far, ending with the new user message. */
   input: unknown[];
   workspaceRoot: string;
+  /** The chat's id: the user's SessionStart hooks run with its first message. */
+  sessionId?: string;
   approvalMode: ApprovalMode;
   signal: AbortSignal;
   onEvent: (event: AgentEvent) => void | Promise<void>;
@@ -42,10 +44,17 @@ export async function runExtensionAgentTurn(
   options: ExtensionAgentTurnOptions,
 ): Promise<AgentLoopResult> {
   // What the user set up for the agent in this workspace, as in every Flixa client:
-  // skills, permission rules, and hooks.
-  const features = loadAgentFeatures(options.workspaceRoot, {
-    requestApproval: options.requestApproval,
-  });
+  // skills, permission rules, hooks, and MCP servers.
+  const features = await withMcpServers(
+    loadAgentFeatures(options.workspaceRoot, {
+      sessionId: options.sessionId,
+      // A chat that already has messages is one taken up again.
+      resumed: options.input.length > 1,
+      requestApproval: options.requestApproval,
+    }),
+    options.workspaceRoot,
+    { signal: options.signal },
+  );
   // A UserPromptSubmit hook may refuse the message, or add context that goes with it.
   let input: readonly unknown[] = options.input;
   const typed = latestUserText(options.input);
@@ -82,12 +91,15 @@ export async function runExtensionAgentTurn(
         signal: options.signal,
         maxSteps: Number.POSITIVE_INFINITY,
         compaction: { thresholdTokens: getCompactTokenThreshold() },
+        beforeCompact: features.beforeCompact,
         pendingInput: options.pendingInput
           ? () => (options.pendingInput?.() ?? []).map((content) => ({ role: 'user', content }))
           : undefined,
         onEvent: options.onEvent,
       },
       options.workspaceRoot,
+      undefined,
+      features.guards,
     ),
   );
   if (result.stopReason === 'completed') {

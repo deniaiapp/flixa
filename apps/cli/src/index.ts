@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { Command } from "commander";
+import { closeMcpConnections, endAgentSessions } from "@deniai/flixa-core/node";
 import { registerLoginCommand } from "./commands/login.ts";
 import { registerClaudeCodeCommand } from "./commands/claude-code.ts";
 import { registerCodexCommand } from "./commands/codex.ts";
@@ -33,8 +34,14 @@ registerCodexCommand(program);
 registerShipCommand(program);
 registerShareCommand(program);
 
-program.parseAsync(process.argv).catch((error: unknown) => {
-  const message = error instanceof Error ? error.message : String(error);
-  console.error(`Error: ${message}`);
-  process.exit(1);
-});
+program
+  .parseAsync(process.argv)
+  // The user's SessionEnd hooks run when the command is done. An MCP server the agent
+  // started would keep the process alive after it.
+  .then(() => endAgentSessions("exit"))
+  .then(() => closeMcpConnections())
+  .catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`Error: ${message}`);
+    process.exit(1);
+  });

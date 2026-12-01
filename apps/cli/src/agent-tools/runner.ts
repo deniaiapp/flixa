@@ -6,6 +6,7 @@ import {
   runAgentLoop,
   summarizeToolCall,
   parseToolArguments,
+  type AgentTool,
   type AgentToolCall,
   type ApprovalPolicy,
   type ResponseItem,
@@ -31,7 +32,18 @@ import {
   runPreToolUseHooks,
   type ToolGuards,
 } from "./guards.ts";
-import { findSubagent, loadSubagents, resolveSubagentTools } from "@deniai/flixa-core/node";
+import {
+  approvalNotification,
+  findSubagent,
+  loadMcpFeatures,
+  loadSubagents,
+  MCP_TOOL_PREFIX,
+  notifyUser,
+  resolveSubagentTools,
+  runPreCompactHooks,
+  runSubagentStopHooks,
+  type McpFeatures,
+} from "@deniai/flixa-core/node";
 
 export { summarizeToolCall };
 
@@ -53,6 +65,8 @@ export interface AgentRunOptions {
   onEvent?: (event: AgentRunEvent) => void;
   /** Permission rules and hooks; loaded from settings when omitted. */
   guards?: ToolGuards;
+  /** The user's MCP servers and their tools; connected to when omitted. */
+  mcp?: McpFeatures;
   /**
    * Messages the user sent while the turn runs; asked after each step. What it returns
    * joins the conversation, and a turn that was about to end goes on with it.
@@ -84,8 +98,12 @@ export type AgentRunEvent =
   | { type: "tool_result"; toolName: string; summary: string; output: string }
   | { type: "assistant_text"; text: string };
 
+/** The CLI's own tools that a mode may ask about. */
+type PromptableTool = "Bash" | "Write" | "Edit" | "WebFetch";
+
 export interface ToolApprovalRequest {
-  toolName: "Bash" | "Write" | "Edit" | "WebFetch";
+  /** One of the CLI's promptable tools, or a tool of an MCP server (`mcp__<server>__<tool>`). */
+  toolName: string;
   title: string;
   reason: string;
   summary: string;
@@ -116,6 +134,7 @@ const CORE_GATE_POLICY: ApprovalPolicy = {
   delete: "allow",
   execute: "allow",
   network: "allow",
+  mcp: "allow",
   other: "allow",
 };
 
@@ -125,13 +144,20 @@ export async function runAgentTurn(options: AgentRunOptions): Promise<AgentRunRe
   const allowShell = options.planMode !== true;
   const guards = options.guards ?? loadToolGuards(workspaceRoot);
   const allowTask = options.allowTask !== false;
+  const mcp = options.mcp ?? (await loadMcpFeatures(workspaceRoot, { signal: options.signal }));
+  // Beside the CLI's own tools: the MCP servers'.
+  const extraTools = mcp.tools;
   const tools = getAgentTools({
     allowShell,
     allowFileEdits,
     allowTask,
     allowedTools: options.allowedTools,
+    extraTools,
     ...(allowTask
-      ? { runSubagent: (request: SubagentRequest) => runSubagentTurn(request, options, guards) }
+      ? {
+          runSubagent: (request: SubagentRequest) =>
+            runSubagentTurn(request, options, guards, mcp, extraTools),
+        }
       : {}),
   });
   const policyOptions = { ...options, guards };
@@ -150,7 +176,7 @@ export async function runAgentTurn(options: AgentRunOptions): Promise<AgentRunRe
         fetch: options.fetch,
       },
       model: options.model,
-      instructions: buildSystemPrompt(options),
+      instructions: [buildSystemPrompt(options), ...mcp.promptBlocks].join("\n\n"),
       input: baseHistory.map((message) => ({ role: message.role, content: message.content })),
       tools,
       host: getToolHost(workspaceRoot),
@@ -160,6 +186,9 @@ export async function runAgentTurn(options: AgentRunOptions): Promise<AgentRunRe
       afterToolCall: (call, toolResult, signal) =>
         runPostToolUseHooks(guards, call.name, call.argumentsText, toolResult.output, signal),
       signal: options.signal,
+      beforeCompact: async (signal) => {
+        await runPreCompactHooks(guards, "auto", undefined, signal);
+      },
       pendingInput: options.pendingInput
         ? () => {
             const taken = options.pendingInput?.() ?? [];
@@ -277,6 +306,7 @@ async function authorizeToolCall(
 
   const approvalRequest = getToolApprovalRequest(call.name, call.argumentsText, options);
   if (approvalRequest) {
+    notifyUser(options.guards, approvalNotification(`${call.name} ${call.summary}`.trim()));
     const approved = options.requestToolApproval
       ? await options.requestToolApproval(approvalRequest)
       : false;
@@ -292,6 +322,9 @@ async function runSubagentTurn(
   request: SubagentRequest,
   parent: AgentRunOptions,
   guards: ToolGuards,
+  mcp: McpFeatures,
+  /** The parent's extra tools: a sub-agent may use the ones its definition allows. */
+  extraTools: readonly AgentTool[],
 ): Promise<string> {
   const definitions = loadSubagents(cwd());
   const definition = findSubagent(definitions, request.subagentType);
@@ -303,9 +336,12 @@ async function runSubagentTurn(
     );
   }
 
-  const toolNames = getAgentToolDefinitions({ allowTask: false }).map((tool) => tool.name);
+  const toolNames = getAgentToolDefinitions({ allowTask: false, extraTools }).map(
+    (tool) => tool.name,
+  );
   const result = await runAgentTurn({
     ...parent,
+    mcp,
     history: [],
     prompt: request.prompt,
     system: [definition.systemPrompt, parent.system].filter(Boolean).join("\n\n"),
@@ -319,7 +355,7 @@ async function runSubagentTurn(
     },
   });
 
-  return result.finalText;
+  return runSubagentStopHooks(guards, definition.name, result.finalText, parent.signal);
 }
 
 type CliModeOptions = Pick<
@@ -330,7 +366,8 @@ type CliModeOptions = Pick<
 /**
  * The CLI's modes expressed as shared approval policies: default asks before shell, edits,
  * and network; accept-edits only before shell and network; auto sends them to the AI
- * safety review; yolo allows everything. Reads never prompt.
+ * safety review; yolo allows everything. Reads never prompt. A tool of an MCP server asks in
+ * every mode but yolo: what it does is the server's business, and the reviewer cannot tell.
  */
 export function getCliApprovalPolicy(options: CliModeOptions): ApprovalPolicy {
   const gated = (action: "allow" | "ask" | "review", editAction = action): ApprovalPolicy => ({
@@ -340,6 +377,7 @@ export function getCliApprovalPolicy(options: CliModeOptions): ApprovalPolicy {
     delete: editAction,
     execute: action,
     network: action,
+    mcp: options.yoloMode ? "allow" : "ask",
     other: "allow",
   });
   if (options.yoloMode) {
@@ -358,19 +396,19 @@ export function getCliApprovalPolicy(options: CliModeOptions): ApprovalPolicy {
   return gated("ask");
 }
 
-const CATEGORY_BY_TOOL: Record<ToolApprovalRequest["toolName"], "execute" | "edit" | "network"> = {
+const CATEGORY_BY_TOOL: Record<PromptableTool, "execute" | "edit" | "network"> = {
   Bash: "execute",
   Write: "edit",
   Edit: "edit",
   WebFetch: "network",
 };
 
-function isPromptableTool(toolName: string): toolName is ToolApprovalRequest["toolName"] {
+function isPromptableTool(toolName: string): toolName is PromptableTool {
   return Object.hasOwn(CATEGORY_BY_TOOL, toolName);
 }
 
 function decideForCliMode(
-  toolName: ToolApprovalRequest["toolName"],
+  toolName: PromptableTool,
   argumentsText: string,
   options: CliModeOptions,
 ): "allow" | "ask" | "review" | "deny" {
@@ -387,6 +425,19 @@ export function getToolApprovalRequest(
   options: CliModeOptions,
 ): ToolApprovalRequest | null {
   const permission = evaluateToolPermission(options.guards, toolName, argumentsText).decision;
+  if (toolName.startsWith(MCP_TOOL_PREFIX)) {
+    // The user's allow rule (`mcp__<server>` or one tool) or yolo mode lifts the prompt.
+    if (permission === "allow" || options.yoloMode) {
+      return null;
+    }
+    return {
+      toolName,
+      title: "Approve MCP tool call?",
+      reason: "Tools of MCP servers require approval unless an allow rule covers them.",
+      summary: summarizeToolCall(toolName, argumentsText),
+      details: [`arguments: ${previewForDisplay(argumentsText, 400)}`],
+    };
+  }
   if (permission === "allow" || !isPromptableTool(toolName)) {
     return null;
   }
@@ -530,11 +581,13 @@ export function estimateAgentContext(options: {
   history: readonly ChatMessage[];
   system?: string;
   planMode?: boolean;
+  /** The user's MCP servers, when they are connected: their tools are in a request too. */
+  mcp?: McpFeatures;
 }): ContextPart[] {
   return responsesContextParts({
     items: options.history.map((message) => ({ role: message.role, content: message.content })),
-    instructions: buildSystemPrompt(options),
-    tools: getAgentToolDefinitions(),
+    instructions: [buildSystemPrompt(options), ...(options.mcp?.promptBlocks ?? [])].join("\n\n"),
+    tools: getAgentToolDefinitions({ extraTools: options.mcp?.tools }),
   });
 }
 

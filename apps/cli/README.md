@@ -164,8 +164,17 @@ Put them in `settings.json` (`~/.flixa/`, `~/.claude/`, or a project's
 `Read`/`Write`/`Edit`/`Grep`/`Glob` apply to those tools only; they do not stop a
 shell command from reading the same file.
 
-Hooks run `PreToolUse`, `PostToolUse`, `UserPromptSubmit` and `Stop` commands with
-a JSON payload on stdin. Exit code 2 blocks the action and sends stderr back.
+Hooks run commands with a JSON payload on stdin. `PreToolUse`, `PostToolUse`,
+`UserPromptSubmit` and `Stop` are about a turn: exit code 2 blocks the action and
+sends stderr back. The others are about the conversation:
+
+| Event          | When                                                                 | Payload                          | What it can do                                              |
+| -------------- | -------------------------------------------------------------------- | -------------------------------- | ----------------------------------------------------------- |
+| `SessionStart` | With a conversation's first message (`matcher`: `startup`, `resume`) | `source`                         | What it prints is context for the model                     |
+| `SessionEnd`   | On exit, and when `/clear` starts a new conversation                 | `reason` (`exit`, `clear`)       | Nothing; it only runs                                       |
+| `PreCompact`   | Before a compaction (`matcher`: `manual`, `auto`)                    | `trigger`, `custom_instructions` | Nothing; it cannot stop the compaction                      |
+| `SubagentStop` | When a sub-agent has finished (`matcher`: its kind)                  | `subagent_type`                  | Exit code 2 adds stderr to the report the agent gets        |
+| `Notification` | When a tool call waits for your approval                             | `message`                        | Nothing; it is not waited for (send a desktop notification) |
 
 A cloned repository must not be able to run code or pre-approve commands just by
 being opened, so:

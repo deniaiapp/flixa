@@ -1,6 +1,7 @@
 import { runAgentLoop, type AgentEvent, type AgentLoopOptions } from "../agent-loop";
 import type { AgentTool } from "../types";
 import { getOptionalString, getRequiredString, MAX_READ_CHARS, truncate } from "../util";
+import { runSubagentStopHooks, type ToolGuards } from "./guards";
 import type { SearchScope } from "./scope";
 import {
   findSubagent,
@@ -88,12 +89,13 @@ const SUBAGENT_EVENTS: ReadonlySet<AgentEvent["type"]> = new Set([
  * Runs a sub-agent as a turn of `runAgentLoop` of its own, with the parent turn's client,
  * model, host, approval mode and guards: a fresh conversation that holds only the task,
  * the tools its definition allows (never `Task`), and its definition's instructions ahead
- * of the parent's. Resolves to its final report.
+ * of the parent's. Resolves to its final report, after the `SubagentStop` hooks of `guards`.
  */
 export function createSubagentRunner(
   parent: AgentLoopOptions,
   workspaceRoot: string,
   scope: SearchScope = {},
+  guards?: ToolGuards,
 ): (request: SubagentRequest, signal?: AbortSignal) => Promise<string> {
   return async (request, signal) => {
     const definitions = loadSubagents(workspaceRoot, scope);
@@ -130,19 +132,21 @@ export function createSubagentRunner(
       error.name = "AbortError";
       throw error;
     }
-    return result.finalText;
+    return runSubagentStopHooks(guards, definition.name, result.finalText, signal ?? parent.signal);
   };
 }
 
 /**
  * A turn's options with sub-agents: the `Task` tool beside its tools, and the sub-agents
  * there are (built in, and the user's in `.flixa/agents` and `.claude/agents`) named after
- * its instructions. For a client whose turn is one `runAgentLoop`.
+ * its instructions. For a client whose turn is one `runAgentLoop`. `guards` (a turn's
+ * `features.guards`) are the user's hooks, for `SubagentStop`.
  */
 export function withSubagents(
   options: AgentLoopOptions,
   workspaceRoot: string,
   scope: SearchScope = {},
+  guards?: ToolGuards,
 ): AgentLoopOptions {
   return {
     ...options,
@@ -152,6 +156,9 @@ export function withSubagents(
     ]
       .filter(Boolean)
       .join("\n\n"),
-    tools: [...options.tools, createTaskTool(createSubagentRunner(options, workspaceRoot, scope))],
+    tools: [
+      ...options.tools,
+      createTaskTool(createSubagentRunner(options, workspaceRoot, scope, guards)),
+    ],
   };
 }

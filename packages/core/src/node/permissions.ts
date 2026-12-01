@@ -14,6 +14,7 @@ export const TRUST_PROJECT_SETTINGS_ENV = "FLIXA_TRUST_PROJECT_SETTINGS";
 
 const BASH_TOOL = "Bash";
 const WEB_FETCH_TOOL = "WebFetch";
+const MCP_PREFIX = "mcp__";
 
 /** Tool name -> argument holding the path the rule globs are matched against. */
 const PATH_ARG_TOOLS: Record<string, string> = {
@@ -121,7 +122,7 @@ function matchRules(
   const parsed: ParsedRule[] = [];
   for (const raw of rules) {
     const rule = parseRule(raw);
-    if (rule && rule.tool === toolName) {
+    if (rule && ruleNamesTool(rule.tool, toolName)) {
       parsed.push(rule);
     }
   }
@@ -151,6 +152,21 @@ function matchRules(
   }
 
   return null;
+}
+
+/**
+ * A rule's tool is the call's. For an MCP tool (`mcp__<server>__<tool>`) a rule may also
+ * name the whole server: `mcp__<server>` or `mcp__<server>__*`.
+ */
+function ruleNamesTool(ruleTool: string, toolName: string): boolean {
+  if (ruleTool === toolName) {
+    return true;
+  }
+  if (!toolName.startsWith(MCP_PREFIX) || !ruleTool.startsWith(MCP_PREFIX)) {
+    return false;
+  }
+  const server = ruleTool.endsWith("__*") ? ruleTool.slice(0, -3) : ruleTool;
+  return server.length > MCP_PREFIX.length && toolName.startsWith(`${server}__`);
 }
 
 function parseRule(raw: string): ParsedRule | null {

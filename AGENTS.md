@@ -85,9 +85,9 @@ from the repository root: `docker build -f apps/backend/Dockerfile .`
 - Saved sessions with the old Cursor-style names are mapped by `migrateLegacyResponseItems`
   / `mapLegacyToolArguments` when replayed.
 - Slash commands of the Flixa agent are the same in every client. `commands.ts` has the
-  built-in ones (`/compact`, `/context`, `/init`, `/review`) and what a message does
-  (`resolveAgentCommand`: a prompt to send in its place, or `compact` / `context` for the
-  client to run); `node/commands.ts` reads the user's prompt templates
+  built-in ones (`/compact`, `/context`, `/memory`, `/mcp`, `/init`, `/review`) and what a
+  message does (`resolveAgentCommand`: a prompt to send in its place, or `compact` /
+  `context` / `memory` / `mcp` for the client to run); `node/commands.ts` reads the user's prompt templates
   (`loadCustomCommands`: `.claude/commands` and `.flixa/commands` of the home folder and
   of every folder down to the working one). A client keeps its own commands (`/model`,
   `/help`) by passing their names as `reserved`. The app, the CLI, the extension and Zed
@@ -108,8 +108,15 @@ from the repository root: `docker build -f apps/backend/Dockerfile .`
   - `node/features.ts`: `loadAgentFeatures(workspaceRoot)` gives a turn of `runAgentLoop`
     all of it at once: `promptBlocks` and `tools` (the skills and the `Skill` tool),
     `beforeToolCall` (deny rules, `PreToolUse` hooks, ask rules), `afterToolCall`
-    (`PostToolUse`), `requestApproval` (allow rules), `preparePrompt` (`UserPromptSubmit`)
-    and `finishTurn` (`Stop`). The app (Flixa and the API-key providers), the extension and Zed
+    (`PostToolUse`), `requestApproval` (allow rules, and `Notification` before the user
+    is asked), `preparePrompt` (`SessionStart` with a session's first message, then
+    `UserPromptSubmit`), `finishTurn` (`Stop`) and `beforeCompact` (`PreCompact`, for
+    `AgentLoopOptions.beforeCompact`). The other hook events are in `node/guards.ts`
+    too: `runPreCompactHooks` before a `/compact`, `runSubagentStopHooks` (through
+    `withSubagents(…, guards)` or called by a client's own sub-agent loop), and
+    `endAgentSessions(reason)`, which runs `SessionEnd` for the sessions that started
+    in this process (the CLI, the extension and the app call it when they shut down;
+    Zed does not: the editor ends its process). The app (Flixa and the API-key providers), the extension and Zed
     use it; the CLI composes the same pieces with its own modes.
   - `node/task.ts`: sub-agents. `withSubagents(loopOptions, workspaceRoot)` adds the `Task`
     tool and names the definitions there are; a task runs as a `runAgentLoop` of its own

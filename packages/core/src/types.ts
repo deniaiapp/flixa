@@ -7,9 +7,18 @@ export type JsonSchema = Record<string, unknown>;
  * - `edit` / `delete`: change files.
  * - `execute`: run a shell command.
  * - `network`: send data outside the machine.
+ * - `mcp`: a tool of an MCP server the user set up; what it does is the server's business.
  * - `other`: anything else (task lists, sub-agents, background-shell control).
  */
-export type ToolCategory = "read" | "search" | "edit" | "delete" | "execute" | "network" | "other";
+export type ToolCategory =
+  | "read"
+  | "search"
+  | "edit"
+  | "delete"
+  | "execute"
+  | "network"
+  | "mcp"
+  | "other";
 
 /** A workspace path after the host checked that it stays inside an allowed root. */
 export interface ResolvedPath {

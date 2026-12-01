@@ -1,4 +1,11 @@
-import { hasHooks, loadHooks, runHooks, type HookRegistry } from "./hooks";
+import {
+  hasHooks,
+  loadHooks,
+  runHooks,
+  type CompactTrigger,
+  type HookRegistry,
+  type SessionStartSource,
+} from "./hooks";
 import {
   evaluatePermission,
   loadPermissionRules,
@@ -20,6 +27,11 @@ export interface ToolGuards {
   /** The folder the rules are matched in and the hooks run in. */
   workspaceRoot: string;
   sessionId?: string;
+  /**
+   * How the session came to be, for its `SessionStart` hooks: a client that took up a
+   * saved conversation says `resume`. `startup` when unset.
+   */
+  sessionSource?: SessionStartSource;
 }
 
 const MAX_HOOK_FEEDBACK_CHARS = 4_000;
@@ -151,9 +163,139 @@ export async function runPostToolUseHooks(
     : "";
 }
 
+/** Session id -> the guards it started with: the sessions whose `SessionStart` hooks ran. */
+const startedSessions = new Map<string, ToolGuards>();
+
 /**
- * Runs the `UserPromptSubmit` hooks on a message. `prompt` is what the model gets (the
- * message with the hooks' context after it); `blockedReason` is set when a hook refused it.
+ * Runs the `SessionStart` hooks of a session, once for each session id in this process.
+ * What they print is context for the model, which `runUserPromptHooks` puts after the
+ * session's first message. Empty without a session id, and for a session that has started.
+ */
+export async function startAgentSession(
+  guards: ToolGuards | undefined,
+  signal?: AbortSignal,
+): Promise<string> {
+  const sessionId = guards?.sessionId;
+  if (!guards || !sessionId || startedSessions.has(sessionId)) {
+    return "";
+  }
+  startedSessions.set(sessionId, guards);
+  if (!hasHooks(guards.hooks, "SessionStart")) {
+    return "";
+  }
+  const outcome = await runHooks(
+    guards.hooks,
+    {
+      event: "SessionStart",
+      cwd: guards.workspaceRoot,
+      sessionId,
+      source: guards.sessionSource ?? "startup",
+    },
+    { signal },
+  );
+  return outcome.messages.join("\n").slice(0, MAX_HOOK_FEEDBACK_CHARS);
+}
+
+/**
+ * Runs the `SessionEnd` hooks of one started session, or of every one (a client that
+ * shuts down). A session that ended starts anew with its next message.
+ */
+export async function endAgentSessions(
+  reason: string,
+  options: { sessionId?: string; signal?: AbortSignal } = {},
+): Promise<void> {
+  const ending = [...startedSessions].filter(
+    ([sessionId]) => options.sessionId === undefined || sessionId === options.sessionId,
+  );
+  for (const [sessionId, guards] of ending) {
+    startedSessions.delete(sessionId);
+    if (hasHooks(guards.hooks, "SessionEnd")) {
+      await runHooks(
+        guards.hooks,
+        { event: "SessionEnd", cwd: guards.workspaceRoot, sessionId, reason },
+        { signal: options.signal },
+      ).catch(() => undefined);
+    }
+  }
+}
+
+/**
+ * Runs the `PreCompact` hooks before a conversation is summarized. They cannot stop it;
+ * what they say is for the user.
+ */
+export async function runPreCompactHooks(
+  guards: ToolGuards | undefined,
+  trigger: CompactTrigger,
+  customInstructions?: string,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  if (!guards || !hasHooks(guards.hooks, "PreCompact")) {
+    return [];
+  }
+  const outcome = await runHooks(
+    guards.hooks,
+    {
+      event: "PreCompact",
+      cwd: guards.workspaceRoot,
+      sessionId: guards.sessionId,
+      trigger,
+      customInstructions,
+    },
+    { signal },
+  );
+  return outcome.blocked
+    ? [...outcome.messages, `PreCompact hook: ${outcome.reason ?? "no reason given"}`]
+    : outcome.messages;
+}
+
+/**
+ * Runs the `SubagentStop` hooks when a sub-agent has finished, and returns its report for
+ * the agent: with a note after it when a hook objected (exit code 2), unchanged otherwise.
+ */
+export async function runSubagentStopHooks(
+  guards: ToolGuards | undefined,
+  subagentType: string,
+  report: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  if (!guards || !hasHooks(guards.hooks, "SubagentStop")) {
+    return report;
+  }
+  const outcome = await runHooks(
+    guards.hooks,
+    {
+      event: "SubagentStop",
+      cwd: guards.workspaceRoot,
+      sessionId: guards.sessionId,
+      subagentType,
+    },
+    { signal },
+  );
+  return outcome.blocked
+    ? `${report}\n\n[SubagentStop hook feedback]\n${(outcome.reason ?? "no reason given").slice(0, MAX_HOOK_FEEDBACK_CHARS)}`
+    : report;
+}
+
+/**
+ * Runs the `Notification` hooks: the agent waits for the user (a tool call needs their
+ * approval). Not waited for, and never an error: the hooks only tell someone.
+ */
+export function notifyUser(guards: ToolGuards | undefined, message: string): void {
+  if (!guards || !hasHooks(guards.hooks, "Notification")) {
+    return;
+  }
+  void runHooks(guards.hooks, {
+    event: "Notification",
+    cwd: guards.workspaceRoot,
+    sessionId: guards.sessionId,
+    message,
+  }).catch(() => undefined);
+}
+
+/**
+ * Runs the `UserPromptSubmit` hooks on a message, after the `SessionStart` hooks when it
+ * is the first of its session. `prompt` is what the model gets (the message with the
+ * hooks' context after it); `blockedReason` is set when a hook refused it.
  */
 export async function runUserPromptHooks(
   prompt: string,
@@ -162,6 +304,10 @@ export async function runUserPromptHooks(
   /** What the hooks are told the user typed, when `prompt` is already an expanded form of it. */
   typed: string = prompt,
 ): Promise<{ prompt: string; blockedReason?: string }> {
+  const sessionContext = await startAgentSession(guards, signal);
+  if (sessionContext) {
+    prompt = `${prompt}\n\n[SessionStart hook context]\n${sessionContext}`;
+  }
   if (!guards || !hasHooks(guards.hooks, "UserPromptSubmit")) {
     return { prompt };
   }

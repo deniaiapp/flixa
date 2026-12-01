@@ -34,11 +34,15 @@ import {
   loadAgentFeatures,
   loadCustomCommands,
   loadToolGuards,
+  runMcpCommand,
   runMemoryCommand,
+  runPreCompactHooks,
   runStopHooks,
   runUserPromptHooks,
   saveMemoryShortcut,
+  withMcpServers,
   withSubagents,
+  type McpOptions,
   type SearchScope,
 } from '@deniai/flixa-core/node';
 import {
@@ -124,6 +128,8 @@ export function availableCommands(cwd: string, scope?: SearchScope): acp.Availab
 interface SessionState {
   cwd: string;
   additionalDirectories: string[];
+  /** The MCP servers the editor handed over with the session; not saved with it. */
+  mcpServers: ClientMcpServers;
   input: unknown[];
   model: string;
   reasoningEffort?: ReasoningEffort;
@@ -155,6 +161,10 @@ export class FlixaAgent {
       },
       agentCapabilities: {
         loadSession: true,
+        mcpCapabilities: {
+          http: true,
+          sse: true,
+        },
         promptCapabilities: {
           embeddedContext: true,
         },
@@ -215,6 +225,7 @@ export class FlixaAgent {
     const session: SessionState = {
       cwd: params.cwd,
       additionalDirectories: params.additionalDirectories || [],
+      mcpServers: toClientMcpServers(params.mcpServers),
       input: [],
       model: config.model || DEFAULT_MODEL,
       reasoningEffort: config.reasoningEffort || DEFAULT_REASONING_EFFORT,
@@ -242,6 +253,7 @@ export class FlixaAgent {
       params.sessionId,
       params.cwd,
       params.additionalDirectories,
+      params.mcpServers,
     );
     for (const notification of session.history) {
       await client.notify(acp.methods.client.session.update, notification);
@@ -261,6 +273,7 @@ export class FlixaAgent {
       params.sessionId,
       params.cwd,
       params.additionalDirectories,
+      params.mcpServers,
     );
     this.announceCommands(params.sessionId, session.cwd, client);
     return {
@@ -419,6 +432,15 @@ export class FlixaAgent {
         await this.sendMessage(params.sessionId, client, contextReport(parts), 'agent');
         return { stopReason: 'end_turn' };
       }
+      if (command?.kind === 'mcp') {
+        // The servers and their tools, or one approved or started again. Nothing is sent.
+        const reply = await runMcpCommand(command.args, session.cwd, {
+          clientServers: session.mcpServers,
+          signal: controller.signal,
+        });
+        await this.sendMessage(params.sessionId, client, reply, 'agent');
+        return { stopReason: 'end_turn' };
+      }
       // A quick note (`# use pnpm here`) or `/memory`: saved or shown, and nothing is sent.
       const memory =
         command?.kind === 'memory'
@@ -442,12 +464,10 @@ export class FlixaAgent {
       }
 
       // The user's UserPromptSubmit hooks see the message, and may refuse it or add to it.
-      const prepared = await runUserPromptHooks(
-        promptText,
-        loadToolGuards(session.cwd, params.sessionId),
-        controller.signal,
-        typed,
-      );
+      const promptGuards = loadToolGuards(session.cwd, params.sessionId);
+      // For the SessionStart hooks: a session with prompts behind it was taken up again.
+      promptGuards.sessionSource = session.promptCount > 0 ? 'resume' : 'startup';
+      const prepared = await runUserPromptHooks(promptText, promptGuards, controller.signal, typed);
       if (prepared.blockedReason) {
         await this.sendMessage(params.sessionId, client, prepared.blockedReason, 'agent');
         return { stopReason: 'end_turn' };
@@ -545,11 +565,16 @@ export class FlixaAgent {
     const config = getConfig();
     const responsesClient = await getResponsesClient();
     // What the user set up for the agent in this workspace, as in every Flixa client:
-    // skills, permission rules, and hooks.
-    const features = loadAgentFeatures(session.cwd, {
-      sessionId,
-      requestApproval: (request) => this.requestToolPermission(session, sessionId, client, request),
-    });
+    // skills, permission rules, hooks, and MCP servers (the editor's own among them).
+    const features = await withMcpServers(
+      loadAgentFeatures(session.cwd, {
+        sessionId,
+        requestApproval: (request) =>
+          this.requestToolPermission(session, sessionId, client, request),
+      }),
+      session.cwd,
+      { clientServers: session.mcpServers, signal },
+    );
     // With sub-agents: the Task tool, and the built-in and the user's own definitions.
     const result = await runAgentLoop(
       withSubagents(
@@ -586,9 +611,12 @@ export class FlixaAgent {
           signal,
           maxSteps: config.maxAgentIterations,
           compaction: { thresholdTokens: config.compactTokenThreshold },
+          beforeCompact: features.beforeCompact,
           onEvent: (event) => this.handleAgentEvent(session, sessionId, client, event),
         },
         session.cwd,
+        undefined,
+        features.guards,
       ),
     );
     session.input = result.items;
@@ -854,6 +882,12 @@ export class FlixaAgent {
       return;
     }
     const before = estimateTokens(session.input);
+    await runPreCompactHooks(
+      loadToolGuards(session.cwd, sessionId),
+      'manual',
+      instructions,
+      signal,
+    );
     const compacted = await compactOnRequest({
       items: session.input,
       generate: createResponsesSummarizer({
@@ -1006,6 +1040,7 @@ export class FlixaAgent {
     sessionId: string,
     cwd: string,
     additionalDirectories: string[] | undefined,
+    mcpServers: acp.McpServer[] | undefined,
   ): Promise<SessionState> {
     let session = this.sessions.get(sessionId);
     if (!session) {
@@ -1025,6 +1060,7 @@ export class FlixaAgent {
     }
 
     session.additionalDirectories = additionalDirectories ? [...additionalDirectories] : [];
+    session.mcpServers = toClientMcpServers(mcpServers);
     await this.persistSession(sessionId, session);
     return session;
   }
@@ -1131,6 +1167,7 @@ function fromPersistedSession(session: PersistedSession): SessionState {
   return {
     cwd: session.cwd,
     additionalDirectories: [...session.additionalDirectories],
+    mcpServers: toClientMcpServers(undefined),
     input: migrateLegacyResponseItems([...session.input]),
     model: session.model,
     reasoningEffort: session.reasoningEffort,
@@ -1149,6 +1186,41 @@ function samePath(left: string, right: string): boolean {
     : normalizedLeft === normalizedRight;
 }
 
+type ClientMcpServers = NonNullable<McpOptions['clientServers']>;
+
+/** The servers an ACP client sends with a session, as the core takes them. */
+function toClientMcpServers(servers: readonly acp.McpServer[] | undefined): ClientMcpServers {
+  const pairs = (entries: ReadonlyArray<{ name: string; value: string }>) =>
+    Object.fromEntries(entries.map(({ name, value }) => [name, value]));
+  return {
+    source: 'the editor',
+    // A server reached over ACP itself (`type: 'acp'`) is not one the agent can connect to.
+    servers: (servers ?? []).flatMap((server): ClientMcpServers['servers'] => {
+      if (!('type' in server)) {
+        return [
+          {
+            name: server.name,
+            config: {
+              type: 'stdio',
+              command: server.command,
+              args: [...server.args],
+              env: pairs(server.env),
+            },
+          },
+        ];
+      }
+      return server.type === 'http' || server.type === 'sse'
+        ? [
+            {
+              name: server.name,
+              config: { type: server.type, url: server.url, headers: pairs(server.headers) },
+            },
+          ]
+        : [];
+    }),
+  };
+}
+
 const ACP_TOOL_KINDS: Record<ToolCategory, acp.ToolKind> = {
   read: 'read',
   search: 'search',
@@ -1156,6 +1228,7 @@ const ACP_TOOL_KINDS: Record<ToolCategory, acp.ToolKind> = {
   delete: 'delete',
   execute: 'execute',
   network: 'fetch',
+  mcp: 'other',
   other: 'other',
 };
 

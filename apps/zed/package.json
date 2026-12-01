@@ -22,7 +22,7 @@
     "access": "public"
   },
   "scripts": {
-    "build": "esbuild ./src/index.ts --bundle --outfile=./dist/flixa-zed.js --platform=node --format=esm --minify && esbuild ./src/flixa-acp.ts --bundle --outdir=./dist --platform=node --format=esm --minify",
+    "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "prepublishOnly": "pnpm run acp:check && pnpm run typecheck && vitest run && pnpm run build",

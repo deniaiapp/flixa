@@ -39,6 +39,8 @@ export interface ToolExecutionContext {
   runSubagent?: (request: SubagentRequest) => Promise<string>;
   /** Aborting stops any shell process the tool started. */
   signal?: AbortSignal;
+  /** The tools of the user's MCP servers, when the turn has them. */
+  extraTools?: readonly AgentTool[];
 }
 
 export interface ToolCallResult {
@@ -394,10 +396,15 @@ export interface AgentToolOptions {
   /** When set, only these tool names are offered (still subject to the allow* flags). */
   allowedTools?: readonly string[];
   runSubagent?: (request: SubagentRequest) => Promise<string>;
+  /** Tools beside the CLI's own: the ones of the user's MCP servers. */
+  extraTools?: readonly AgentTool[];
 }
 
 /** Every tool the CLI knows, in the order it offers them. */
-function allCliTools(runSubagent?: (request: SubagentRequest) => Promise<string>): AgentTool[] {
+function allCliTools(
+  runSubagent?: (request: SubagentRequest) => Promise<string>,
+  extraTools: readonly AgentTool[] = [],
+): AgentTool[] {
   return [
     ...CORE_TOOLS.filter((tool) => CLI_CORE_TOOL_NAMES.has(tool.name)),
     gitStatusTool,
@@ -408,6 +415,7 @@ function allCliTools(runSubagent?: (request: SubagentRequest) => Promise<string>
     killShellTool,
     skillTool,
     createTaskTool(runSubagent),
+    ...extraTools,
   ];
 }
 
@@ -417,7 +425,7 @@ export function getAgentTools(options: AgentToolOptions = {}): AgentTool[] {
   const allowTask = options.allowTask ?? true;
   const allowedTools = options.allowedTools ? new Set(options.allowedTools) : null;
 
-  return allCliTools(options.runSubagent).filter((tool) => {
+  return allCliTools(options.runSubagent, options.extraTools).filter((tool) => {
     if (allowedTools && !allowedTools.has(tool.name)) {
       return false;
     }
@@ -443,7 +451,7 @@ export async function executeToolCall(
   request: ToolCallRequest,
   context: ToolExecutionContext,
 ): Promise<ToolCallResult> {
-  const tool = allCliTools(context.runSubagent).find(
+  const tool = allCliTools(context.runSubagent, context.extraTools).find(
     (candidate) => candidate.name === request.name,
   );
   if (!tool) {

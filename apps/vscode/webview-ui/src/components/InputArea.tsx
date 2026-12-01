@@ -379,6 +379,7 @@ export function InputArea({
 				{ name: 'compact', description: 'Compact the context window for this chat' },
 				{ name: 'context', description: "Show what the conversation's context holds" },
 				{ name: 'memory', description: 'Show or add memory notes (/memory [project|user <note>])' },
+				{ name: 'mcp', description: 'Show the MCP servers and their tools' },
 				{ name: 'stop', description: 'Stop the running agent' },
 				{ name: 'agent', description: 'Switch to agent mode' },
 				{ name: 'chat', description: 'Switch to chat mode' },

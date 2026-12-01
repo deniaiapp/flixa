@@ -13,7 +13,7 @@ import {
 import { requestIndividualApproval } from '../agent/approval';
 import { getAgentResponsesClient, runExtensionAgentTurn } from '../agent/loop';
 import { buildAgentSystemPrompt } from '../agent/systemPrompt';
-import { runMemoryCommand, saveMemoryShortcut } from '@deniai/flixa-core/node';
+import { runMcpCommand, runMemoryCommand, saveMemoryShortcut } from '@deniai/flixa-core/node';
 import { checkShellCommandSafety } from '../agent/safetyChecker';
 import { showDiffPreview } from '../diff/preview';
 import { applyDiffToContent, validateDiff } from '../diff/validator';
@@ -624,6 +624,19 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
             : 'Open a folder to keep memory notes.',
         );
         return;
+      case 'mcp': {
+        this._pushSlashEcho(raw);
+        const root = this._workspaceRoot();
+        this._pushSystemReply(
+          root
+            ? await runMcpCommand(args.join(' '), root).catch(
+                (error: unknown) =>
+                  `MCP: ${error instanceof Error ? error.message : String(error)}`,
+              )
+            : 'Open a folder to use MCP servers.',
+        );
+        return;
+      }
       case 'stop':
         this._pushSlashEcho(raw);
         if (this._isAgentRunning || this._isLoading) {
@@ -760,6 +773,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         client: getAgentResponsesClient(),
         // `/compact keep the test names`: what the summary should hold on to.
         instructions: raw.replace(/^\/\S+\s*/, ''),
+        workspaceRoot: this._workspaceRoot(),
+        sessionId: this._sessionManager.currentSessionId ?? undefined,
       });
 
       this._sessionManager.setCompactedInput(result.input, sessionMessages.length);
@@ -1116,6 +1131,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           result = await runExtensionAgentTurn({
             input: this._buildAgentInput(context),
             workspaceRoot,
+            sessionId: this._sessionManager.currentSessionId ?? undefined,
             approvalMode: this._approvalMode,
             signal: controller.signal,
             onEvent,
@@ -1126,7 +1142,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
                 describeToolCall(request.call.name, request.call.input),
                 request.call.name === 'Bash' && typeof request.call.input.command === 'string'
                   ? request.call.input.command
-                  : '',
+                  : request.call.category === 'mcp'
+                    ? // What the server would be sent.
+                      JSON.stringify(request.call.input, null, 2).slice(0, 2000)
+                    : '',
                 controller.signal,
               )) === 'approve',
             reviewToolCall: async (request) => {

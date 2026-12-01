@@ -179,10 +179,25 @@ describe("commands of the agent", () => {
   test("lists the built-in ones first, and /compact only for a client that summarizes", () => {
     const names = (compacts: boolean) =>
       listAgentCommands(custom, { compacts }).map((command) => command.name);
-    expect(names(true)).toEqual(["compact", "context", "memory", "init", "review", "deploy"]);
-    expect(names(false)).toEqual(["context", "memory", "init", "review", "deploy"]);
-    expect(builtInCommandNames()).toEqual(["compact", "context", "memory", "init", "review"]);
-    expect(listAgentCommands(custom, { compacts: false })[3]).toEqual({
+    expect(names(true)).toEqual([
+      "compact",
+      "context",
+      "memory",
+      "mcp",
+      "init",
+      "review",
+      "deploy",
+    ]);
+    expect(names(false)).toEqual(["context", "memory", "mcp", "init", "review", "deploy"]);
+    expect(builtInCommandNames()).toEqual([
+      "compact",
+      "context",
+      "memory",
+      "mcp",
+      "init",
+      "review",
+    ]);
+    expect(listAgentCommands(custom, { compacts: false })[4]).toEqual({
       name: "review",
       description: "Review the uncommitted changes",
       argumentHint: "[what to look at]",
@@ -201,6 +216,11 @@ describe("commands of the agent", () => {
         name: "memory",
         description: "Show or add memory notes",
         argumentHint: "[project|user <note>]",
+      },
+      {
+        name: "mcp",
+        description: "Show the MCP servers and their tools",
+        argumentHint: "[approve|reconnect <server>]",
       },
       { name: "init", description: "Create or improve AGENTS.md for this project" },
       { name: "deploy", description: "Deploy" },

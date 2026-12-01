@@ -139,6 +139,8 @@ export interface AgentLoopOptions {
   maxOutputTokens?: number;
   /** Local compaction before a step when the input reaches the threshold (0 disables). */
   compaction?: { thresholdTokens: number; generate?: SummaryGenerator };
+  /** Called before such a compaction (the user's `PreCompact` hooks). */
+  beforeCompact?: (signal?: AbortSignal) => Promise<void>;
   /**
    * Input items (user messages) that arrived while the turn runs. Asked after each step's
    * tool results and when the model stops calling tools; what it returns is added to the
@@ -369,6 +371,7 @@ async function maybeCompact(
 
   await emit({ type: "compaction_started", tokens });
   try {
+    await options.beforeCompact?.(options.signal);
     const generate =
       options.compaction?.generate ??
       createResponsesSummarizer({

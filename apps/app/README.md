@@ -170,7 +170,9 @@ Details:
   (`AGENTS.md`, `CLAUDE.md`, of every folder down to the project's, and `~/.flixa/AGENTS.md`),
   skills (`skills/<name>/SKILL.md`), permission rules (`settings.json`: `allow`, `ask`,
   `deny`) and hooks (`settings.json`: `PreToolUse`, `PostToolUse`, `UserPromptSubmit`,
-  `Stop`). A deny rule or a `PreToolUse` hook stops a tool call in every approval mode; an
+  `Stop`, and `SessionStart`, `SessionEnd`, `PreCompact`, `SubagentStop`, `Notification`;
+  the Flixa CLI's README says when each runs. Here a session is a thread: it starts with
+  the thread's first message after the app opened, and ends when the app quits). A deny rule or a `PreToolUse` hook stops a tool call in every approval mode; an
   allow rule skips the question. **Hooks you set up for Claude Code in
   `~/.claude/settings.json` run here too**, as they do in the Flixa CLI. A project's own
   allow rules and hooks are ignored unless you start the app with

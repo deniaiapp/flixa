@@ -28,8 +28,11 @@ import {
   createNodeToolHost,
   loadAgentFeatures,
   loadCustomCommands,
+  runMcpCommand,
+  runPreCompactHooks,
   runMemoryCommand,
   saveMemoryShortcut,
+  withMcpServers,
   withSubagents,
 } from "@deniai/flixa-core/node";
 import {
@@ -274,12 +277,18 @@ export class FlixaProvider implements Provider {
     const taken: string[] = [];
     const thresholdTokens = await this.compactThreshold(thread.model);
     // What the user set up for the agent in this workspace, as in every Flixa client:
-    // skills, permission rules, and hooks.
-    const features = loadAgentFeatures(project.path, {
-      sessionId: thread.id,
-      requestApproval: (request) =>
-        context.requestApproval(request.call.callId, request.modelReason ?? request.reason),
-    });
+    // skills, permission rules, hooks, and MCP servers.
+    const features = await withMcpServers(
+      loadAgentFeatures(project.path, {
+        sessionId: thread.id,
+        // A thread with a conversation is one taken up again (after a restart of the app).
+        resumed: history.length > 0,
+        requestApproval: (request) =>
+          context.requestApproval(request.call.callId, request.modelReason ?? request.reason),
+      }),
+      project.path,
+      { signal },
+    );
     const instructions = [
       await buildAgentInstructions(project.path, project.extraPaths, context.prompt),
       ...features.promptBlocks,
@@ -303,7 +312,16 @@ export class FlixaProvider implements Provider {
       return { state: context.state, status: "completed" };
     }
     if (command?.kind === "compact") {
+      await runPreCompactHooks(features.guards, "manual", command.instructions, signal);
       return this.compactNow(context, client, history, command.instructions, thresholdTokens);
+    }
+    if (command?.kind === "mcp") {
+      // The servers and their tools, or one approved or started again. Nothing is sent.
+      context.emit({
+        type: "text_delta",
+        delta: await runMcpCommand(command.args, project.path, { signal }),
+      });
+      return { state: context.state, status: "completed" };
     }
     // A quick note (`# use pnpm here`) or `/memory`: saved or shown, and nothing is sent.
     const memory =
@@ -358,6 +376,7 @@ export class FlixaProvider implements Provider {
               signal,
             }),
           compaction: { thresholdTokens },
+          beforeCompact: features.beforeCompact,
           onEvent: (event) => {
             switch (event.type) {
               case "input_added":
@@ -404,6 +423,8 @@ export class FlixaProvider implements Provider {
           },
         },
         project.path,
+        undefined,
+        features.guards,
       ),
     );
 

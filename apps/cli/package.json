@@ -43,6 +43,7 @@
     "@ai-sdk/openai-compatible": "3.0.92",
     "@ai-sdk/provider": "^4.0.38",
     "@inquirer/prompts": "^8.8.0",
+    "@modelcontextprotocol/sdk": "^1.32.1",
     "@vscode/ripgrep": "^1.18.0",
     "ai": "^7.0.172",
     "boxen": "^9.0.0",
