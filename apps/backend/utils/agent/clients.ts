@@ -3,8 +3,9 @@ import type { ClientResult } from "./types";
 
 /**
  * Deni AI API (https://api.deniai.app/v1) is the one upstream of every model. It routes each
- * model on (OpenAI models to their gateway, GPT-6.x Astra / Sol to AgentRouter, Anthropic
- * models to Anthropic's own API, on /v1/messages only), so nothing here knows those upstreams.
+ * model on (OpenAI models to their gateway, GPT-6.2 Sol and DeepSeek to AgentRouter,
+ * Anthropic models to Anthropic's own API, on /v1/messages only), so nothing here knows
+ * those upstreams.
  */
 export function getDeniApiBaseUrl(): string {
   return (process.env.DENI_AI_API_BASE_URL || "https://api.deniai.app/v1").replace(/\/$/, "");

@@ -153,6 +153,22 @@ describe("Codex long-context model support", () => {
     assert.equal(getLongContextUsageMultiplier("gpt-6.1-terra", { input_tokens: 272_000 }), 1);
   });
 
+  test("registers DeepSeek V4.1 Flash as a Tier 1 free model without a long-context surcharge", () => {
+    const model = getModelDefinition("deepseek-v4.1-flash");
+
+    assert.equal(model?.id, "deepseek/deepseek-v4.1-flash");
+    assert.equal(model?.tier, "free");
+    assert.equal(model?.contextWindow, 1_000_000);
+    assert.equal(model?.maxOutputTokens, 384_000);
+    assert.deepEqual(model?.efforts, ["low", "high", "max"]);
+    assert.equal(resolveAvailableModelId("deepseek-v4.1-flash"), "deepseek/deepseek-v4.1-flash");
+    assert.equal(getModelTokenUsageMultiplier("deepseek-v4.1-flash"), 1);
+    assert.equal(
+      getLongContextUsageMultiplier("deepseek-v4.1-flash", { input_tokens: 500_000 }),
+      1,
+    );
+  });
+
   test("exposes the 1M context limits on the Codex GPT-6 models", () => {
     for (const model of ["openai/gpt-6.2-sol", "openai/gpt-6-luna"]) {
       const definition = getModelDefinition(model);
@@ -168,6 +184,22 @@ describe("Codex long-context model support", () => {
     for (const model of ["openai/gpt-5.6-sol", "openai/gpt-5.6-terra", "openai/gpt-5.6-luna"]) {
       assert.equal(getModelDefinition(model), undefined);
     }
+  });
+
+  test("offers only the current model of each line", () => {
+    assert.deepEqual(MODEL_DEFINITIONS.map((model) => model.id).sort(), [
+      "anthropic/claude-fable-5.2",
+      "anthropic/claude-haiku-5.5",
+      "anthropic/claude-opus-5.5",
+      "anthropic/claude-sonnet-5.5",
+      "deepseek/deepseek-v4.1-flash",
+      "openai/gpt-6-luna",
+      "openai/gpt-6.1-terra",
+      "openai/gpt-6.2-astra",
+      "openai/gpt-6.2-sol",
+    ]);
+    assert.equal(getModelDefinition("anthropic/claude-fable-5.1"), undefined);
+    assert.equal(getModelDefinition("claude-fable-5-1"), undefined);
   });
 
   test("no longer registers the GPT-6 models that GPT-6.2 replaced", () => {
@@ -201,13 +233,14 @@ describe("Codex long-context model support", () => {
     );
   });
 
-  test("allows only GPT-6 Luna, GPT-6.1 Terra, Haiku 5.5, and Sonnet 5.5 on the free plan and flags it as default", () => {
+  test("allows only GPT-6 Luna, GPT-6.1 Terra, DeepSeek V4.1 Flash, Haiku 5.5, and Sonnet 5.5 on the free plan and flags it as default", () => {
     const free = MODEL_DEFINITIONS.filter((model) => model.tier === "free");
     const defaults = listModelDefinitions().filter((model) => model.default);
 
     assert.deepEqual(free.map((model) => model.id).sort(), [
       "anthropic/claude-haiku-5.5",
       "anthropic/claude-sonnet-5.5",
+      "deepseek/deepseek-v4.1-flash",
       "openai/gpt-6-luna",
       "openai/gpt-6.1-terra",
     ]);
@@ -251,7 +284,7 @@ describe("Codex long-context model support", () => {
       8,
     );
     assert.equal(
-      getModelTokenUsageMultiplier("anthropic/claude-fable-5.1", undefined, afterPromotions),
+      getModelTokenUsageMultiplier("anthropic/claude-fable-5.2", undefined, afterPromotions),
       16,
     );
   });
@@ -272,7 +305,7 @@ describe("Codex long-context model support", () => {
       USAGE_PROMOTIONS.find((entry) => entry.models.includes("anthropic/claude-fable-5.2"))?.factor,
       0.75,
     );
-    assert.equal(getUsagePromotionFactor("anthropic/claude-fable-5.1", during), 1);
+    assert.equal(getUsagePromotionFactor("anthropic/claude-sonnet-5.5", during), 1);
     assert.equal(getUsagePromotionFactor("openai/gpt-6.2-sol", during), 1);
   });
 

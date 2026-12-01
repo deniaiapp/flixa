@@ -56,7 +56,7 @@ const OPENAI_COMPATIBLE_NPM_PACKAGES = new Set([
  * refresh, so the correction lives here. The first model is the provider's default.
  */
 const MODEL_OVERRIDES: Record<string, readonly ProviderCatalogModel[]> = {
-  // AgentRouter only accepts these two ids.
+  // AgentRouter only accepts these ids.
   agentrouter: [
     {
       id: "gpt-6.2-astra",
@@ -68,6 +68,12 @@ const MODEL_OVERRIDES: Record<string, readonly ProviderCatalogModel[]> = {
       id: "gpt-6.2-sol",
       name: "GPT-6.2 Sol",
       description: "Strong reasoning and coding at lower cost.",
+      toolCall: true,
+    },
+    {
+      id: "deepseek-v4.1-flash",
+      name: "DeepSeek V4.1 Flash",
+      description: "DeepSeek's fast, low-cost reasoning model.",
       toolCall: true,
     },
   ],

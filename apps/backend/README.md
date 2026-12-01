@@ -1,6 +1,6 @@
 # Flixa Backend
 
-The Flixa API: agent endpoints (Responses, Chat Completions, Anthropic Messages) for Flixa's clients, with its accounts, plans and usage. Every model is served through [Deni AI API](https://api.deniai.app), which routes each one on: OpenAI models to their gateway, GPT-6.x Astra / Sol to AgentRouter, Anthropic models to Anthropic's own API. Claude models are served on `POST /v1/messages` only, in Anthropic's format; the OpenAI-style endpoints refuse them (400 `unsupported_endpoint`; a Flixa client, which only an older version does this, gets 403 `client_update_required`, shown as an update prompt), since nothing translates between the two formats.
+The Flixa API: agent endpoints (Responses, Chat Completions, Anthropic Messages) for Flixa's clients, with its accounts, plans and usage. Every model is served through [Deni AI API](https://api.deniai.app), which routes each one on: OpenAI models to their gateway, GPT-6.2 Sol and DeepSeek to AgentRouter, Anthropic models to Anthropic's own API. Claude models are served on `POST /v1/messages` only, in Anthropic's format; the OpenAI-style endpoints refuse them (400 `unsupported_endpoint`; a Flixa client, which only an older version does this, gets 403 `client_update_required`, shown as an update prompt), since nothing translates between the two formats.
 
 Built with **TypeScript**, **Hono**, and **Node.js**.
 

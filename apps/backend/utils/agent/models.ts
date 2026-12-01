@@ -47,6 +47,9 @@ const OPENAI_1M_CONTEXT = {
 const OPENAI_GPT_6_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
 const OPENAI_GPT_5_6_EFFORTS: ReasoningEffort[] = ["none", "low", "medium", "high", "xhigh", "max"];
 
+/** DeepSeek's thinking efforts; its API maps the other values onto these. */
+const DEEPSEEK_EFFORTS: ReasoningEffort[] = ["low", "high", "max"];
+
 const ANTHROPIC_FABLE_OPUS_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
 const ANTHROPIC_SONNET_5_5_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
 const ANTHROPIC_HAIKU_5_5_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
@@ -96,10 +99,11 @@ export interface AnthropicModelDefinition {
 // multiplier of twice its standard input price per 1M tokens, and takes the tier at or
 // just under that value: up to $0.50 = Tier 1 (1x), $1 = Tier 2 (2x), $2 = Tier 3 (4x),
 // $4 = Tier 4 (8x), $8 = Tier 5 (16x). Chat and Flixa use the same tier for a model.
-// Slightly under cost: Claude Opus 5 ($5 at 8x), Claude Fable 5 / 5.1 ($10 at 16x).
+// Only the current model of each line is offered.
 // Rates checked 2026-11-25 against:
 // https://developers.openai.com/api/docs/pricing
 // https://platform.claude.com/docs/en/about-claude/pricing
+// https://api-docs.deepseek.com/quick_start/pricing (checked 2026-12-01)
 export const MODEL_DEFINITIONS: ModelDefinition[] = [
   // GPT-6.2 Astra / Sol and GPT-6.1 Terra standard rates verified 2026-11-25:
   // Astra $8 / $40, Sol $2 / $10, Terra $1 / $5 per 1M input / output tokens, with the
@@ -151,6 +155,22 @@ export const MODEL_DEFINITIONS: ModelDefinition[] = [
     ...OPENAI_1M_LONG_CONTEXT,
     tier: "free",
   },
+  // DeepSeek V4.1 Flash standard (peak) rates verified 2026-12-01: $0.30 / 1M input and
+  // $1.20 / 1M output tokens (half of that off-peak); 1M context, up to 384K output.
+  // Tier 1. Deni AI API serves it through AgentRouter, on the OpenAI-style endpoints.
+  // https://api-docs.deepseek.com/quick_start/pricing
+  // https://api-docs.deepseek.com/guides/thinking_mode
+  {
+    id: "deepseek/deepseek-v4.1-flash",
+    usageTier: 1,
+    label: "DeepSeek V4.1 Flash",
+    description: "DeepSeek's fast, low-cost reasoning model.",
+    tags: ["general", "reasoning", "fast", "lightweight", "long-context"],
+    efforts: DEEPSEEK_EFFORTS,
+    contextWindow: 1_000_000,
+    maxOutputTokens: 384_000,
+    tier: "free",
+  },
   // Claude Haiku 5.5 standard rates verified 2026-10-07:
   // $0.10 / 1M input and $0.50 / 1M output for prompts up to 100K tokens
   // ($0.50 / $2.50 above 100K). Both bands stay under the $5 mean-price tier.
@@ -190,17 +210,6 @@ export const MODEL_DEFINITIONS: ModelDefinition[] = [
     label: "Claude Fable 5.2",
     description: "Anthropic's most capable, for long tasks.",
     tags: ["powerful", "coding", "agentic", "long-context"],
-    efforts: ANTHROPIC_FABLE_OPUS_EFFORTS,
-    contextWindow: 1_000_000,
-    maxOutputTokens: 128_000,
-    tier: "plus",
-  },
-  {
-    id: "anthropic/claude-fable-5.1",
-    usageTier: 5,
-    label: "Claude Fable 5.1",
-    description: "The previous Fable, strong at agentic coding.",
-    tags: ["coding", "agentic", "long-context"],
     efforts: ANTHROPIC_FABLE_OPUS_EFFORTS,
     contextWindow: 1_000_000,
     maxOutputTokens: 128_000,
@@ -295,8 +304,6 @@ const MODEL_ALIASES: ReadonlyMap<string, string> = new Map([
   ["openai/gpt-5.6", "openai/gpt-5.6-sol"],
   ["claude-fable-5-2", "anthropic/claude-fable-5.2"],
   ["anthropic/claude-fable-5-2", "anthropic/claude-fable-5.2"],
-  ["claude-fable-5-1", "anthropic/claude-fable-5.1"],
-  ["anthropic/claude-fable-5-1", "anthropic/claude-fable-5.1"],
   ["claude-opus-5-5", "anthropic/claude-opus-5.5"],
   ["anthropic/claude-opus-5-5", "anthropic/claude-opus-5.5"],
   ["claude-sonnet-5-5", "anthropic/claude-sonnet-5.5"],
@@ -405,15 +412,6 @@ export const ANTHROPIC_MODEL_DEFINITIONS: AnthropicModelDefinition[] = [
     max_input_tokens: 1000000,
     max_tokens: 128000,
     capabilities: ANTHROPIC_FABLE_5_2_CAPABILITIES,
-  },
-  {
-    type: "model",
-    id: "claude-fable-5",
-    display_name: "Claude Fable 5",
-    created_at: "2026-06-09T00:00:00Z",
-    max_input_tokens: 1000000,
-    max_tokens: 128000,
-    capabilities: ANTHROPIC_FULL_CAPABILITIES,
   },
   {
     type: "model",
