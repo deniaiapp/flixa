@@ -115,8 +115,11 @@ Inside chat:
   `review.md` becomes `/review`, `frontend/lint.md` becomes `/frontend:lint`.
   Use `$ARGUMENTS` or `$1`..`$9` for arguments and an optional `description:` /
   `argument-hint:` frontmatter. Built-in commands are never overridden.
-- The agent can keep a task list (`TodoWrite`) and read public web pages
-  (`WebFetch`, asks for approval, blocks private and local addresses).
+- The agent can keep a task list (`TodoWrite`), read public web pages
+  (`WebFetch`, asks for approval, blocks private and local addresses) and search
+  the web (`WebSearch`, asks for approval; with the Flixa provider only). A search
+  is paid from your usage at what it costs, about 24,000 units ($0.012) for five
+  pages. `"WebSearch"` in your allow rules lifts the question.
 - `@path/to/file` attaches a file (or a directory listing) to your prompt. Press
   Tab to complete paths. Only files inside the workspace are attached.
 - `# note` saves a note to `AGENTS.md` (or `CLAUDE.md` if that is the file you

@@ -106,6 +106,43 @@ Anthropic-compatible Messages API endpoint for Claude Code. Requires a direct An
 
 Set `"stream": true` in the request body. The response will be sent as Server-Sent Events (SSE).
 
+#### POST `/v1/agent/search`
+
+The web search behind the agent's `WebSearch` tool. Any plan may use it, from the clients
+its plan may use.
+
+```json
+{ "query": "hono streaming helper", "num_results": 5 }
+```
+
+`num_results` (1 to 10, default 5), `max_characters` (page text with each result, 200 to
+20000), and `include_domains` or `exclude_domains` (up to 50 names, not both) are
+optional. The response has the pages, best match first, and what the search took from the
+user's usage:
+
+```json
+{
+  "object": "search",
+  "query": "hono streaming helper",
+  "results": [
+    {
+      "title": "Streaming Helper",
+      "url": "https://hono.dev/docs/helpers/streaming",
+      "published_date": null,
+      "text": "..."
+    }
+  ],
+  "usage": { "units": 24000, "unit": "units" }
+}
+```
+
+The search runs on Deni AI API (`POST /v1/search`, with `DENI_AI_API_KEY`), which answers
+with what it cost in dollars; that cost is charged at the rate of the usage tiers (1M
+units = $0.50). The expected cost is reserved before the search and the real one settled
+after it, like a model request, and a search that fails costs nothing. Errors:
+`invalid_parameter` (400), `USAGE_LIMIT_EXCEEDED` (429), `upstream_error` (502, 504) and
+`search_unavailable` (503: no `DENI_AI_API_KEY` here, or no search on Deni AI API).
+
 ## Environment Variables
 
 Create a `.env` file:
@@ -131,7 +168,7 @@ CLIENT_SIGNAL_ALLOWED_LOG_ENABLED=false
 ```
 
 Get your OpenRouter API key from [OpenRouter](https://openrouter.ai/keys).
-`DENI_AI_API_KEY` is required for OpenAI models (`openai/...`), which go through Deni AI API: Chat Completions to `/v1/chat/completions` and `/v1/agent/responses` to `/v1/responses`. Deni AI API has no Responses compaction, so `/v1/agent/responses/compact` returns `400` for these models.
+`DENI_AI_API_KEY` is also the key of `/v1/agent/search`. It is required for OpenAI models (`openai/...`), which go through Deni AI API: Chat Completions to `/v1/chat/completions` and `/v1/agent/responses` to `/v1/responses`. Deni AI API has no Responses compaction, so `/v1/agent/responses/compact` returns `400` for these models.
 When `AGENTROUTER_API_KEY` is set, `openai/gpt-6.2-astra` and `openai/gpt-6.2-sol` go to AgentRouter instead (`AGENTROUTER_BASE_URL`, default `https://agentrouter.org/v1`): requests are sent to its `/responses` as `gpt-6.2-astra` / `gpt-6.2-sol` with `User-Agent: Flixa/<backend version>`, and `/v1/agent/responses/compact` returns `400` for them too. Without the key they stay on Deni AI API.
 `OPENROUTER_API_KEY` is required when any other `model` includes `/` (OpenRouter format). If you use an OpenAI-compatible model name without `/`, requests go to `OPENAI_COMPAT_BASE_URL`.
 

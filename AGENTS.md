@@ -58,8 +58,8 @@ from the repository root: `docker build -f apps/backend/Dockerfile .`
   `FLIXA_ALLOW_INSECURE_BASE_URL=1`.
 - Client identification headers come from `createClientHeaders({ kind, version })`; do not
   hand-write `User-Agent` / `x-client` / `x-flixa-client` / `originator` in apps.
-- Device login, usage (`/v1/deni/usage`), models (`/v1/models`), and error-envelope parsing
-  live in the package. Apps own storage (CLI keychain/file, VS Code SecretStorage, Zed
+- Device login, usage (`/v1/deni/usage`), models (`/v1/models`), web search
+  (`/v1/agent/search`, `searchWeb`), and error-envelope parsing live in the package. Apps own storage (CLI keychain/file, VS Code SecretStorage, Zed
   file) and UX copy.
 - Apps import `@deniai/flixa-api-client` as a devDependency (`workspace:*`) and must bundle
   it: the CLI build has an esbuild plugin for this; VS Code and Zed bundle everything.

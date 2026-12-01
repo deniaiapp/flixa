@@ -117,7 +117,10 @@ export interface AgentLoopOptions {
   approval: ApprovalMode | ApprovalPolicy;
   /** Ask the user. Missing means every `ask` decision is denied. */
   requestApproval?: (request: ToolApprovalRequest) => Promise<boolean>;
-  /** AI safety review. Missing means every `review` decision is denied. */
+  /**
+   * AI safety review of a shell command. Missing means every `review` decision about one
+   * is denied; a `review` decision about any other tool asks the user instead.
+   */
   reviewToolCall?: (request: ToolApprovalRequest) => Promise<SafetyReviewResult>;
   /** Client gate before the approval policy (permission rules, hooks). Return a denial reason. */
   beforeToolCall?: (
@@ -474,7 +477,11 @@ async function handleToolCall(
   if (decision.action === "deny") {
     return deny(decision.reason);
   }
-  if (decision.action === "review") {
+  // The reviewer judges shell commands. Anything else a policy sends to review (a web
+  // search in AUTO_APPROVE) is the user's to decide.
+  const action =
+    decision.action === "review" && call.category !== "execute" ? "ask" : decision.action;
+  if (action === "review") {
     await emit({ type: "safety_review_started", call });
     const review = options.reviewToolCall
       ? await options.reviewToolCall(request)
@@ -487,7 +494,7 @@ async function handleToolCall(
       return deny(`AI safety check: ${review.reason}`);
     }
   }
-  if (decision.action === "ask") {
+  if (action === "ask") {
     await emit({ type: "approval_requested", request });
     const approved = options.requestApproval ? await options.requestApproval(request) : false;
     if (signal?.aborted) {

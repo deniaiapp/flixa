@@ -3,6 +3,7 @@ import { cors } from "hono/cors";
 import { agentRouter } from "./routes/v1/agent";
 import { deniRouter } from "./routes/v1/deni";
 import { modelsRouter } from "./routes/v1/models";
+import { searchRouter } from "./routes/v1/search";
 import { adminLookupRouter } from "./routes/admin/lookup";
 import { adminLogsRouter } from "./routes/admin/logs";
 import { adminRulesRouter } from "./routes/admin/rules";
@@ -58,6 +59,7 @@ app.use("/v1/*", ipRateLimitMiddleware());
 app.route("/v1", agentRouter);
 app.route("/v1", deniRouter);
 app.route("/v1", modelsRouter);
+app.route("/v1", searchRouter);
 
 // Error handling
 app.onError(errorHandler);

@@ -26,6 +26,10 @@ export function summarizeToolCall(toolName: string, argumentsText: string): stri
     return filePath;
   }
 
+  if (toolName === "WebSearch") {
+    return shorten(getOptionalString(parsed, "query") ?? toolName, 100);
+  }
+
   const url = getOptionalString(parsed, "url");
   if (toolName === "WebFetch" && url) {
     return shorten(url, 100);

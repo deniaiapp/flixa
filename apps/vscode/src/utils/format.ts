@@ -20,8 +20,13 @@ export function describeToolCall(name: string, input: Record<string, unknown>): 
       return `Grep: ${text('pattern').substring(0, 50)}`;
     case 'Glob':
       return `Glob: ${text('pattern') || '**/*'}`;
-    default:
-      return name;
+    case 'WebSearch':
+      return `Web search: ${text('query').substring(0, 80)}`;
+    default: {
+      // A tool of an MCP server: `mcp__<server>__<tool>`.
+      const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
+      return mcp ? `MCP ${mcp[1]}: ${mcp[2]}` : name;
+    }
   }
 }
 
