@@ -193,9 +193,10 @@ being opened, so:
 
 #### Sandbox for shell commands (Windows, experimental)
 
-With the sandbox on, a command the agent runs can read anything you can, but change
-(write, delete, rename) only the workspace, a temp folder of its own, and the folders you
-name. Turn it on in your own `~/.flixa/settings.json` (a project's settings cannot):
+With the sandbox on, a command the agent runs can read anything you can but your
+secrets, and change (write, delete, rename) only the workspace, a temp folder of its own,
+and the folders you name. Turn it on in your own `~/.flixa/settings.json` (a project's
+settings cannot):
 
 ```json
 {
@@ -218,12 +219,23 @@ flixa-sandbox net-install      # flixa-sandbox net-uninstall takes them away
 
 Without them, commands do not run while `network` is `local` or `deny`.
 
+Your secrets are hidden from commands: `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`,
+`~/.config/gcloud`, `~/.kube`, `~/.docker`, `~/.git-credentials`, `~/.netrc`,
+`~/.npmrc`, GitHub CLI's settings, `~/.flixa` (Flixa's credentials and sessions), the
+profiles of Chrome, Edge and Brave, Discord and Bitwarden. A command can neither read
+nor list them; you and your programs read them as before. Add your own with
+`"hidePaths": ["D:\\keys"]`, or turn the list off with `"hideDefaults": false`. A folder
+you let commands change is not hidden. The first command labels them, which walks a
+browser profile once (a few seconds); `flixa-sandbox revoke --hide <path>` takes a label
+off.
+
 - Windows only for now, and the helper is not shipped yet: build
   `native/sandbox-windows` and point `FLIXA_SANDBOX_HELPER` at `flixa-sandbox.exe`.
   When the sandbox is on but cannot be had, commands do not run.
-- Reading is not restricted: it guards against a command damaging what is outside the
-  workspace. `local` and `deny` make it harder to send your files somewhere, but names
-  are still resolved (DNS), and with `local` a proxy on your machine is reachable.
+- Reading is restricted only for what is hidden: it guards against a command damaging
+  what is outside the workspace. Hiding, `local` and `deny` make it harder to take your
+  files somewhere, but a secret elsewhere can be read, names are still resolved (DNS),
+  and with `local` a proxy on your machine is reachable.
 - The folders a command may change are labelled as low integrity, once; the label stays
   until `flixa-sandbox revoke --write <dir>` takes it off.
 - Package installs, signed commits and global configuration need to write or reach

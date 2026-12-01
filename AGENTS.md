@@ -143,11 +143,14 @@ from the repository root: `docker build -f apps/backend/Dockerfile .`
     names the server or the tool lifts it.
   - `node/sandbox.ts`: the sandbox for shell commands, which the user turns on in
     `~/.flixa/settings.json` (`sandbox.enabled`, `sandbox.writePaths`, `sandbox.network`:
-    `allow` | `local` | `deny`, an unknown value is `deny`; never a project's file). `createCommandSandbox(workspaceRoot)` is null when it is off; a client gives it
+    `allow` | `local` | `deny`, an unknown value is `deny`; `sandbox.hidePaths`,
+    `sandbox.hideDefaults`; never a project's file). `defaultHiddenPaths` lists the
+    secrets a command may not read unless the user turns the list off. `createCommandSandbox(workspaceRoot)` is null when it is off; a client gives it
     to `createNodeToolHost({ sandbox })`, whose `runCommand` and background commands then
     run through it. On Windows it is `native/sandbox-windows` (`flixa-sandbox.exe`, found
     through `FLIXA_SANDBOX_HELPER` until it is shipped): low integrity for the command, a
-    low label on the folders it may change, and for `local` / `deny` groups of its token
+    low label on the folders it may change, a medium "no read up" label on the hidden
+    ones, and for `local` / `deny` groups of its token
     switched off that persistent WFP filters (`flixa-sandbox net-install`, administrator,
     once) tell apart. Other systems have none yet, and an enabled sandbox that cannot be
     had refuses commands (fail closed), as does a `local` / `deny` without the filters. `Bash` takes
