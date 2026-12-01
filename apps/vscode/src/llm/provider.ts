@@ -1,4 +1,6 @@
+import { createAnthropic } from '@ai-sdk/anthropic';
 import { createOpenAI } from '@ai-sdk/openai';
+import { getAnthropicModelId, isAnthropicModel } from '@deniai/flixa-core';
 import { fetchFlixaModels, resolveFlixaBaseUrl, type FlixaModel } from '@deniai/flixa-api-client';
 import { getFlixaClientHeaders } from '../api/flixaClientHeaders';
 import { setModelAccessDefinitions, type ModelAccessDefinition } from '../usage/types';
@@ -44,12 +46,33 @@ export function getApiKey(): string | undefined {
   return _apiKey;
 }
 
+/**
+ * The model on Flixa: Claude on the Messages API (`/v1/agent/messages`), every other model
+ * on Chat Completions. Flixa serves Claude only on the Messages API.
+ */
 export function getFlixaProvider() {
-  return createOpenAI({
-    apiKey: _apiKey || 'anonymous',
-    baseURL: `${resolveFlixaBaseUrl()}/`,
-    headers: getFlixaClientHeaders(),
-  }).chat;
+  const apiKey = _apiKey || 'anonymous';
+  const headers = getFlixaClientHeaders();
+  const chat = createOpenAI({ apiKey, baseURL: `${resolveFlixaBaseUrl()}/`, headers }).chat;
+  const anthropic = createAnthropic({ apiKey, baseURL: resolveFlixaBaseUrl(), headers });
+  return (model: string) =>
+    isAnthropicModel(model) ? anthropic.messages(getAnthropicModelId(model)) : chat(model);
+}
+
+/** The reasoning effort as the model's provider takes it. */
+export function getFlixaProviderOptions(
+  model: string,
+  reasoningEffort: ReasoningEffort | undefined,
+): Record<string, Record<string, string | Record<string, string>>> {
+  if (!reasoningEffort) {
+    return {};
+  }
+  if (isAnthropicModel(model)) {
+    return ['low', 'medium', 'high', 'xhigh', 'max'].includes(reasoningEffort)
+      ? { anthropic: { effort: reasoningEffort, thinking: { type: 'adaptive' } } }
+      : {};
+  }
+  return { openai: { reasoningEffort } };
 }
 
 export function getModel(): string {

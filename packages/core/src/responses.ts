@@ -1,8 +1,17 @@
 import { FlixaApiError, readFlixaApiError, resolveFlixaBaseUrl } from "@deniai/flixa-api-client";
+import {
+  createMessage,
+  isAnthropicModel,
+  isAnthropicReasoningItem,
+  streamMessage,
+} from "./messages";
 import type { FunctionToolDefinition } from "./types";
 import { isRecord, parseToolArguments } from "./util";
 
-/** Connection settings for `/v1/agent/responses`. */
+/**
+ * Connection settings for `/v1/agent/responses` (and `/v1/agent/messages`, which serves
+ * Claude models: `createResponse` and `streamResponse` send those there).
+ */
 export interface ResponsesClientConfig {
   apiKey?: string;
   /** Agent base URL override (`…/v1/agent`); defaults to FLIXA_BASE_URL or production. */
@@ -67,7 +76,8 @@ export function getResponsesUrl(config: ResponsesClientConfig): string {
 export function buildResponseBody(request: ResponseRequest, stream: boolean): ResponseItem {
   return {
     model: request.model,
-    input: request.input,
+    // Claude's thinking is for Claude only.
+    input: request.input.filter((item) => !isAnthropicReasoningItem(item)),
     ...(request.instructions ? { instructions: request.instructions } : {}),
     ...(request.tools && request.tools.length > 0 ? { tools: request.tools } : {}),
     ...(request.toolChoice && request.tools && request.tools.length > 0
@@ -109,12 +119,18 @@ async function postResponses(
   return response;
 }
 
-/** One non-streaming Responses request (summaries, safety reviews, titles). */
+/**
+ * One non-streaming model request (summaries, safety reviews, titles): a Responses request,
+ * or a Messages request for a Claude model.
+ */
 export async function createResponse(
   config: ResponsesClientConfig,
   request: ResponseRequest,
   options: { signal?: AbortSignal } = {},
 ): Promise<ResponseTurn> {
+  if (isAnthropicModel(request.model)) {
+    return createMessage(config, request, options);
+  }
   const response = await postResponses(
     config,
     buildResponseBody(request, false),
@@ -125,12 +141,18 @@ export async function createResponse(
   return turnFromResponse(payload, []);
 }
 
-/** Stream one Responses request, reporting text and reasoning deltas as they arrive. */
+/**
+ * Stream one model request (a Responses request, or a Messages request for a Claude model),
+ * reporting text and reasoning deltas as they arrive.
+ */
 export async function streamResponse(
   config: ResponsesClientConfig,
   request: ResponseRequest,
   callbacks: StreamCallbacks = {},
 ): Promise<ResponseTurn> {
+  if (isAnthropicModel(request.model)) {
+    return streamMessage(config, request, callbacks);
+  }
   const response = await postResponses(
     config,
     buildResponseBody(request, true),

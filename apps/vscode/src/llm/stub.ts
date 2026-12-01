@@ -7,7 +7,13 @@ import type { QuotaExceededErrorMeta } from '../usage/types';
 import { modelMessagesToResponsesInput } from './compact';
 import { buildChatMessages } from './messages';
 import { parseLLMResponse, stripCodeBlocks } from './parser';
-import { getFlixaProvider, getModel, getReasoningEffort } from './provider';
+import { isAnthropicModel } from '@deniai/flixa-core';
+import {
+  getFlixaProvider,
+  getFlixaProviderOptions,
+  getModel,
+  getReasoningEffort,
+} from './provider';
 import { buildImplementPrompt, CHAT_SYSTEM_PROMPT, IMPLEMENT_SYSTEM_PROMPT } from './prompts';
 
 export { getFlixaProvider } from './provider';
@@ -44,7 +50,7 @@ export async function generateSessionTitle(userMessage: string): Promise<string>
   try {
     const reasoningEffort = getReasoningEffort();
     const text =
-      reasoningEffort === 'max'
+      reasoningEffort === 'max' && !isAnthropicModel(model)
         ? await callTextViaResponses({
             model,
             input: [{ role: 'user', content: userMessage }],
@@ -57,11 +63,7 @@ export async function generateSessionTitle(userMessage: string): Promise<string>
               system:
                 "Generate a very short title (2-5 words, max 30 chars) for a chat conversation based on the user's first message. Return ONLY the title, nothing else. No quotes, no punctuation at the end.",
               prompt: userMessage,
-              providerOptions: {
-                openai: {
-                  reasoningEffort,
-                },
-              },
+              providerOptions: getFlixaProviderOptions(model, reasoningEffort),
             })
           ).text;
     const title = text.trim().slice(0, 30);
@@ -89,7 +91,7 @@ export async function callLLMForImplement(request: ImplementRequest): Promise<LL
   try {
     const reasoningEffort = getReasoningEffort();
     const text =
-      reasoningEffort === 'max'
+      reasoningEffort === 'max' && !isAnthropicModel(model)
         ? await callTextViaResponses({
             model,
             input: [{ role: 'user', content: userPrompt }],
@@ -100,11 +102,7 @@ export async function callLLMForImplement(request: ImplementRequest): Promise<LL
               model: flixa(model),
               system: IMPLEMENT_SYSTEM_PROMPT,
               prompt: userPrompt,
-              providerOptions: {
-                openai: {
-                  reasoningEffort,
-                },
-              },
+              providerOptions: getFlixaProviderOptions(model, reasoningEffort),
             })
           ).text;
 
@@ -163,7 +161,7 @@ export async function callLLMForChat(
   try {
     const reasoningEffort = getReasoningEffort();
     const text =
-      reasoningEffort === 'max'
+      reasoningEffort === 'max' && !isAnthropicModel(model)
         ? await callTextViaResponses({
             model,
             input: modelMessagesToResponsesInput(messages),
@@ -176,11 +174,7 @@ export async function callLLMForChat(
               system: CHAT_SYSTEM_PROMPT,
               messages,
               abortSignal,
-              providerOptions: {
-                openai: {
-                  reasoningEffort,
-                },
-              },
+              providerOptions: getFlixaProviderOptions(model, reasoningEffort),
             })
           ).text;
     console.log('[Flixa] chat response text:', text);

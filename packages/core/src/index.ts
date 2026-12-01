@@ -5,6 +5,7 @@ export * from "./safety-review";
 export * from "./legacy";
 export * from "./summary";
 export * from "./responses";
+export * from "./messages";
 export * from "./compact";
 export * from "./commands";
 export * from "./context";

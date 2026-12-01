@@ -1,5 +1,7 @@
 import { generateText, jsonSchema, streamText, tool, type ModelMessage } from "ai";
+import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenResponses } from "@ai-sdk/open-responses";
+import { getAnthropicModelId, isAnthropicModel } from "@deniai/flixa-core";
 import {
   fetchDeniUsage as fetchDeniUsageFromApi,
   fetchFlixaModels,
@@ -269,7 +271,19 @@ export async function generateResponseTurn(options: {
   }
 }
 
+/**
+ * The model on Flixa: Claude on the Messages API (`/v1/agent/messages`), which is the only
+ * place Flixa serves it, and every other model on the Responses API.
+ */
 export function createResponsesModel(options: { apiKey: string; model: string; baseUrl?: string }) {
+  if (isAnthropicModel(options.model)) {
+    return createAnthropic({
+      baseURL: resolveFlixaBaseUrl(options.baseUrl),
+      apiKey: options.apiKey,
+      headers: getFlixaCliClientHeaders(),
+      fetch: createFlixaFetch(),
+    }).messages(getAnthropicModelId(options.model));
+  }
   return createOpenResponses({
     name: "flixa",
     url: `${resolveFlixaBaseUrl(options.baseUrl)}/responses`,
