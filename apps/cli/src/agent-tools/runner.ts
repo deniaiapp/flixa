@@ -99,7 +99,7 @@ export type AgentRunEvent =
   | { type: "assistant_text"; text: string };
 
 /** The CLI's own tools that a mode may ask about. */
-type PromptableTool = "Bash" | "Write" | "Edit" | "WebFetch";
+type PromptableTool = "Bash" | "Write" | "Edit" | "WebFetch" | "WebSearch";
 
 export interface ToolApprovalRequest {
   /** One of the CLI's promptable tools, or a tool of an MCP server (`mcp__<server>__<tool>`). */
@@ -384,7 +384,8 @@ export function getCliApprovalPolicy(options: CliModeOptions): ApprovalPolicy {
     return gated("allow");
   }
   if (options.planMode) {
-    // Only WebFetch can run in plan mode; it still sends data out, so it keeps its prompt.
+    // Only the web tools can run in plan mode; they still send data out, so they keep
+    // their prompt.
     return gated(options.autoMode ? "allow" : "ask", "allow");
   }
   if (options.autoMode) {
@@ -401,6 +402,7 @@ const CATEGORY_BY_TOOL: Record<PromptableTool, "execute" | "edit" | "network"> =
   Write: "edit",
   Edit: "edit",
   WebFetch: "network",
+  WebSearch: "network",
 };
 
 function isPromptableTool(toolName: string): toolName is PromptableTool {
@@ -448,7 +450,7 @@ export function getToolApprovalRequest(
   if (decision === "deny" || (decision !== "ask" && !forcedByRule)) {
     return null;
   }
-  if (options.planMode && toolName !== "WebFetch") {
+  if (options.planMode && toolName !== "WebFetch" && toolName !== "WebSearch") {
     return null;
   }
 
@@ -456,6 +458,17 @@ export function getToolApprovalRequest(
   const toolReason = getStringArgument(parsed, "reason");
   const summary = summarizeToolCall(toolName, argumentsText);
   switch (toolName) {
+    case "WebSearch":
+      return {
+        toolName,
+        title: "Approve web search?",
+        reason: "Web searches require approval in this mode.",
+        summary,
+        details: [
+          `model reason: ${previewForDisplay(toolReason)}`,
+          `query: ${previewForDisplay(getStringArgument(parsed, "query"))}`,
+        ],
+      };
     case "WebFetch":
       return {
         toolName,
@@ -536,6 +549,14 @@ export function getToolSafetyReviewRequest(
         reason: toolReason,
         summary,
         details: [`command: ${previewForDisplay(getStringArgument(parsed, "command"))}`],
+      };
+    case "WebSearch":
+      return {
+        toolName,
+        title: "Review web search safety",
+        reason: toolReason,
+        summary,
+        details: [`query: ${previewForDisplay(getStringArgument(parsed, "query"))}`],
       };
     case "WebFetch":
       return {

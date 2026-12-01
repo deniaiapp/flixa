@@ -21,6 +21,7 @@ import {
   resolveDeniAiBaseUrl,
   resolveFlixaApiRoot,
   resolveFlixaBaseUrl,
+  searchWeb,
   usageUnitsToUsd,
   waitForDeviceAuth,
   type DeviceAuthPollResult,
@@ -587,5 +588,79 @@ describe("models", () => {
     ).rejects.toBeInstanceOf(FlixaApiError);
     expect(requests).toHaveLength(1);
     expect(requests[0]?.headers["Authorization"]).toBeUndefined();
+  });
+});
+
+describe("web search", () => {
+  it("posts the query to /v1/agent/search and reads the results and their cost", async () => {
+    const { fetch, requests } = mockFetch(
+      jsonResponse(200, {
+        object: "search",
+        query: "hono streaming",
+        results: [
+          {
+            title: "Streaming",
+            url: "https://hono.dev/docs/helpers/streaming",
+            published_date: "2026-01-02T00:00:00.000Z",
+            text: "How to stream.",
+          },
+          { title: "No address" },
+          { url: "https://example.com/bare" },
+        ],
+        usage: { units: 18_000, unit: "units" },
+      }),
+    );
+    const found = await searchWeb({
+      apiKey: "sk-1",
+      fetch,
+      baseUrl: "https://flixa-api.deniai.app/v1/agent",
+      headers: { "x-client": "flixa-cli" },
+      query: "hono streaming",
+      numResults: 3,
+      maxCharacters: 2_000,
+      includeDomains: ["hono.dev"],
+      excludeDomains: [],
+    });
+    expect(requests[0]).toMatchObject({
+      url: "https://flixa-api.deniai.app/v1/agent/search",
+      method: "POST",
+      headers: { Authorization: "Bearer sk-1", "x-client": "flixa-cli" },
+      body: {
+        query: "hono streaming",
+        num_results: 3,
+        max_characters: 2_000,
+        include_domains: ["hono.dev"],
+      },
+    });
+    expect(found).toEqual({
+      results: [
+        {
+          title: "Streaming",
+          url: "https://hono.dev/docs/helpers/streaming",
+          publishedDate: "2026-01-02T00:00:00.000Z",
+          text: "How to stream.",
+        },
+        { title: "", url: "https://example.com/bare", publishedDate: null, text: "" },
+      ],
+      usageUnits: 18_000,
+    });
+  });
+
+  it("leaves the defaults to the server, and throws what the server refuses with", async () => {
+    const plain = mockFetch(jsonResponse(200, { results: [] }));
+    expect(await searchWeb({ apiKey: "sk-1", fetch: plain.fetch, query: "x" })).toEqual({
+      results: [],
+      usageUnits: 0,
+    });
+    expect(plain.requests[0]?.body).toEqual({ query: "x" });
+
+    const refused = mockFetch(
+      jsonResponse(429, {
+        error: { code: "USAGE_LIMIT_EXCEEDED", type: "quota_exceeded", message: "No usage left" },
+      }),
+    );
+    await expect(
+      searchWeb({ apiKey: "sk-1", fetch: refused.fetch, query: "x" }),
+    ).rejects.toMatchObject({ status: 429, message: "No usage left" });
   });
 });

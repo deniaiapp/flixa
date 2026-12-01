@@ -4,7 +4,8 @@ import type { ToolCategory } from "./types";
 /**
  * User-facing approval modes (the VS Code extension's contract, shared with Zed):
  * - ALL_APPROVE: run everything without confirmation.
- * - AUTO_APPROVE: an AI safety review gates shell commands; everything else runs.
+ * - AUTO_APPROVE: an AI safety review gates shell commands, the user is asked about
+ *   network tools (a web search), and everything else runs.
  * - SAFE_APPROVE: shell commands need user confirmation; everything else runs.
  * - MANUAL_APPROVE: every action needs user confirmation.
  * A tool of an MCP server needs user confirmation in every mode but ALL_APPROVE (the
