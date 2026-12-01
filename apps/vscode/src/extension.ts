@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { closeMcpConnections, endAgentSessions } from '@deniai/flixa-core/node';
 import { FlixaCodeLensProvider } from './codelens/provider';
 import { ChatViewProvider } from './chat/panel';
 import { callLLMForImplement } from './llm/stub';
@@ -268,11 +269,13 @@ async function handleImplement(uri: vscode.Uri, commentPayload: string): Promise
   );
 }
 
-export function deactivate(): void {
+export function deactivate(): Promise<void> {
   pendingDiff = null;
   chatViewProvider = null;
   usageService = null;
   usageStatusBarItem = null;
+  // The user's SessionEnd hooks run, and the MCP servers the agent started stop.
+  return endAgentSessions('exit').then(() => closeMcpConnections());
 }
 
 async function handleInlineEdit(): Promise<void> {

@@ -11,6 +11,15 @@ export { loadCustomCommands, type LoadCustomCommandsOptions } from "./commands";
 export * from "./features";
 export * from "./guards";
 export * from "./hooks";
+export * from "./mcp";
+export {
+  approveMcpServer,
+  loadMcpServerConfigs,
+  TRUST_PROJECT_MCP_ENV,
+  type McpServerConfig,
+  type McpServerConfigs,
+  type McpServerEntry,
+} from "./mcp-config";
 export * from "./memory";
 export * from "./permissions";
 export { foldersDownTo, homeFolder, type SearchScope } from "./scope";

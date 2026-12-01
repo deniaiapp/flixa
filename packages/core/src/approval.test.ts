@@ -17,6 +17,7 @@ const categories: ToolCategory[] = [
   "delete",
   "execute",
   "network",
+  "mcp",
   "other",
 ];
 
@@ -28,6 +29,7 @@ const expected: Record<ApprovalMode, Record<ToolCategory, string>> = {
     delete: "allow",
     execute: "allow",
     network: "allow",
+    mcp: "allow",
     other: "allow",
   },
   AUTO_APPROVE: {
@@ -37,6 +39,7 @@ const expected: Record<ApprovalMode, Record<ToolCategory, string>> = {
     delete: "allow",
     execute: "review",
     network: "review",
+    mcp: "ask",
     other: "allow",
   },
   SAFE_APPROVE: {
@@ -46,6 +49,7 @@ const expected: Record<ApprovalMode, Record<ToolCategory, string>> = {
     delete: "allow",
     execute: "ask",
     network: "ask",
+    mcp: "ask",
     other: "allow",
   },
   MANUAL_APPROVE: {
@@ -55,6 +59,7 @@ const expected: Record<ApprovalMode, Record<ToolCategory, string>> = {
     delete: "ask",
     execute: "ask",
     network: "ask",
+    mcp: "ask",
     other: "ask",
   },
 };
@@ -100,6 +105,7 @@ describe("needsApproval", () => {
       delete: "ask",
       execute: "ask",
       network: "ask",
+      mcp: "ask",
       other: "allow",
     };
     expect(needsApproval({ name: "Edit", category: "edit" }, {}, acceptEdits).action).toBe("allow");

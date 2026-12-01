@@ -27,8 +27,11 @@ import {
   loadCustomCommands,
   loadSubagents,
   resolveSubagentTools,
+  runMcpCommand,
   runMemoryCommand,
+  runSubagentStopHooks,
   saveMemoryShortcut,
+  withMcpServers,
   type AgentFeatures,
 } from "@deniai/flixa-core/node";
 import {
@@ -459,12 +462,18 @@ export class ApiProvider implements Provider {
       background: this.shells.manager(thread.id),
     });
     // What the user set up for the agent in this workspace, as in every Flixa client:
-    // skills, permission rules, and hooks.
-    const features = loadAgentFeatures(project.path, {
-      sessionId: thread.id,
-      requestApproval: (request) =>
-        context.requestApproval(request.call.callId, request.modelReason ?? request.reason),
-    });
+    // skills, permission rules, hooks, and MCP servers.
+    const features = await withMcpServers(
+      loadAgentFeatures(project.path, {
+        sessionId: thread.id,
+        // A thread with a conversation is one taken up again (after a restart of the app).
+        resumed: (context.state.apiMessages ?? []).length > 0,
+        requestApproval: (request) =>
+          context.requestApproval(request.call.callId, request.modelReason ?? request.reason),
+      }),
+      project.path,
+      { signal },
+    );
     const mode = FLIXA_APPROVAL_MODES[thread.approval];
     const ownTools = [...CORE_TOOLS, ...this.shells.tools(thread.id), ...features.tools];
     const subagents = loadSubagents(project.path);
@@ -492,7 +501,7 @@ export class ApiProvider implements Provider {
             ownTools.map((tool) => tool.name),
           ),
         );
-        return runSubagent({
+        const report = await runSubagent({
           model,
           system: [definition.systemPrompt, system].join("\n\n"),
           prompt: request.prompt,
@@ -502,6 +511,7 @@ export class ApiProvider implements Provider {
           execute: (call, input, tools) =>
             executeTool(call, input, { mode, context, host, tools, features }),
         });
+        return runSubagentStopHooks(features.guards, definition.name, report, taskSignal ?? signal);
       }),
     ];
     const tools = aiTools(agentTools);
@@ -528,6 +538,14 @@ export class ApiProvider implements Provider {
       });
       context.emit({ type: "text_delta", delta: contextReport(parts) });
       // Neither the question nor the answer becomes part of the conversation.
+      return { state: context.state, status: "completed" };
+    }
+    if (command?.kind === "mcp") {
+      // The servers and their tools, or one approved or started again. Nothing is sent.
+      context.emit({
+        type: "text_delta",
+        delta: await runMcpCommand(command.args, project.path, { signal }),
+      });
       return { state: context.state, status: "completed" };
     }
     // A quick note (`# use pnpm here`) or `/memory`: saved or shown, and nothing is sent.

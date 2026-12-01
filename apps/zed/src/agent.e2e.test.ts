@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type * as acp from '@agentclientprotocol/sdk/unstable';
+import { closeMcpConnections } from '@deniai/flixa-core/node';
 import { availableCommands, FlixaAgent, toAcpToolCall } from './agent.js';
 import { SessionStore, type PersistedSession } from './sessionStore.js';
 
@@ -23,6 +24,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  await closeMcpConnections();
   vi.unstubAllEnvs();
   globalThis.fetch = originalFetch;
   if (previousKey === undefined) {
@@ -278,6 +280,7 @@ test("tells the editor a session's slash commands, its own and the agent's", asy
     'compact',
     'context',
     'memory',
+    'mcp',
     'init',
     'review',
     'deploy',

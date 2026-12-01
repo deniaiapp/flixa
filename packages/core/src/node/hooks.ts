@@ -12,14 +12,33 @@ import { homeFolder, type SearchScope } from "./scope";
  * with `FLIXA_TRUST_PROJECT_HOOKS=1`.
  */
 
-export type HookEvent = "PreToolUse" | "PostToolUse" | "UserPromptSubmit" | "Stop";
+export type HookEvent =
+  | "PreToolUse"
+  | "PostToolUse"
+  | "UserPromptSubmit"
+  | "Stop"
+  | "SessionStart"
+  | "SessionEnd"
+  | "PreCompact"
+  | "SubagentStop"
+  | "Notification";
 
 export const HOOK_EVENTS: readonly HookEvent[] = [
   "PreToolUse",
   "PostToolUse",
   "UserPromptSubmit",
   "Stop",
+  "SessionStart",
+  "SessionEnd",
+  "PreCompact",
+  "SubagentStop",
+  "Notification",
 ];
+
+/** How a session came to be: a new conversation, or a saved one taken up again. */
+export type SessionStartSource = "startup" | "resume" | "clear";
+/** Who asked for a compaction: the user (`/compact`), or the agent when the context is full. */
+export type CompactTrigger = "manual" | "auto";
 
 export interface HookEntry {
   /** Regex tested against the tool name. Undefined means "match everything". */
@@ -43,6 +62,18 @@ export interface HookInput {
   toolInput?: Record<string, unknown>;
   toolOutput?: string;
   prompt?: string;
+  /** SessionStart: how the session came to be. A hook's matcher is tested against it. */
+  source?: SessionStartSource;
+  /** SessionEnd: why it ends (`exit`, `clear`, ...). */
+  reason?: string;
+  /** PreCompact: who asked. A hook's matcher is tested against it. */
+  trigger?: CompactTrigger;
+  /** PreCompact: what the user asked to keep (`/compact keep the test names`). */
+  customInstructions?: string;
+  /** Notification: what the user is told. */
+  message?: string;
+  /** SubagentStop: the kind of sub-agent that finished. A hook's matcher is tested against it. */
+  subagentType?: string;
 }
 
 export interface HookOutcome {
@@ -79,12 +110,9 @@ let cachedWindowsShellExecutable: string | null = null;
  * ignored silently; entries from every loaded file are concatenated.
  */
 export function loadHooks(workspaceRoot: string, scope: SearchScope = {}): HookRegistry {
-  const hooks: Record<HookEvent, HookEntry[]> = {
-    PreToolUse: [],
-    PostToolUse: [],
-    UserPromptSubmit: [],
-    Stop: [],
-  };
+  const hooks = Object.fromEntries(
+    HOOK_EVENTS.map((event): [HookEvent, HookEntry[]] => [event, []]),
+  ) as Record<HookEvent, HookEntry[]>;
 
   for (const filePath of getSettingsFiles(workspaceRoot, scope)) {
     appendHooksFromFile(hooks, filePath);
@@ -114,8 +142,10 @@ export async function runHooks(
   const outcome: HookOutcome = { blocked: false, messages: [] };
   const signal = options.signal;
 
+  // What a matcher is tested against: the tool, or what tells one such event from another.
+  const subject = input.toolName ?? input.source ?? input.trigger ?? input.subagentType;
   const selected = (registry.hooks[input.event] ?? []).filter((hook) =>
-    matchesToolName(hook.matcher, input.toolName),
+    matchesToolName(hook.matcher, subject),
   );
   if (selected.length === 0) {
     return outcome;
@@ -323,6 +353,22 @@ function buildHookPayload(input: HookInput): string {
   }
   if (input.prompt !== undefined) {
     payload["prompt"] = input.prompt;
+  }
+  if (input.source !== undefined) {
+    payload["source"] = input.source;
+  }
+  if (input.reason !== undefined) {
+    payload["reason"] = input.reason;
+  }
+  if (input.trigger !== undefined) {
+    payload["trigger"] = input.trigger;
+    payload["custom_instructions"] = input.customInstructions ?? "";
+  }
+  if (input.message !== undefined) {
+    payload["message"] = input.message;
+  }
+  if (input.subagentType !== undefined) {
+    payload["subagent_type"] = input.subagentType;
   }
 
   return JSON.stringify(payload);

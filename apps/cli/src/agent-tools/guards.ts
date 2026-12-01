@@ -16,8 +16,17 @@ export {
 } from "@deniai/flixa-core/node";
 
 /** The user's permission rules and hooks for the folder the CLI runs in. */
-export function loadToolGuards(workspaceRoot: string = cwd(), sessionId?: string): ToolGuards {
-  return loadGuards(workspaceRoot, sessionId);
+export function loadToolGuards(
+  workspaceRoot: string = cwd(),
+  sessionId?: string,
+  /** The session has a conversation behind it: its SessionStart hooks are told `resume`. */
+  resumed = false,
+): ToolGuards {
+  const guards = loadGuards(workspaceRoot, sessionId);
+  if (resumed) {
+    guards.sessionSource = "resume";
+  }
+  return guards;
 }
 
 export interface PreparedPrompt {

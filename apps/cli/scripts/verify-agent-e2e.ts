@@ -1,5 +1,5 @@
 // End-to-end check: run `flixa chat --print` against a local mock of /v1/agent/responses and
-// verify one full tool-using turn (Write + Bash, then a final answer).
+// verify one full tool-using turn (Write + Bash + a tool of an MCP server, then a final answer).
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -22,6 +22,24 @@ mkdirSync(join(workspace, ".flixa", "commands"), { recursive: true });
 writeFileSync(
   join(workspace, ".flixa", "commands", "make.md"),
   "---\ndescription: Make a file\nargument-hint: <file>\n---\nCreate $1 and run a command.\n",
+);
+
+// One of the user's MCP servers: the CLI starts it, offers its tools, and stops it at the end.
+mkdirSync(join(home, ".flixa"), { recursive: true });
+writeFileSync(
+  join(home, ".flixa", "mcp.json"),
+  JSON.stringify({
+    mcpServers: {
+      fixture: {
+        command: process.execPath,
+        args: [
+          fileURLToPath(
+            new URL("../../../packages/core/src/node/fixtures/mcp-server.mjs", import.meta.url),
+          ),
+        ],
+      },
+    },
+  }),
 );
 
 const streamedRequests: Item[] = [];
@@ -99,6 +117,12 @@ const server = createServer((request, response) => {
                 command: "echo e2e-bash-ok",
                 reason: "Show that commands run.",
               }),
+            },
+            {
+              type: "function_call",
+              call_id: "call_mcp",
+              name: "mcp__fixture__echo",
+              arguments: JSON.stringify({ message: "e2e" }),
             },
           ],
           "Creating the file.",
@@ -181,10 +205,21 @@ try {
   for (const name of ["Bash", "Read", "Write", "Edit", "Grep", "Glob", "LS"]) {
     assert.ok(toolNames.includes(name), `tool ${name} offered`);
   }
+  assert.ok(toolNames.includes("mcp__fixture__echo"), "the MCP server's tool is offered");
+  assert.ok(
+    String(first["instructions"]).includes("Use echo to repeat a message."),
+    "what the MCP server says about itself is in the system prompt",
+  );
   const second = streamedRequests[1]!["input"] as Item[];
+  const results = second.filter((item) => item["type"] === "function_call_output");
+  assert.equal(
+    results.find((item) => item["call_id"] === "call_mcp")?.["output"],
+    "echo: e2e",
+    "the MCP tool ran and its text went back to the model",
+  );
   const outputs = new Map(
-    second
-      .filter((item) => item["type"] === "function_call_output")
+    results
+      .filter((item) => item["call_id"] !== "call_mcp")
       .map((item) => [item["call_id"], JSON.parse(String(item["output"])) as Item]),
   );
   assert.equal(outputs.get("call_write")?.["file_path"], "hello.txt");
@@ -193,7 +228,7 @@ try {
   assert.match(stderr, /Write hello\.txt|hello\.txt/);
 
   console.log(
-    "CLI agent e2e passed (mock Responses server: a custom slash command, Write + Bash tool calls, then final text).",
+    "CLI agent e2e passed (mock Responses server: a custom slash command, Write + Bash + MCP tool calls, then final text).",
   );
 } finally {
   server.close();

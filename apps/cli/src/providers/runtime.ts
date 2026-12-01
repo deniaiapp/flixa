@@ -33,7 +33,16 @@ import {
   runPreToolUseHooks,
   type ToolGuards,
 } from "../agent-tools/guards.ts";
-import { findSubagent, loadSubagents, resolveSubagentTools } from "@deniai/flixa-core/node";
+import {
+  approvalNotification,
+  findSubagent,
+  loadMcpFeatures,
+  loadSubagents,
+  notifyUser,
+  resolveSubagentTools,
+  runSubagentStopHooks,
+  type McpFeatures,
+} from "@deniai/flixa-core/node";
 import {
   getToolApprovalRequest,
   getToolSafetyReviewRequest,
@@ -89,6 +98,8 @@ export interface SharedAgentRunOptions {
   onEvent?: (event: SharedAgentRunEvent) => void;
   /** Permission rules and hooks; loaded from settings when omitted. */
   guards?: ToolGuards;
+  /** The user's MCP servers and their tools; connected to when omitted. */
+  mcp?: McpFeatures;
   /** Offer the Task tool. Sub-agents run with this off so they cannot nest. */
   allowTask?: boolean;
   /** Restrict the offered tools to these names (used for sub-agents). */
@@ -415,14 +426,17 @@ export async function runSharedAgentTurn(
   const model = createLanguageModel(context, options.sessionId);
   const guards = options.guards ?? loadToolGuards(cwd());
   const allowTask = options.allowTask !== false;
+  const mcp = options.mcp ?? (await loadMcpFeatures(cwd(), { signal: options.signal }));
+  const extraTools = mcp.tools;
   const toolContext: ToolExecutionContext = {
     workspaceRoot: cwd(),
     allowShell: options.planMode !== true,
     allowFileEdits: options.planMode !== true,
+    extraTools,
     ...(allowTask
       ? {
           runSubagent: (request: SubagentRequest) =>
-            runSharedSubagentTurn(request, options, guards),
+            runSharedSubagentTurn(request, options, guards, mcp),
         }
       : {}),
   };
@@ -431,6 +445,7 @@ export async function runSharedAgentTurn(
     allowFileEdits: toolContext.allowFileEdits,
     allowTask,
     allowedTools: options.allowedTools,
+    extraTools,
   });
   const tools: ToolSet = Object.fromEntries(
     toolDefinitions.map((definition) => [
@@ -501,6 +516,7 @@ export async function runSharedAgentTurn(
               requestOptions,
             );
             if (approvalRequest) {
+              notifyUser(guards, approvalNotification(`${definition.name} ${summary}`.trim()));
               const approved = options.requestToolApproval
                 ? await options.requestToolApproval(approvalRequest)
                 : false;
@@ -573,7 +589,7 @@ export async function runSharedAgentTurn(
     options.onEvent?.({ type: "round_start", round: 1 });
     const result = await generateText({
       model,
-      system: options.system,
+      system: [options.system, ...mcp.promptBlocks].filter(Boolean).join("\n\n") || undefined,
       messages: [
         ...chatHistoryToModelMessages(options.history),
         { role: "user", content: options.prompt },
@@ -608,6 +624,7 @@ async function runSharedSubagentTurn(
   request: SubagentRequest,
   parent: SharedAgentRunOptions,
   guards: ToolGuards,
+  mcp: McpFeatures,
 ): Promise<string> {
   const definitions = loadSubagents(cwd());
   const definition = findSubagent(definitions, request.subagentType);
@@ -619,9 +636,12 @@ async function runSharedSubagentTurn(
     );
   }
 
-  const toolNames = getAgentToolDefinitions({ allowTask: false }).map((tool) => tool.name);
+  const toolNames = getAgentToolDefinitions({ allowTask: false, extraTools: mcp.tools }).map(
+    (tool) => tool.name,
+  );
   const result = await runSharedAgentTurn({
     ...parent,
+    mcp,
     history: [],
     prompt: request.prompt,
     system: [definition.systemPrompt, parent.system].filter(Boolean).join("\n\n"),
@@ -635,7 +655,7 @@ async function runSharedSubagentTurn(
     },
   });
 
-  return result.text;
+  return runSubagentStopHooks(guards, definition.name, result.text, parent.signal);
 }
 
 function createSharedDeniedToolResult(

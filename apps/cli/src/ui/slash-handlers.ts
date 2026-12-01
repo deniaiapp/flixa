@@ -124,7 +124,7 @@ export function formatHooksReport(workspaceRoot: string): string {
   if (registry.isEmpty()) {
     return [
       "No hooks configured.",
-      "Add a hooks section to ~/.flixa/settings.json (PreToolUse, PostToolUse, UserPromptSubmit, Stop).",
+      `Add a hooks section to ~/.flixa/settings.json (${HOOK_EVENTS.join(", ")}).`,
       "Project-level hooks run only when FLIXA_TRUST_PROJECT_HOOKS=1.",
     ].join("\n");
   }

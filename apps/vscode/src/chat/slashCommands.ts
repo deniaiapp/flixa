@@ -35,6 +35,11 @@ export const SLASH_COMMANDS: SlashCommandDefinition[] = [
     usage: '/memory [project|user <note>]',
   },
   {
+    name: 'mcp',
+    description: 'Show the MCP servers and their tools',
+    usage: '/mcp [approve|reconnect <server>]',
+  },
+  {
     name: 'stop',
     description: 'Stop the running agent',
   },

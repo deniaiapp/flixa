@@ -3,6 +3,7 @@ import {
   MAX_SUMMARY_OUTPUT_TOKENS,
   type SummaryGenerator,
 } from "@deniai/flixa-core";
+import { runPreCompactHooks, type ToolGuards } from "@deniai/flixa-core/node";
 import { createResponse, extractOutputText, type ChatMessage } from "../flixa/api.ts";
 import { generateProviderText, type ResolvedProviderContext } from "../providers/runtime.ts";
 
@@ -76,7 +77,17 @@ export async function compactHistory(options: {
   history: readonly ChatMessage[];
   generate: SummaryGenerator;
   instructions?: string;
+  /** The user's hooks, and who asked: their PreCompact hooks run first. */
+  hooks?: { guards: ToolGuards; trigger: "manual" | "auto"; signal?: AbortSignal };
 }): Promise<CompactResult> {
+  if (options.hooks) {
+    await runPreCompactHooks(
+      options.hooks.guards,
+      options.hooks.trigger,
+      options.instructions,
+      options.hooks.signal,
+    );
+  }
   const result = await compactOnRequest({
     items: options.history.map((message) => ({ role: message.role, content: message.content })),
     generate: options.generate,

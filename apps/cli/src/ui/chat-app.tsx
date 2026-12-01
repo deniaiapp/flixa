@@ -54,7 +54,13 @@ import { loadCustomCommands } from "@deniai/flixa-core/node";
 import { getCheckpointStore, resetTodos } from "../agent-tools/tools.ts";
 import { loadToolGuards, prepareUserPrompt, runStopHooks } from "../agent-tools/guards.ts";
 import { getActiveMention, listMentionCandidates } from "../mentions/files.ts";
-import { parseMemoryShortcut, runMemoryCommand } from "@deniai/flixa-core/node";
+import {
+  endAgentSessions,
+  loadMcpFeatures,
+  parseMemoryShortcut,
+  runMcpCommand,
+  runMemoryCommand,
+} from "@deniai/flixa-core/node";
 import { runDoctor, formatDoctorReport } from "../commands/doctor.ts";
 import {
   formatAgentsList,
@@ -161,6 +167,7 @@ const SLASH_COMMANDS: readonly SlashCommand[] = [
   { name: "/skills", description: "list available skills" },
   { name: "/permissions", description: "show allow/ask/deny permission rules" },
   { name: "/hooks", description: "show configured lifecycle hooks" },
+  { name: "/mcp", description: "show MCP servers and tools (/mcp [approve|reconnect <server>])" },
   { name: "/ship", description: "run a guarded build mission", aliases: ["/run"] },
   {
     name: "/share",
@@ -365,6 +372,9 @@ function InteractiveChatApp({
     setModelSelectorModels([]);
     setSelectedModelIndex(0);
 
+    // The conversation that ends: its SessionEnd hooks run; the new one starts with its
+    // first message.
+    void endAgentSessions("clear", { sessionId: activeSession.id });
     const nextSession = createSession(cwdValue, currentModel, options.system, {
       provider: options.provider,
       autoMode,
@@ -541,7 +551,7 @@ function InteractiveChatApp({
           trimmedPrompt,
         );
 
-        const guards = loadToolGuards(cwd(), activeSession.id);
+        const guards = loadToolGuards(cwd(), activeSession.id, conversation.length > 0);
         const prepared = await prepareUserPrompt(trimmedPrompt, guards, abortController.signal);
         for (const notice of prepared.notices) {
           appendSystemMessage(notice);
@@ -560,6 +570,7 @@ function InteractiveChatApp({
           try {
             const compacted = await compactHistory({
               history: conversation,
+              hooks: { guards, trigger: "auto", signal: abortController.signal },
               generate: createSummaryGenerator({
                 context: providerContext,
                 apiKey,
@@ -778,6 +789,11 @@ function InteractiveChatApp({
         const result = await compactHistory({
           history: conversation,
           instructions,
+          hooks: {
+            guards: loadToolGuards(cwd(), activeSession.id),
+            trigger: "manual",
+            signal: abortController.signal,
+          },
           generate: createSummaryGenerator({
             context: providerContext,
             apiKey,
@@ -1351,8 +1367,10 @@ function InteractiveChatApp({
       if (trimmed === "/context") {
         setInput("");
         const system = await buildInstructionSystemPrompt(cwdValue, options.rawSystem);
+        // The MCP servers' tools are in a request too (connected already after a first turn).
+        const mcp = await loadMcpFeatures(cwdValue);
         appendSystemMessage(
-          contextReport(estimateAgentContext({ history: conversation, system, planMode })),
+          contextReport(estimateAgentContext({ history: conversation, system, planMode, mcp })),
         );
         return;
       }
@@ -1387,6 +1405,20 @@ function InteractiveChatApp({
       if (infoMessage !== null) {
         appendSystemMessage(infoMessage);
         setInput("");
+        return;
+      }
+
+      if (commandWord === "/mcp") {
+        setInput("");
+        setStatus("Checking MCP servers…");
+        try {
+          appendSystemMessage(await runMcpCommand(commandArgs, cwdValue));
+          setStatus("Ready");
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          appendSystemMessage(`MCP: ${message}`);
+          setStatus("Ready");
+        }
         return;
       }
 

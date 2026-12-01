@@ -7,6 +7,9 @@ import type { ToolCategory } from "./types";
  * - AUTO_APPROVE: an AI safety review gates shell commands; everything else runs.
  * - SAFE_APPROVE: shell commands need user confirmation; everything else runs.
  * - MANUAL_APPROVE: every action needs user confirmation.
+ * A tool of an MCP server needs user confirmation in every mode but ALL_APPROVE (the
+ * reviewer judges shell commands, not what a server does); an allow rule such as
+ * `mcp__github` in the user's settings lifts it.
  * Commands the shell-safety heuristics block never run in any mode.
  */
 export type ApprovalMode = "ALL_APPROVE" | "AUTO_APPROVE" | "SAFE_APPROVE" | "MANUAL_APPROVE";
@@ -35,6 +38,7 @@ function policy(
     delete: base,
     execute: base,
     network: base,
+    mcp: base,
     other: base,
     ...overrides,
   };
@@ -42,8 +46,8 @@ function policy(
 
 export const APPROVAL_MODE_POLICIES: Readonly<Record<ApprovalMode, ApprovalPolicy>> = {
   ALL_APPROVE: policy("allow"),
-  AUTO_APPROVE: policy("allow", { execute: "review", network: "review" }),
-  SAFE_APPROVE: policy("allow", { execute: "ask", network: "ask" }),
+  AUTO_APPROVE: policy("allow", { execute: "review", network: "review", mcp: "ask" }),
+  SAFE_APPROVE: policy("allow", { execute: "ask", network: "ask", mcp: "ask" }),
   MANUAL_APPROVE: policy("ask"),
 };
 

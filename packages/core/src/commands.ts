@@ -32,7 +32,9 @@ export type AgentCommandRun =
   /** Say what the conversation's context holds; nothing is sent. */
   | { kind: "context" }
   /** Show or add memory notes (`runMemoryCommand` with what follows the name). */
-  | { kind: "memory"; args: string };
+  | { kind: "memory"; args: string }
+  /** List the MCP servers, approve or reconnect one (`runMcpCommand`). */
+  | { kind: "mcp"; args: string };
 
 export const INIT_PROMPT = `Set up a minimal AGENTS.md for this repo. AGENTS.md is loaded into coding-agent sessions, so it must be concise — only include what an agent would get wrong without it.
 
@@ -86,6 +88,11 @@ const BUILT_IN_COMMANDS: readonly BuiltInCommand[] = [
     name: "memory",
     description: "Show or add memory notes",
     argumentHint: "[project|user <note>]",
+  },
+  {
+    name: "mcp",
+    description: "Show the MCP servers and their tools",
+    argumentHint: "[approve|reconnect <server>]",
   },
   {
     name: "init",
@@ -183,7 +190,8 @@ function info({ name, description, argumentHint }: AgentCommandInfo): AgentComma
 /**
  * The commands a client offers: the built-in ones, then the user's (`loadCustomCommands`).
  * A prompt template of the user's takes the place of a built-in prompt of its name (their
- * own `/review` is the one they get); `/compact`, `/context` and `/memory` are never a file's.
+ * own `/review` is the one they get); `/compact`, `/context`, `/memory` and `/mcp` are never
+ * a file's.
  */
 export function listAgentCommands(
   custom: readonly CustomCommand[],
@@ -215,9 +223,10 @@ export function resolveAgentCommand(
     if (builtIn.name === "compact") {
       return { kind: "compact", instructions: invocation.args };
     }
-    return builtIn.name === "memory"
-      ? { kind: "memory", args: invocation.args }
-      : { kind: "context" };
+    if (builtIn.name === "memory" || builtIn.name === "mcp") {
+      return { kind: builtIn.name, args: invocation.args };
+    }
+    return { kind: "context" };
   }
   const template =
     custom.find((command) => command.name.toLowerCase() === invocation.name)?.body ??

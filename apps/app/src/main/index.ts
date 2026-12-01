@@ -1,5 +1,6 @@
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { endAgentSessions } from "@deniai/flixa-core/node";
 import { app, BrowserWindow, nativeTheme, Notification, session, shell } from "electron";
 import { PUSH_CHANNELS } from "../shared/ipc";
 import {
@@ -376,6 +377,8 @@ async function main(): Promise<void> {
     }
   });
   app.on("before-quit", () => {
+    // The user's SessionEnd hooks, for the threads that ran. Not waited for: the app quits.
+    void endAgentSessions("exit");
     runs.stopAll();
     providers.dispose();
     terminals.dispose();
