@@ -139,7 +139,6 @@ jobs:
             --source-repo deniaiapp/flixa \
             --source-commit "${GITHUB_SHA}" \
             --source-path apps/openclaw-flixa \
-            --wait \
             --json
 
       - name: Publish Flixa Ship skill to ClawHub canary
@@ -201,7 +200,6 @@ jobs:
             --source-repo deniaiapp/flixa \
             --source-commit "${GITHUB_SHA}" \
             --source-path apps/openclaw-flixa \
-            --wait \
             --json
 
       - name: Publish Flixa Ship skill to ClawHub release

@@ -74,4 +74,5 @@ openclaw plugins install clawhub:@deniai/openclaw-flixa
 
 ClawHub publishing requires a `CLAWHUB_TOKEN` repository secret. The release
 workflow publishes both the npm artifact and the ClawHub `code-plugin` artifact
-with the same version.
+with the same version. The workflow does not wait for ClawHub's security checks
+(they often take 5 to 15 minutes); the version appears on ClawHub once they pass.

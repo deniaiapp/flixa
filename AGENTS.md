@@ -189,7 +189,9 @@ from the repository root: `docker build -f apps/backend/Dockerfile .`
 - `publish-cli.yml` — CLI + OpenClaw plugin + Flixa Ship skill: canary on `main` pushes
   touching them, stable on `cli-v*` tags. npm versions are staged (`npm stage publish`
   through trusted publishing) and go live only after a maintainer runs
-  `npm stage approve <stage-id>` with 2FA; ClawHub publishes are not staged.
+  `npm stage approve <stage-id>` with 2FA; ClawHub publishes are not staged. The OpenClaw
+  plugin is published without `--wait`: ClawHub runs its security checks afterwards
+  (often 5 to 15 minutes), so a rejected upload does not fail the run; check ClawHub.
 - `update-providers.yml` — daily models.dev refresh that bumps the CLI patch version and
   pushes a `cli-v*` tag.
 - `release-vscode.yml` — `vscode-v*` tags, or a manual run with "publish" ticked (secret
