@@ -23,7 +23,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  sandbox-helper:
+    uses: ./.github/workflows/sandbox-helper.yml
+    permissions:
+      contents: read
+
   release:
+    needs: sandbox-helper
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -53,9 +59,17 @@ jobs:
             exit 1
           fi
 
+      - name: Get the sandbox helper
+        uses: actions/download-artifact@v7
+        with:
+          name: sandbox-helper
+          path: native/sandbox-windows/dist
+      # The package carries the Windows sandbox helper (dist/native); a build without it fails.
       - name: Typecheck, test, and build
         working-directory: apps/zed
         run: pnpm run acp:check && pnpm run typecheck && pnpm test && pnpm run build
+        env:
+          FLIXA_REQUIRE_SANDBOX_HELPER: "1"
 
       # `pnpm pack` rewrites workspace: protocol specifiers (the bundled API client) before npm
       # stages the tarball with provenance.

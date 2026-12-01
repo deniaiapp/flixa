@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   CORE_TOOLS,
   getOptionalInteger,
@@ -19,6 +20,7 @@ import type { FunctionToolDefinition } from "../flixa/api.ts";
 import { fetchWebPage } from "./web-fetch.ts";
 import { CheckpointStore } from "../checkpoints/store.ts";
 import {
+  bundledSandboxHelper,
   createCommandSandbox,
   createTaskTool,
   skillTool,
@@ -69,6 +71,8 @@ export function getCheckpointStore(workspaceRoot: string = process.cwd()): Check
 }
 
 const hosts = new Map<string, ToolHost>();
+/** The sandbox helper the build put beside `dist/index.js` (Windows); none from the sources. */
+const BUNDLED_SANDBOX_HELPER = bundledSandboxHelper(fileURLToPath(new URL(".", import.meta.url)));
 
 /** The shared Node tool host for a workspace (ripgrep from @vscode/ripgrep when installed). */
 export function getToolHost(workspaceRoot: string): ToolHost {
@@ -80,7 +84,7 @@ export function getToolHost(workspaceRoot: string): ToolHost {
       ripgrepPath: getRipgrepExecutable(),
       background: backgroundProcesses,
       // The user's sandbox for shell commands, when they turned it on.
-      sandbox: createCommandSandbox(root),
+      sandbox: createCommandSandbox(root, { bundledHelper: BUNDLED_SANDBOX_HELPER }),
     });
     hosts.set(root, host);
   }

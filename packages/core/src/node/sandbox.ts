@@ -33,6 +33,22 @@ import { homeFolder, type SearchScope } from "./scope";
 export const SANDBOX_HELPER_ENV = "FLIXA_SANDBOX_HELPER";
 
 /**
+ * The helper a client's build put beside its bundle (`native/sandbox-windows/stage.mjs`):
+ * `<folder>/native/win32-<arch>/flixa-sandbox.exe`, the x64 one on an Arm computer
+ * without its own (Windows runs it emulated). In an Electron archive, the unpacked copy:
+ * a program cannot be started from inside `app.asar`. Undefined when there is none.
+ */
+export function bundledSandboxHelper(folder: string): string | undefined {
+  if (process.platform !== "win32") {
+    return undefined;
+  }
+  const unpacked = folder.replace(/([\\/])app\.asar(?=[\\/]|$)/, "$1app.asar.unpacked");
+  return [...new Set([process.arch, "x64"])]
+    .map((cpu) => join(unpacked, "native", `win32-${cpu}`, "flixa-sandbox.exe"))
+    .find((path) => existsSync(path));
+}
+
+/**
  * What a sandboxed command may reach on the network: everything (`allow`, the default),
  * this machine's own addresses only (`local`: dev servers, local databases, and also
  * any local proxy), or nothing (`deny`).
@@ -122,8 +138,13 @@ export interface CommandSandboxOptions {
   scope?: SearchScope;
   /** Folders beside the workspace that the agent works in (additional workspace roots). */
   additionalRoots?: readonly string[];
-  /** Where `flixa-sandbox.exe` is; `FLIXA_SANDBOX_HELPER` when unset. */
+  /** Where `flixa-sandbox.exe` is, over everything else (tests). */
   helperPath?: string;
+  /**
+   * The helper that came with the client (`bundledSandboxHelper`), for when
+   * `FLIXA_SANDBOX_HELPER` does not name one.
+   */
+  bundledHelper?: string;
   /** The settings, for a caller that has them; read from the user's file when unset. */
   settings?: SandboxSettings;
 }
@@ -216,12 +237,13 @@ export function createCommandSandbox(
       ...settings.hidePaths,
     ]),
   ].filter((path) => existsSync(path) && !writePaths.some((write) => overlaps(path, write)));
-  const helper = options.helperPath ?? process.env[SANDBOX_HELPER_ENV]?.trim() ?? "";
+  const helper =
+    options.helperPath ?? (process.env[SANDBOX_HELPER_ENV]?.trim() || options.bundledHelper || "");
   const unavailable =
     process.platform !== "win32"
       ? "the sandbox is only available on Windows for now"
       : !helper
-        ? `the sandbox helper was not found (set ${SANDBOX_HELPER_ENV} to flixa-sandbox.exe)`
+        ? `this build has no sandbox helper (set ${SANDBOX_HELPER_ENV} to a flixa-sandbox.exe)`
         : !existsSync(helper)
           ? `the sandbox helper is not at ${helper}`
           : null;

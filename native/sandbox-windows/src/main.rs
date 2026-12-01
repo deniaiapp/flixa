@@ -54,9 +54,9 @@ use windows_sys::Win32::Security::Authorization::{
     SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    CreateRestrictedToken, EqualSid, GetAce, GetSecurityDescriptorSacl, GetTokenInformation,
-    InitializeAcl, SetTokenInformation, TokenIntegrityLevel, TokenUser, ACL, ACL_REVISION,
-    LABEL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SID_AND_ATTRIBUTES,
+    CheckTokenMembership, CreateRestrictedToken, EqualSid, GetAce, GetSecurityDescriptorSacl,
+    GetTokenInformation, InitializeAcl, SetTokenInformation, TokenIntegrityLevel, TokenUser, ACL,
+    ACL_REVISION, LABEL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SID_AND_ATTRIBUTES,
     SYSTEM_MANDATORY_LABEL_ACE, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
     TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
 };
@@ -395,6 +395,12 @@ fn revoke(path: &OsStr) {
     }
 }
 
+/// Whether this process's token holds the group, enabled.
+fn holds_enabled(group: &str) -> bool {
+    let mut member = 0;
+    unsafe { CheckTokenMembership(null_mut(), sid(group), &mut member) != 0 && member != 0 }
+}
+
 /// The SID of the account this process runs as, in its string form.
 fn current_user_sid() -> String {
     unsafe {
@@ -556,6 +562,16 @@ fn main() {
     match options.command.as_str() {
         "net-install" => {
             let user = user();
+            // The filters let through the tokens that hold the group enabled, and block
+            // the rest of the account's: an account whose own programs lack it would be
+            // cut off whole. Only this account's own token can be asked.
+            if user == current_user_sid() && !holds_enabled(net::NETWORK_MARKER_SID) {
+                eprintln!(
+                    "flixa-sandbox: this account's token lacks the group {} (a service or batch logon?): the filters would keep all of its programs off the network, so they are not installed",
+                    net::NETWORK_MARKER_SID
+                );
+                exit(EXIT_SANDBOX_FAILURE);
+            }
             net::install(&user);
             println!("flixa-sandbox: network filters installed for {user}");
             return;

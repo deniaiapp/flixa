@@ -214,6 +214,7 @@ other value counts as `"deny"`. `local` and `deny` need network filters that an
 administrator installs once, from an elevated terminal:
 
 ```sh
+# the helper is in the package: <npm root -g>\@deniai\flixa\dist\native\win32-x64
 flixa-sandbox net-install      # flixa-sandbox net-uninstall takes them away
 ```
 
@@ -229,9 +230,10 @@ you let commands change is not hidden. The first command labels them, which walk
 browser profile once (a few seconds); `flixa-sandbox revoke --hide <path>` takes a label
 off.
 
-- Windows only for now, and the helper is not shipped yet: build
-  `native/sandbox-windows` and point `FLIXA_SANDBOX_HELPER` at `flixa-sandbox.exe`.
-  When the sandbox is on but cannot be had, commands do not run.
+- Windows only for now. The helper (`flixa-sandbox.exe`, x64 and Arm) comes with the
+  package, unsigned: where Smart App Control blocks unsigned programs it cannot start,
+  and when the sandbox is on but cannot be had, commands do not run.
+  `FLIXA_SANDBOX_HELPER` points at another build of it.
 - Reading is restricted only for what is hidden: it guards against a command damaging
   what is outside the workspace. Hiding, `local` and `deny` make it harder to take your
   files somewhere, but a secret elsewhere can be read, names are still resolved (DNS),
