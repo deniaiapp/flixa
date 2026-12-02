@@ -39,7 +39,7 @@
     "publish:vscode": "vsce publish --packagePath flixa.vsix",
     "publish:openvsx": "ovsx publish flixa.vsix",
     "compile": "cd webview-ui && pnpm run build && cd .. && pnpm run build:ext",
-    "build:ext": "esbuild ./src/extension.ts --bundle --outdir=./out --platform=node --format=cjs --minify --external:vscode",
+    "build:ext": "esbuild ./src/extension.ts --bundle --outdir=./out --platform=node --format=cjs --minify --external:vscode --ignore-annotations",
     "build:webview": "cd webview-ui && pnpm run build",
     "watch": "tsc -watch -p ./",
     "lint": "oxlint -c ../../.oxlintrc.json src",

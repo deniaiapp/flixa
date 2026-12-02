@@ -12,6 +12,9 @@ const shared = {
   target: "node22",
   sourcemap: "linked",
   logLevel: "info",
+  // esbuild 0.28 drops the call that initializes `zod/v4/mini` for the AI SDK once the MCP
+  // SDK's dynamic import makes that module lazy; `sideEffects: false` is what lets it.
+  ignoreAnnotations: true,
   external: ["electron", "@anthropic-ai/claude-agent-sdk", "@lydell/node-pty"],
 };
 
