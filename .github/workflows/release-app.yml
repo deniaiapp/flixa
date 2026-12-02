@@ -4,9 +4,10 @@ name: Release Flixa App
 #
 # - Run by hand (workflow_dispatch): builds the installers and keeps them as artifacts of the
 #   run, to try a build without releasing anything.
-# - An app-v<version> tag: also opens a DRAFT pre-release on GitHub with the installers,
-#   their SHA-256 sums and the install guide. Nothing is public until someone publishes the
-#   draft. The tag must match apps/app/package.json.
+# - An app-v<version> tag: also opens a DRAFT release on GitHub with the installers, their
+#   SHA-256 sums and the install guide (a pre-release when the version has a suffix such as
+#   -beta.1). Nothing is public until someone publishes the draft. The tag must match
+#   apps/app/package.json.
 #
 # No signing secrets: the macOS build is ad-hoc signed (apps/app/electron-builder.yml) and the
 # Windows installer is unsigned. apps/app/INSTALL.md tells users how to open them.
@@ -136,8 +137,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION="${GITHUB_REF_NAME#app-v}"
+          # A version with a suffix (0.12.0-beta.1) is a pre-release; any other is stable.
+          PRERELEASE=()
+          case "${VERSION}" in
+            *-*) PRERELEASE=(--prerelease) ;;
+          esac
           {
-            echo "Deni AI Flixa App ${VERSION} (beta)."
+            echo "Deni AI Flixa App ${VERSION}."
             echo
             echo "These builds are not signed with a paid developer certificate, so Windows and macOS ask before the first launch. **Read the install guide first:** [INSTALL.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/apps/app/INSTALL.md) (English / 日本語)."
             echo
@@ -151,6 +157,6 @@ jobs:
             echo "The app has no telemetry and does not update itself: install a newer release over this one to update."
           } > notes.md
           gh release create "${GITHUB_REF_NAME}" installers/* \
-            --draft --prerelease \
+            --draft "${PRERELEASE[@]}" \
             --title "Flixa App ${VERSION}" \
             --notes-file notes.md

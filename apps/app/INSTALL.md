@@ -1,6 +1,6 @@
 # Installing Deni AI Flixa App
 
-Flixa App is in beta. Downloads are on the
+Downloads are on the
 [releases page](https://github.com/deniaiapp/flixa/releases) under the tags that start with
 `app-v`.
 
@@ -66,7 +66,7 @@ API keys as well.
 
 # インストール方法（日本語）
 
-Flixa App はベータ版です。ファイルは
+ファイルは
 [リリースページ](https://github.com/deniaiapp/flixa/releases) の `app-v` で始まるタグにあります。
 
 **有料の開発者証明書で署名していない**ため、Windows と macOS は初回起動時に確認を求めます。
