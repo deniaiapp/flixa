@@ -272,8 +272,8 @@ export async function generateResponseTurn(options: {
 }
 
 /**
- * The model on Flixa: Claude on the Messages API (`/v1/agent/messages`), which is the only
- * place Flixa serves it, and every other model on the Responses API.
+ * The model on Flixa: Claude on the Messages API (`/v1/agent/messages`), in Anthropic's own
+ * format, and every other model on the Responses API.
  */
 export function createResponsesModel(options: { apiKey: string; model: string; baseUrl?: string }) {
   if (isAnthropicModel(options.model)) {

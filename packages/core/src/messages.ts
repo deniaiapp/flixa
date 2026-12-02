@@ -12,7 +12,7 @@ import {
 import { isRecord, parseToolArguments } from "./util";
 
 /**
- * Claude models are served on Anthropic's Messages API only (Flixa's `/v1/messages`, passed
+ * Claude models are called on Anthropic's Messages API (Flixa's `/v1/agent/messages`, passed
  * through to Anthropic as it is). The conversation stays a list of Responses items, as for
  * every other model; this module writes the request from them and reads Claude's reply back
  * into them. Claude's thinking is kept, with its signature, on a reasoning item marked

@@ -613,10 +613,9 @@ describe("every route goes through Deni AI API", () => {
       "claude-haiku-5-5",
       { messages: [{ role: "user", content: "hi" }] },
     ],
-    ["/v1/agent/responses", "anthropic/claude-opus-5.5", { input: "hi" }],
     ["/v1/agent/responses/compact", "anthropic/claude-opus-5.5", { input: "a long history" }],
   ] as const) {
-    test(`Claude is refused on ${path} (${model}): it is served on /v1/messages`, async () => {
+    test(`Claude is refused on ${path} (${model}): it is served on /v1/messages and Responses`, async () => {
       const { sent, spy } = capture(() => Response.json({}));
       try {
         const response = await app.request(path, {
@@ -645,13 +644,16 @@ describe("every route goes through Deni AI API", () => {
     { "x-flixa-client": "vscode/1.0.0" },
     { "user-agent": "flixa-cli/0.9.0" },
   ]) {
-    test(`an older Flixa client sending Claude to Responses is asked to update (${Object.keys(headers)[0]})`, async () => {
+    test(`an older Flixa client sending Claude to Chat Completions is asked to update (${Object.keys(headers)[0]})`, async () => {
       const { sent, spy } = capture(() => Response.json({}));
       try {
-        const response = await app.request("/v1/agent/responses", {
+        const response = await app.request("/v1/agent/chat/completions", {
           method: "POST",
           headers: { "content-type": "application/json", ...headers },
-          body: JSON.stringify({ model: "anthropic/claude-sonnet-5.5", input: "hi" }),
+          body: JSON.stringify({
+            model: "anthropic/claude-sonnet-5.5",
+            messages: [{ role: "user", content: "hi" }],
+          }),
         });
         // The 403 `client_update_required` older clients already show as an update prompt.
         assert.equal(response.status, 403);
@@ -665,4 +667,198 @@ describe("every route goes through Deni AI API", () => {
       }
     });
   }
+
+  const claudeReply = {
+    id: "msg_01Abc",
+    type: "message",
+    role: "assistant",
+    content: [
+      { type: "thinking", thinking: "Greet.", signature: "sig-1" },
+      { type: "text", text: "hi" },
+    ],
+    stop_reason: "end_turn",
+    usage: { input_tokens: 3, cache_read_input_tokens: 40, output_tokens: 2 },
+  };
+
+  test("Responses serves Claude through Deni AI API's /v1/messages, as a Messages request", async () => {
+    const { sent, spy } = capture(() => Response.json(claudeReply));
+    try {
+      const response = await app.request("/v1/agent/responses", {
+        method: "POST",
+        // An older Flixa client: served again, with no update prompt.
+        headers: { "content-type": "application/json", "user-agent": "flixa-cli/0.9.0" },
+        body: JSON.stringify({
+          model: "claude-sonnet-5-5",
+          instructions: "You are Flixa.",
+          input: "hi",
+          reasoning: { effort: "high", context: "all_turns" },
+          tools: [{ type: "function", name: "Read", parameters: { type: "object" } }],
+          tool_choice: "auto",
+          store: false,
+          include: ["reasoning.encrypted_content"],
+        }),
+      });
+      assert.equal(response.status, 200);
+      assert.equal(sent[0]!.url, "https://api.deniai.app/v1/messages");
+      assert.equal(sent[0]!.headers.get("authorization"), "Bearer deni_local_test_key");
+      assert.equal(sent[0]!.headers.get("anthropic-beta"), "thinking-binding-controls-2026-08-01");
+      const upstream = sent[0]!.body;
+      assert.equal(upstream.model, "anthropic/claude-sonnet-5.5");
+      assert.equal(upstream.stream, false);
+      assert.deepEqual(upstream.system, [{ type: "text", text: "You are Flixa." }]);
+      assert.deepEqual(upstream.messages, [
+        { role: "user", content: [{ type: "text", text: "hi" }] },
+      ]);
+      assert.deepEqual(upstream.tools, [{ name: "Read", input_schema: { type: "object" } }]);
+      assert.deepEqual(upstream.output_config, { effort: "high" });
+      // Automatic prompt caching, as on /v1/messages.
+      assert.notEqual(upstream.cache_control, undefined);
+      // Responses-only fields do not reach Anthropic.
+      for (const field of ["input", "instructions", "reasoning", "store", "include"]) {
+        assert.equal(field in upstream, false, field);
+      }
+
+      const payload = (await response.json()) as {
+        object: string;
+        status: string;
+        model: string;
+        output: Array<{ type: string }>;
+        usage: { input_tokens: number; input_tokens_details: { cached_tokens: number } };
+      };
+      assert.equal(payload.object, "response");
+      assert.equal(payload.status, "completed");
+      assert.equal(payload.model, "anthropic/claude-sonnet-5.5");
+      assert.deepEqual(
+        payload.output.map((item) => item.type),
+        ["reasoning", "message"],
+      );
+      assert.equal(payload.usage.input_tokens, 43);
+      assert.equal(payload.usage.input_tokens_details.cached_tokens, 40);
+      // Metered on Anthropic's own numbers (cached input apart from input), not on the
+      // Responses usage returned to the client.
+      // 3 input + 40 cached at 0.1 + 2 output at 5.
+      assert.equal(await used(), 17);
+    } finally {
+      spy.mock.restore();
+    }
+  });
+
+  test("Responses streams Claude as Responses events and meters Anthropic's usage", async () => {
+    const frames = [
+      { type: "message_start", message: { id: "msg_01Abc", usage: { input_tokens: 3 } } },
+      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "hi" } },
+      { type: "content_block_stop", index: 0 },
+      { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 2 } },
+      { type: "message_stop" },
+    ]
+      .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+      .join("");
+    const { sent, spy } = capture(
+      () => new Response(frames, { headers: { "content-type": "text/event-stream" } }),
+    );
+    try {
+      const response = await app.request("/v1/agent/responses", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: "anthropic/claude-opus-5.5", input: "hi", stream: true }),
+      });
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("content-type"), "text/event-stream");
+      assert.equal(sent[0]!.body.stream, true);
+      const events = (await response.text())
+        .split("\n\n")
+        .filter(Boolean)
+        .map((frame) => {
+          const [event, data] = frame.split("\n");
+          const parsed = JSON.parse(data!.slice("data: ".length)) as { type: string };
+          assert.equal(event, `event: ${parsed.type}`);
+          return parsed;
+        });
+      assert.deepEqual(
+        events.map((event) => event.type),
+        [
+          "response.created",
+          "response.in_progress",
+          "response.output_item.added",
+          "response.content_part.added",
+          "response.output_text.delta",
+          "response.output_text.done",
+          "response.content_part.done",
+          "response.output_item.done",
+          "response.completed",
+        ],
+      );
+      const completed = events[events.length - 1] as unknown as {
+        response: { output: Array<{ content: Array<{ text: string }> }> };
+      };
+      assert.equal(completed.response.output[0]!.content[0]!.text, "hi");
+      // 3 input + 2 output at 5.
+      assert.equal(await used(), 13);
+    } finally {
+      spy.mock.restore();
+    }
+  });
+
+  test("Claude's thinking is left out of a Responses request for another model", async () => {
+    const { sent, spy } = capture(() =>
+      Response.json({ id: "resp_1", usage: { input_tokens: 1, output_tokens: 1 } }),
+    );
+    try {
+      const { encodeClaudeThinking } = await import("../utils/agent/claudeResponsesRequest");
+      const response = await app.request("/v1/agent/responses", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: "openai/gpt-6-luna",
+          input: [
+            { role: "user", content: "hi" },
+            {
+              type: "reasoning",
+              summary: [],
+              encrypted_content: encodeClaudeThinking({
+                type: "thinking",
+                thinking: "Greet.",
+                signature: "sig-1",
+              }),
+            },
+            { type: "reasoning", summary: [], encrypted_content: "gAAAA-openai" },
+            { type: "message", role: "assistant", content: "hello" },
+          ],
+        }),
+      });
+      assert.equal(response.status, 200);
+      assert.deepEqual(
+        (sent[0]!.body.input as Array<{ type?: string; encrypted_content?: string }>).map(
+          (item) => item.encrypted_content ?? item.type ?? "message",
+        ),
+        ["message", "gAAAA-openai", "message"],
+      );
+    } finally {
+      spy.mock.restore();
+    }
+  });
+
+  test("Responses refuses previous_response_id for Claude before anything is reserved", async () => {
+    const { sent, spy } = capture(() => Response.json({}));
+    try {
+      const response = await app.request("/v1/agent/responses", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: "anthropic/claude-opus-5.5",
+          input: "hi",
+          previous_response_id: "resp_1",
+        }),
+      });
+      assert.equal(response.status, 400);
+      const payload = (await response.json()) as { error: { code: string; param: string } };
+      assert.equal(payload.error.code, "unsupported_parameter");
+      assert.equal(payload.error.param, "previous_response_id");
+      assert.equal(sent.length, 0);
+      assert.equal(await used(), 0);
+    } finally {
+      spy.mock.restore();
+    }
+  });
 });

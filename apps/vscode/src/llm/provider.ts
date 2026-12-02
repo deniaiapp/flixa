@@ -48,7 +48,7 @@ export function getApiKey(): string | undefined {
 
 /**
  * The model on Flixa: Claude on the Messages API (`/v1/agent/messages`), every other model
- * on Chat Completions. Flixa serves Claude only on the Messages API.
+ * on Chat Completions, which does not serve Claude.
  */
 export function getFlixaProvider() {
   const apiKey = _apiKey || 'anonymous';

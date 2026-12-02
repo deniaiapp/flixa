@@ -18,8 +18,10 @@ import {
   type ClientResult,
   getClient,
   getDeniApiBaseUrl,
+  isAnthropicModel,
   resolveAvailableModelId,
   convertMessagesToResponsesInput,
+  flattenResponsesInputItems,
   normalizeResponsesInputItems,
   applyResponsesBestPractices,
   assertNoReservedCollaborationToolsInUpstreamBody,
@@ -30,6 +32,16 @@ import {
   toDeniResponsesRequest,
 } from "../../utils/agent";
 import { createUpstreamTimeout, type UpstreamTimeout } from "../../utils/agent/upstream";
+import {
+  isClaudeReasoningItem,
+  toClaudeMessagesRequest,
+} from "../../utils/agent/claudeResponsesRequest";
+import {
+  ClaudeResponseStream,
+  claudeMessageToResponse,
+  responsesSseFrame,
+  type ClaudeResponseContext,
+} from "../../utils/agent/claudeResponsesOutput";
 import {
   logUpstreamError,
   publicErrorMessage,
@@ -629,6 +641,195 @@ function normalizeCompactRequest(body: ResponsesCompactRequest): Record<string, 
   return normalized;
 }
 
+/** The input without Claude's thinking, which the other models' upstream refuses. */
+function withoutClaudeReasoning(input: unknown): unknown {
+  return Array.isArray(input) ? input.filter((item) => !isClaudeReasoningItem(item)) : input;
+}
+
+/** The input of a Responses request as a flat list of items, for a Claude model. */
+function claudeResponsesInput(body: ResponsesRequest): unknown[] {
+  if (body.input === undefined) {
+    return body.messages ? convertMessagesToResponsesInput(body.messages) : [];
+  }
+  if (typeof body.input === "string") {
+    return [{ type: "message", role: "user", content: body.input }];
+  }
+  const input = flattenResponsesInputItems(body.input) as unknown[];
+  return hasChatToolTranscript(input)
+    ? convertMessagesToResponsesInput(input as AgentRequest["messages"])
+    : input;
+}
+
+/** The JSON of one server-sent event block, or undefined when it carries none. */
+function parseSseEventBlock(eventBlock: string): unknown {
+  const payload = eventBlock
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith("data:"))
+    .map((line) => line.slice(5).trimStart())
+    .join("\n");
+  if (!payload || payload === "[DONE]") return undefined;
+  try {
+    return JSON.parse(payload) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A Responses request for a Claude model: sent to Deni AI API's /v1/messages as an Anthropic
+ * Messages request, and Claude's reply (or its stream) returned as a Responses response.
+ * Usage is metered on Anthropic's own numbers, as on /v1/messages.
+ */
+async function proxyClaudeResponses(options: {
+  auth: AgentAuthContext;
+  clientResult: ResponsesClientResult;
+  body: ResponsesRequest;
+}): Promise<Response> {
+  const { auth, clientResult, body } = options;
+  const stream = body.stream ?? false;
+  const converted = toClaudeMessagesRequest(body, claudeResponsesInput(body));
+  const context: ClaudeResponseContext = {
+    request: body,
+    toolNames: converted.toolNames,
+    createdAt: Math.floor(Date.now() / 1000),
+  };
+
+  agentDebugLog("responses.claude_upstream_request", () => ({
+    model: body.model,
+    stream,
+    messages: converted.body.messages.length,
+    tools: converted.body.tools?.length ?? 0,
+    outputConfig: converted.body.output_config,
+  }));
+
+  const upstreamTimeout = createUpstreamTimeout();
+  let response: Response;
+  try {
+    response = await fetch(`${getDeniApiBaseUrl()}/messages`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${clientResult.client.apiKey ?? ""}`,
+        "anthropic-version": "2023-06-01",
+        "anthropic-beta": converted.betas.join(","),
+      },
+      body: JSON.stringify(applyAutomaticPromptCaching(converted.body, body.model)),
+      signal: upstreamTimeout.signal,
+    });
+    upstreamTimeout.refresh();
+  } catch (error) {
+    upstreamTimeout.dispose();
+    throw error;
+  }
+
+  if (!response.ok) {
+    const errorBody = await response.text();
+    upstreamTimeout.dispose();
+    logUpstreamError(
+      {
+        endpoint: "responses",
+        provider: clientResult.providerName,
+        model: body.model,
+        userId: auth.userId,
+      },
+      response.status,
+      errorBody,
+    );
+    await releaseReservedUsage(auth);
+    return publicUpstreamErrorResponse(response.status, errorBody);
+  }
+
+  if (!stream || !response.body) {
+    let message: { usage?: unknown } | null;
+    try {
+      message = (await response.json()) as { usage?: unknown } | null;
+    } finally {
+      upstreamTimeout.dispose();
+    }
+    await finalizeUsage(auth, message?.usage);
+    return Response.json(claudeMessageToResponse(message, context));
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+  const writer = new ClaudeResponseStream(context);
+  let usageSettled = false;
+  let cancelled = false;
+
+  const settle = async (): Promise<void> => {
+    if (usageSettled) return;
+    usageSettled = true;
+    await finalizeUsage(auth, writer.usage, false);
+  };
+
+  const readable = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      let buffer = "";
+      const translate = (eventBlock: string): void => {
+        const event = parseSseEventBlock(eventBlock);
+        if (event === undefined) return;
+        auth.usageEstimate?.observe(event);
+        for (const out of writer.push(event)) {
+          controller.enqueue(encoder.encode(responsesSseFrame(out)));
+        }
+      };
+      // A stream that stopped before Claude's reply ended is reported as failed.
+      const end = (): void => {
+        for (const out of writer.end()) {
+          controller.enqueue(encoder.encode(responsesSseFrame(out)));
+        }
+      };
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (cancelled) return;
+          if (done) break;
+          upstreamTimeout.refresh();
+
+          buffer += decoder.decode(value, { stream: true });
+          const eventBlocks = buffer.split(/\r?\n\r?\n/);
+          buffer = eventBlocks.pop() ?? "";
+          for (const eventBlock of eventBlocks) translate(eventBlock);
+        }
+
+        if (cancelled) return;
+        buffer += decoder.decode();
+        if (buffer.trim()) translate(buffer);
+        end();
+        await settle();
+        upstreamTimeout.dispose();
+        controller.close();
+      } catch (error) {
+        if (cancelled) return;
+        upstreamTimeout.dispose();
+        console.error("[Stream Error] provider=deni-ai (responses, claude):", error);
+        await settle();
+        end();
+        controller.close();
+      }
+    },
+    cancel() {
+      cancelled = true;
+      upstreamTimeout.abort();
+      upstreamTimeout.dispose();
+      reader.cancel().catch(() => {});
+      // The client disconnected mid-stream; upstream tokens were still consumed.
+      return settle().catch((error) => console.error("[Usage] finalize-on-cancel failed:", error));
+    },
+  });
+
+  return new Response(readable, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache",
+      Connection: "keep-alive",
+    },
+  });
+}
+
 async function proxyResponsesUpstream(options: {
   auth: AgentAuthContext;
   requestId?: string;
@@ -647,7 +848,7 @@ async function proxyResponsesUpstream(options: {
   // Last-mile guard: Responses input items must be flat even when a provider
   // request was assembled by a compatibility path after normalization.
   if (upstreamBody.input !== undefined) {
-    upstreamBody.input = normalizeResponsesInputItems(upstreamBody.input);
+    upstreamBody.input = withoutClaudeReasoning(normalizeResponsesInputItems(upstreamBody.input));
   }
 
   // Last-mile guard: the body sent below must never contain a client-defined
@@ -1237,6 +1438,7 @@ router.post("/agent/chat/completions", validateAgentRequest, validateAgentAuth, 
  * POST /v1/agent/responses
  * OpenAI Responses API compatible endpoint with retained reasoning defaults.
  * Compaction is client-driven via POST /agent/responses/compact.
+ * Claude models are served here too, through Anthropic's Messages API (`proxyClaudeResponses`).
  */
 router.post("/agent/responses", validateResponsesRequest, validateAgentAuth, async (c) => {
   const auth = c.get("agentAuth") as AgentAuthContext;
@@ -1261,6 +1463,10 @@ router.post("/agent/responses", validateResponsesRequest, validateAgentAuth, asy
         },
         500,
       );
+    }
+
+    if (isAnthropicModel(body.model)) {
+      return await proxyClaudeResponses({ auth, clientResult, body });
     }
 
     return await proxyResponsesUpstream({
@@ -1339,6 +1545,7 @@ router.post(
       }
 
       const compactBody = normalizeCompactRequest(body);
+      compactBody.input = withoutClaudeReasoning(compactBody.input);
       const compactUrl = `${getResponsesBaseUrl()}/compact`;
       const headers = getResponsesHeaders(clientResult);
 

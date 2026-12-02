@@ -1,6 +1,6 @@
 # Flixa Backend
 
-The Flixa API: agent endpoints (Responses, Chat Completions, Anthropic Messages) for Flixa's clients, with its accounts, plans and usage. Every model is served through [Deni AI API](https://api.deniai.app), which routes each one on: OpenAI models to their gateway, GPT-6.2 Sol and DeepSeek to AgentRouter, Anthropic models to Anthropic's own API. Claude models are served on `POST /v1/messages` only, in Anthropic's format; the OpenAI-style endpoints refuse them (400 `unsupported_endpoint`; a Flixa client, which only an older version does this, gets 403 `client_update_required`, shown as an update prompt), since nothing translates between the two formats.
+The Flixa API: agent endpoints (Responses, Chat Completions, Anthropic Messages) for Flixa's clients, with its accounts, plans and usage. Every model is served through [Deni AI API](https://api.deniai.app), which routes each one on: OpenAI models to their gateway, GPT-6.2 Sol and DeepSeek to AgentRouter, Anthropic models to Anthropic's own API. Claude models are served on `POST /v1/messages`, in Anthropic's format, and on `POST /v1/agent/responses`, which converts a Responses request to a Messages request and Claude's reply back. Chat Completions and `/v1/agent/responses/compact` refuse them (400 `unsupported_endpoint`; a Flixa client, which only an older version does this, gets 403 `client_update_required`, shown as an update prompt).
 
 Built with **TypeScript**, **Hono**, and **Node.js**.
 
@@ -59,11 +59,24 @@ OpenAI-style agent endpoint (Deni AI API's `/v1/chat/completions`).
 }
 ```
 
-**Note:** `model` is a Flixa model id (`GET /v1/models`), such as `openai/gpt-6-luna`. Claude models (`anthropic/…`) are refused here with 400 `unsupported_endpoint` (403 `client_update_required` for an older Flixa client): use `POST /v1/messages`.
+**Note:** `model` is a Flixa model id (`GET /v1/models`), such as `openai/gpt-6-luna`. Claude models (`anthropic/…`) are refused here with 400 `unsupported_endpoint` (403 `client_update_required` for an older Flixa client): use `POST /v1/messages` or `POST /v1/agent/responses`.
+
+#### POST `/v1/agent/responses` with a Claude model
+
+A Responses request whose `model` is a Claude model is sent to Anthropic as a Messages request, and Claude's reply (or its stream) comes back as a Responses response, with the same events, items and usage fields as for any other model. The conversion (`utils/agent/claudeResponsesRequest.ts`, `claudeResponsesOutput.ts`) depends only on the request and is append-only: a conversation that grows by appended input items converts to the same system prompt, tools and messages as before, followed by the new ones. Anthropic's prompt cache and Claude's thinking are bound to exactly that prefix.
+
+- `instructions` and the system/developer messages before the first other item are the system prompt. A later one stays where it is, as user text in `<system>` tags.
+- Message content: text, `input_image` (a URL or a `data:` URL) and `input_file` (PDF or text). `function_call` / `function_call_output` and `custom_tool_call` / `custom_tool_call_output` are Claude's tool use and results; a call with no output in the input is answered with an error result.
+- Tools: `function` and `custom` tools, also inside a `namespace` tool or an `additional_tools` item. OpenAI's hosted tools (`web_search`, shell, …) are left out. `tool_choice: "none"` is kept; `"required"` and a named function become `auto` (Claude's current models refuse a forced call). `parallel_tool_calls: false` is kept.
+- `reasoning.effort` is Claude's effort (`none` and `minimal` as `low`); thinking is adaptive, with its summary returned in reasoning items. Each reasoning item carries Claude's thinking block in `encrypted_content`: hand the items back unchanged, as `include: ["reasoning.encrypted_content"]` clients already do. Reasoning items of another model are left out, as Claude's are from a request for another model. If the history before a thinking block changed (a compaction, an edited turn), Claude drops that thinking and carries on.
+- `text.format` of type `json_schema` is Claude's structured output. `max_output_tokens` is `max_tokens` (64,000 when streaming and 16,000 otherwise if unset, never above the model's limit). `temperature` and `top_p` are not passed on.
+- `previous_response_id` is refused (400 `unsupported_parameter`): nothing is stored, so send the conversation in `input`.
+- Usage is metered on Anthropic's numbers. The response reports them the Responses way: `input_tokens` includes `input_tokens_details.cached_tokens` and `cache_write_tokens`.
+- A reply cut at the output limit is `incomplete` (`max_output_tokens`), a declined one `incomplete` (`content_filter`). A stream that breaks ends with `response.failed`.
 
 #### POST `/v1/messages`
 
-Anthropic Messages API endpoint, the only one that serves Claude models (Claude Code, and the Flixa clients for Claude). The request goes to Deni AI API's `/v1/messages` as it is, apart from the model id (the catalog id), dropped model-selecting fields (`fallbacks`, `models`, `preset`, `route`), refused tools that run another model (`advisor_*`, a `model` field), and automatic prompt caching. Accepts the Flixa key as `Authorization: Bearer` or `x-api-key`.
+Anthropic Messages API endpoint (Claude Code, and the Flixa clients for Claude). Also reachable as `/v1/agent/messages` and `/v1/agent/v1/messages`, for clients whose base URL is the agent base. The request goes to Deni AI API's `/v1/messages` as it is, apart from the model id (the catalog id), dropped model-selecting fields (`fallbacks`, `models`, `preset`, `route`), refused tools that run another model (`advisor_*`, a `model` field), and automatic prompt caching. Accepts the Flixa key as `Authorization: Bearer` or `x-api-key`.
 
 **Request Body (Anthropic format):**
 
@@ -159,7 +172,7 @@ CLIENT_SIGNAL_ALLOWED_LOG_ENABLED=false
 # FLIXA_AUTH_DISABLED=true
 ```
 
-`DENI_AI_API_KEY` is the key of every model and of `/v1/agent/search`: `/v1/agent/chat/completions` goes to Deni AI API's `/v1/chat/completions`, `/v1/agent/responses` to `/v1/responses`, `/v1/agent/responses/compact` to `/v1/responses/compact` (OpenAI models only), and `/v1/messages` to `/v1/messages` (Claude models; the model as its catalog id, the client's `anthropic-*` headers passed on). On `/v1/messages` the backend adds a top-level prompt-cache mark when the client set none (`FLIXA_PROMPT_CACHE`), which Deni AI API passes on unchanged. Without the key, every model answers 500 (`missing_provider_key`).
+`DENI_AI_API_KEY` is the key of every model and of `/v1/agent/search`: `/v1/agent/chat/completions` goes to Deni AI API's `/v1/chat/completions`, `/v1/agent/responses` to `/v1/responses` (a Claude model: to `/v1/messages`, converted), `/v1/agent/responses/compact` to `/v1/responses/compact` (OpenAI models only), and `/v1/messages` to `/v1/messages` (Claude models; the model as its catalog id, the client's `anthropic-*` headers passed on). On both Claude paths the backend adds a top-level prompt-cache mark when the client set none (`FLIXA_PROMPT_CACHE`), which Deni AI API passes on unchanged. Without the key, every model answers 500 (`missing_provider_key`).
 
 `FLIXA_UPSTREAM_TIMEOUT_MS` is an upstream connect/idle timeout. Streaming
 requests refresh it whenever a chunk arrives, so a healthy long-running stream

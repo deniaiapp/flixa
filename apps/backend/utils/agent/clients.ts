@@ -36,7 +36,8 @@ export function isOpenAIModel(model: string): boolean {
 
 /**
  * True for Anthropic models. Deni AI API serves them on /v1/messages only, in Anthropic's own
- * format, so the OpenAI-style endpoints (chat completions, responses) refuse them.
+ * format: /v1/messages passes it through, /v1/agent/responses converts to and from it
+ * (`claudeResponsesRequest.ts`), and Chat Completions and the compaction refuse them.
  */
 export function isAnthropicModel(model: string): boolean {
   const normalized = model.toLowerCase();

@@ -111,15 +111,16 @@ export const CLAUDE_CLIENT_UPDATE_MESSAGE =
   "Please update Flixa to keep using Claude models. This version sends them to an endpoint that no longer serves them.";
 
 /**
- * Claude models are served on POST /v1/messages only, in Anthropic's own format: Deni AI API
- * does not translate them to or from the OpenAI formats. Refused here, before
- * `validateAgentAuth` reserves any usage. `model` must already be resolved.
+ * Claude models are served in Anthropic's own format on POST /v1/messages, and on POST
+ * /v1/agent/responses, which converts to and from it. Chat Completions and the standalone
+ * compaction have no such conversion and refuse them here, before `validateAgentAuth`
+ * reserves any usage. `model` must already be resolved.
  *
- * Current Flixa clients send Claude to /v1/messages, so a Flixa client that sends it here is
- * an older version: it gets 403 `client_update_required`, which those versions already show
+ * Current Flixa clients do not send Claude to those two, so a Flixa client that does is an
+ * older version: it gets 403 `client_update_required`, which those versions already show
  * as an update prompt. Other clients are told where Claude is served.
  */
-function refuseMessagesOnlyModel(c: Context, model: string) {
+function refuseClaudeModel(c: Context, model: string) {
   if (!isAnthropicModel(model)) {
     return null;
   }
@@ -131,7 +132,7 @@ function refuseMessagesOnlyModel(c: Context, model: string) {
 
   return invalidRequest(
     c,
-    `${model} is served on POST /v1/messages (the Anthropic Messages API) only, not on this endpoint.`,
+    `${model} is served on POST /v1/messages (the Anthropic Messages API) and POST /v1/agent/responses, not on this endpoint.`,
     "model",
     "unsupported_endpoint",
   );
@@ -606,7 +607,7 @@ export async function validateAgentRequest(c: Context, next: Next) {
     }
 
     const resolvedModel = resolveAvailableModelId(model);
-    const endpointError = refuseMessagesOnlyModel(c, resolvedModel);
+    const endpointError = refuseClaudeModel(c, resolvedModel);
     if (endpointError) {
       return endpointError;
     }
@@ -834,9 +835,15 @@ export async function validateResponsesRequest(c: Context, next: Next) {
     }
 
     const resolvedModel = resolveAvailableModelId(model);
-    const endpointError = refuseMessagesOnlyModel(c, resolvedModel);
-    if (endpointError) {
-      return endpointError;
+    // A Claude request is converted to a Messages request, which holds its whole history:
+    // there is no stored response to continue from.
+    if (previous_response_id !== undefined && isAnthropicModel(resolvedModel)) {
+      return invalidRequest(
+        c,
+        `previous_response_id is not supported for ${resolvedModel}: send the conversation in input.`,
+        "previous_response_id",
+        "unsupported_parameter",
+      );
     }
 
     c.set("validatedBody", {
@@ -894,7 +901,7 @@ export async function validateResponsesCompactRequest(c: Context, next: Next) {
     }
 
     const resolvedModel = resolveAvailableModelId(model);
-    const endpointError = refuseMessagesOnlyModel(c, resolvedModel);
+    const endpointError = refuseClaudeModel(c, resolvedModel);
     if (endpointError) {
       return endpointError;
     }
