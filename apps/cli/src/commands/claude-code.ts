@@ -11,6 +11,16 @@ import type { Command } from "commander";
 const CLAUDE_JSON = join(homedir(), ".claude.json");
 const CLAUDE_SETTINGS_JSON = join(homedir(), ".claude", "settings.json");
 
+/**
+ * A provider's base URL as Claude Code takes it. Claude Code appends `/v1/messages` to
+ * `ANTHROPIC_BASE_URL`, so the API root (`…/v1`) or Flixa's agent base (`…/v1/agent`), which
+ * the provider's other clients use, would make it request `/v1/v1/messages` or
+ * `/v1/agent/v1/messages`.
+ */
+export function toClaudeCodeBaseUrl(baseUrl: string): string {
+  return baseUrl.replace(/\/+$/, "").replace(/\/v1(\/agent)?$/, "");
+}
+
 export function registerClaudeCodeCommand(program: Command): void {
   const claudeCode = program
     .command("claude-code")
@@ -90,7 +100,7 @@ export function registerClaudeCodeCommand(program: Command): void {
           const r3 = await updateField(
             env,
             claudeCodeEnv.baseUrlEnv,
-            baseUrl,
+            toClaudeCodeBaseUrl(baseUrl),
             claudeCodeEnv.baseUrlEnv,
           );
           settingsChanged = settingsChanged || r3.changed;
@@ -218,9 +228,13 @@ export function registerClaudeCodeCommand(program: Command): void {
       );
       if (claudeCodeEnv.baseUrlEnv) {
         const baseUrl = getPersistedProviderBaseUrl(provider) ?? providerDefinition.defaultBaseUrl;
+        const written = env[claudeCodeEnv.baseUrlEnv];
         removeKey(
           claudeCodeEnv.baseUrlEnv,
-          baseUrl === undefined || env[claudeCodeEnv.baseUrlEnv] === baseUrl,
+          baseUrl === undefined ||
+            written === toClaudeCodeBaseUrl(baseUrl) ||
+            // Earlier versions wrote the provider's own base URL.
+            written === baseUrl,
           "differs from the provider base URL",
         );
       }

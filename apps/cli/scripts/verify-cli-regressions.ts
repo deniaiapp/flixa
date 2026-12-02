@@ -296,6 +296,22 @@ assert.equal(loadLatestSessionForCwd(root)?.id, newSession.id);
   assert.ok(!names().includes("AskUserQuestion"));
 }
 
+// Claude Code appends /v1/messages to its base URL: it gets the API's origin.
+{
+  const { toClaudeCodeBaseUrl } = await import("../src/commands/claude-code.ts");
+  const { getProviderDefinition } = await import("../src/providers/registry.ts");
+  assert.equal(
+    toClaudeCodeBaseUrl(getProviderDefinition("flixa").defaultBaseUrl ?? ""),
+    "https://flixa-api.deniai.app",
+  );
+  assert.equal(
+    toClaudeCodeBaseUrl(getProviderDefinition("anthropic").defaultBaseUrl ?? ""),
+    "https://api.anthropic.com",
+  );
+  assert.equal(toClaudeCodeBaseUrl("http://127.0.0.1:8787/v1/agent/"), "http://127.0.0.1:8787");
+  assert.equal(toClaudeCodeBaseUrl("https://proxy.example/claude"), "https://proxy.example/claude");
+}
+
 console.log(
-  "CLI regression checks passed (paths, edits, model selection, session continuation, steering, MCP approval, questions).",
+  "CLI regression checks passed (paths, edits, model selection, session continuation, steering, MCP approval, questions, Claude Code base URL).",
 );

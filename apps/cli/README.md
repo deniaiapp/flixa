@@ -383,7 +383,7 @@ What this changes:
   - `primaryApiKey`
 - `~/.claude/settings.json`
   - `env.ANTHROPIC_API_KEY`
-  - `env.ANTHROPIC_BASE_URL` when supported by the provider
+  - `env.ANTHROPIC_BASE_URL` when supported by the provider (the API's origin, such as `https://flixa-api.deniai.app`: Claude Code appends `/v1/messages`)
 
 Safety features:
 
