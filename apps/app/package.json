@@ -1,6 +1,6 @@
 {
   "name": "@deniai/flixa-app",
-  "version": "0.11.1",
+  "version": "0.12.0",
   "private": true,
   "description": "Deni AI Flixa App: an open-source desktop app for coding agents (Flixa, Codex, Claude Code, API keys, ACP agents). No telemetry.",
   "homepage": "https://github.com/deniaiapp/flixa/tree/main/apps/app",
