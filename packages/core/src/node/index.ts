@@ -27,6 +27,7 @@ export { foldersDownTo, homeFolder, type SearchScope } from "./scope";
 export * from "./skills";
 export * from "./subagents";
 export * from "./task";
+export * from "./tool-setup";
 export {
   buildProjectContext,
   formatInstructionFiles,

@@ -7,6 +7,7 @@ import {
 } from "@deniai/flixa-api-client";
 import { saveSecret, loadSecret, deleteSecret, type SaveResult } from "./keychain.ts";
 import { DEFAULT_PROVIDER, getProviderDefinition, type ProviderId } from "../providers/registry.ts";
+import { getFlixaCliClientHeaders } from "../http/flixaClientHeaders.ts";
 
 export function getApiKey(provider: ProviderId = DEFAULT_PROVIDER): string | null {
   const environmentNames =
@@ -51,7 +52,7 @@ export async function loginWithDeviceAuth(options: LoginOptions = {}): Promise<s
 
   let session: DeviceAuthSession;
   try {
-    session = await initiateDeviceAuth();
+    session = await initiateDeviceAuth({ headers: getFlixaCliClientHeaders() });
   } catch (error) {
     if (error instanceof FlixaApiError) {
       throw new Error(`Device auth initiation failed: ${error.status} ${error.statusText}`, {
@@ -63,7 +64,8 @@ export async function loginWithDeviceAuth(options: LoginOptions = {}): Promise<s
 
   options.onUserCode?.(session.userCode, session.verificationUrl);
 
-  const outcome = await waitForDeviceAuth(session);
+  // The headers name this sign-in ("Flixa CLI") in the account's connected apps.
+  const outcome = await waitForDeviceAuth(session, { headers: getFlixaCliClientHeaders() });
   switch (outcome.status) {
     case "approved": {
       const result = saveSecret(outcome.apiKey, provider);

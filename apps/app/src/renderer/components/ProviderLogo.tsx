@@ -3,8 +3,9 @@ import { PlugIcon } from "./Icons";
 
 /**
  * Brand marks, 24x24, filled with the text color. OpenAI's is the one Deni AI's web app
- * uses; Antigravity's is from Lobe Icons (MIT, https://github.com/lobehub/lobe-icons); the
- * others are from Simple Icons (CC0, https://simpleicons.org).
+ * uses; Antigravity's, OpenCode's, Grok's and Pi's are from Lobe Icons (MIT,
+ * https://github.com/lobehub/lobe-icons); the others are from Simple Icons (CC0,
+ * https://simpleicons.org).
  */
 const MARKS: Record<string, string> = {
   openai:
@@ -17,20 +18,29 @@ const MARKS: Record<string, string> = {
     "M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81",
   antigravity:
     "M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z",
+  opencode: "M16 6H8v12h8V6zm4 16H4V2h16v20z",
+  grok: "M9.27 15.29l7.978-5.897c.391-.29.95-.177 1.137.272.98 2.369.542 5.215-1.41 7.169-1.951 1.954-4.667 2.382-7.149 1.406l-2.711 1.257c3.889 2.661 8.611 2.003 11.562-.953 2.341-2.344 3.066-5.539 2.388-8.42l.006.007c-.983-4.232.242-5.924 2.75-9.383.06-.082.12-.164.179-.248l-3.301 3.305v-.01L9.267 15.292M7.623 16.723c-2.792-2.67-2.31-6.801.071-9.184 1.761-1.763 4.647-2.483 7.166-1.425l2.705-1.25a7.808 7.808 0 00-1.829-1A8.975 8.975 0 005.984 5.83c-2.533 2.536-3.33 6.436-1.962 9.764 1.022 2.487-.653 4.246-2.34 6.022-.599.63-1.199 1.259-1.682 1.925l7.62-6.815",
+  pi: "M1 1h16.5v11H12v5.5H6.5V23H1V1zm5.5 5.5V12H12V6.5H6.5zM17.5 12H23v11h-5.5V12z",
   openrouter:
     "M16.778 1.844v1.919q-.569-.026-1.138-.032-.708-.008-1.415.037c-1.93.126-4.023.728-6.149 2.237-2.911 2.066-2.731 1.95-4.14 2.75-.396.223-1.342.574-2.185.798-.841.225-1.753.333-1.751.333v4.229s.768.108 1.61.333c.842.224 1.789.575 2.185.799 1.41.798 1.228.683 4.14 2.75 2.126 1.509 4.22 2.11 6.148 2.236.88.058 1.716.041 2.555.005v1.918l7.222-4.168-7.222-4.17v2.176c-.86.038-1.611.065-2.278.021-1.364-.09-2.417-.357-3.979-1.465-2.244-1.593-2.866-2.027-3.68-2.508.889-.518 1.449-.906 3.822-2.59 1.56-1.109 2.614-1.377 3.978-1.466.667-.044 1.418-.017 2.278.02v2.176L24 6.014Z",
 };
 
+/** Marks drawn with their holes cut out: a shape inside another is not filled. */
+const EVEN_ODD: ReadonlySet<string> = new Set(["opencode", "grok", "pi"]);
+
 /**
- * Each mark in its brand's color, wherever it is shown: OpenAI's, Anthropic's and
- * OpenRouter's are black on a light background and white on a dark one, Claude's is its
- * orange. Gemini's gradient is drawn by `GeminiMark`, Antigravity's colors by
+ * Each mark in its brand's color, wherever it is shown: OpenAI's, Anthropic's,
+ * OpenRouter's, OpenCode's, Grok's and Pi's are black on a light background and white on a
+ * dark one, Claude's is its orange. Gemini's gradient is drawn by `GeminiMark`, Antigravity's colors by
  * `AntigravityMark`.
  */
 const MARK_COLORS: Readonly<Record<string, string>> = {
   openai: "text-black dark:text-white",
   anthropic: "text-black dark:text-white",
   openrouter: "text-black dark:text-white",
+  opencode: "text-black dark:text-white",
+  grok: "text-black dark:text-white",
+  pi: "text-black dark:text-white",
   claude: "text-[#d97757]",
 };
 
@@ -40,6 +50,9 @@ const MARK_OF: Record<string, keyof typeof MARKS> = {
   openai: "openai",
   "claude-code": "claude",
   antigravity: "antigravity",
+  opencode: "opencode",
+  grok: "grok",
+  pi: "pi",
   anthropic: "anthropic",
   google: "gemini",
   openrouter: "openrouter",
@@ -142,7 +155,7 @@ function LogoMark({ id, className }: { id: string; className?: string }) {
       aria-hidden="true"
       className={`${size} shrink-0 ${MARK_COLORS[mark] ?? ""}`}
     >
-      <path d={MARKS[mark]} />
+      <path d={MARKS[mark]} {...(EVEN_ODD.has(mark) ? { fillRule: "evenodd" as const } : {})} />
     </svg>
   );
 }

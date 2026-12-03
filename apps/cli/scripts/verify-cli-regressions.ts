@@ -298,7 +298,7 @@ assert.equal(loadLatestSessionForCwd(root)?.id, newSession.id);
 
 // Claude Code appends /v1/messages to its base URL: it gets the API's origin.
 {
-  const { toClaudeCodeBaseUrl } = await import("../src/commands/claude-code.ts");
+  const { toClaudeCodeBaseUrl } = await import("@deniai/flixa-core/node");
   const { getProviderDefinition } = await import("../src/providers/registry.ts");
   assert.equal(
     toClaudeCodeBaseUrl(getProviderDefinition("flixa").defaultBaseUrl ?? ""),
@@ -312,6 +312,80 @@ assert.equal(loadLatestSessionForCwd(root)?.id, newSession.id);
   assert.equal(toClaudeCodeBaseUrl("https://proxy.example/claude"), "https://proxy.example/claude");
 }
 
+// `flixa opencode`: the provider entry in the shape the installed opencode reads, and
+// nothing of the user's own touched.
+{
+  const {
+    buildOpencodeProvider,
+    opencodeFormatOf,
+    removeOpencodeProvider,
+    setOpencodeProvider,
+    OPENCODE_KEY_REFERENCE,
+  } = await import("@deniai/flixa-core/node");
+  const { parseFlixaModel } = await import("@deniai/flixa-api-client");
+
+  assert.equal(opencodeFormatOf("opencode v2.4.2"), "v2");
+  assert.equal(opencodeFormatOf("1.14.39"), "v1");
+  // Not installed, or an answer that is no version: the shape both versions read.
+  assert.equal(opencodeFormatOf(null), "v1");
+  assert.equal(opencodeFormatOf("command not found"), "v1");
+
+  const models = [
+    parseFlixaModel({
+      id: "anthropic/claude-sonnet-5.5",
+      label: "Claude Sonnet 5.5",
+      contextWindow: 1_000_000,
+      maxOutputTokens: 128_000,
+    })!,
+    parseFlixaModel({ id: "openai/gpt-6.2-sol", contextWindow: 400_000 })!,
+  ];
+  const baseUrl = "https://flixa-api.deniai.app/v1/agent";
+  const v2 = buildOpencodeProvider("v2", { baseUrl, models });
+  assert.deepEqual(v2, {
+    name: "Flixa",
+    package: "@opencode/ai/providers/openai",
+    settings: { baseURL: baseUrl, apiKey: OPENCODE_KEY_REFERENCE },
+    models: {
+      "anthropic/claude-sonnet-5.5": {
+        name: "Claude Sonnet 5.5",
+        limit: { context: 1_000_000, output: 128_000 },
+        capabilities: { tools: true },
+      },
+      // A model without both limits gets none: opencode refuses half of the pair.
+      "openai/gpt-6.2-sol": { name: "openai/gpt-6.2-sol", capabilities: { tools: true } },
+    },
+  });
+  const v1 = buildOpencodeProvider("v1", { baseUrl, models });
+  assert.equal(v1["npm"], "@ai-sdk/openai");
+  assert.deepEqual(v1["options"], { baseURL: baseUrl, apiKey: OPENCODE_KEY_REFERENCE });
+  // The key itself is never part of the config file.
+  assert.ok(!JSON.stringify([v1, v2]).includes("deni_"));
+
+  // The user's other providers and settings stay; the other shape's entry of ours goes.
+  const config: Record<string, unknown> = {
+    model: "anthropic/claude-sonnet-5-5",
+    provider: { flixa: v1, ollama: { name: "Ollama" } },
+  };
+  setOpencodeProvider(config, "v2", v2);
+  assert.deepEqual(config, {
+    model: "anthropic/claude-sonnet-5-5",
+    provider: { ollama: { name: "Ollama" } },
+    providers: { flixa: v2 },
+    $schema: "https://opencode.ai/config.json",
+  });
+
+  assert.equal(removeOpencodeProvider(config), true);
+  assert.deepEqual(config, {
+    model: "anthropic/claude-sonnet-5-5",
+    provider: { ollama: { name: "Ollama" } },
+    $schema: "https://opencode.ai/config.json",
+  });
+  // A `flixa` provider with the user's own key is not this command's to remove.
+  const own = { provider: { flixa: { options: { apiKey: "{env:FLIXA_API_KEY}" } } } };
+  assert.equal(removeOpencodeProvider(own), false);
+  assert.ok(own.provider.flixa);
+}
+
 console.log(
-  "CLI regression checks passed (paths, edits, model selection, session continuation, steering, MCP approval, questions, Claude Code base URL).",
+  "CLI regression checks passed (paths, edits, model selection, session continuation, steering, MCP approval, questions, Claude Code base URL, opencode config).",
 );

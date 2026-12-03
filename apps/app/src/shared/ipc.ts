@@ -13,6 +13,8 @@ import type {
   LicenseList,
   FlixaLoginEvent,
   AgentUsage,
+  ExternalToolId,
+  ExternalToolStatus,
   FlixaUsage,
   ModelOption,
   NewImage,
@@ -193,6 +195,16 @@ export interface AppApi {
   signOutFlixa(): Promise<void>;
   /** Plan and usage pool of the signed-in Deni AI account; null when signed out. */
   flixaUsage(): Promise<FlixaUsage | null>;
+  /** Whether Claude Code, Codex and OpenCode are set up to send their requests to Flixa. */
+  externalTools(): Promise<ExternalToolStatus[]>;
+  /**
+   * Point a tool at Flixa with this app's sign-in: Flixa's address and key go into the
+   * tool's own settings, and each file that is replaced is kept beside it as `*.bak`.
+   * Only on the user's click. Resolves with every tool's state after it.
+   */
+  connectExternalTool(tool: ExternalToolId): Promise<ExternalToolStatus[]>;
+  /** Take Flixa out of a tool's settings again; a key or provider of the user's own stays. */
+  disconnectExternalTool(tool: ExternalToolId): Promise<ExternalToolStatus[]>;
   /**
    * How much of its plan's limits an agent's account has used (Codex, Claude Code, and
    * the ones added again); null when the provider does not report any.
@@ -298,6 +310,9 @@ export const INVOKE_METHODS = [
   "cancelFlixaLogin",
   "signOutFlixa",
   "flixaUsage",
+  "externalTools",
+  "connectExternalTool",
+  "disconnectExternalTool",
   "agentUsage",
   "startCodexLogin",
   "signOutCodex",

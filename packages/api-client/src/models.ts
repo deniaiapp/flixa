@@ -17,6 +17,8 @@ export interface FlixaModel {
   efforts: string[] | false | undefined;
   contextWindow?: number;
   maxOutputTokens?: number;
+  /** The model takes images in its input; undefined when the server did not say. */
+  images?: boolean;
   /** Usage tier: 1 = 1x, 2 = 2x, 3 = 4x, 4 = 8x, 5 = 16x; 4+ = premium. Null when not reported. */
   usageTier: number | null;
   tier: FlixaModelTier;
@@ -81,6 +83,7 @@ export function parseFlixaModel(value: unknown): FlixaModel | null {
     ),
     ...(contextWindow !== undefined ? { contextWindow } : {}),
     ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+    ...(typeof value["images"] === "boolean" ? { images: value["images"] } : {}),
     usageTier:
       usageTier !== undefined && Number.isInteger(usageTier) && usageTier >= 1 ? usageTier : null,
     tier: tier === "plus" || tier === "pro" ? tier : "free",

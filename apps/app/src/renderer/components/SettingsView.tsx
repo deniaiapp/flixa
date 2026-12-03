@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { AppInfo } from "../../shared/ipc";
 import {
+  ACP_PRESET_IDS,
   API_PROVIDER_IDS,
   BUILTIN_PROVIDER_LABELS,
   CHAT_WIDTHS,
@@ -12,16 +13,20 @@ import {
   UI_SCALES,
   baseProviderId,
   effortKey,
+  isAcpPresetId,
   isApiProviderId,
   isBuiltinProviderId,
   isRepeatableProviderId,
   nextExtraProviderId,
   type AccountPlan,
   type AcpAgentConfig,
+  type AcpPresetId,
   type ApiProviderId,
   type BuiltinProviderId,
   type ChatWidth,
   type EditorInfo,
+  type ExternalToolId,
+  type ExternalToolStatus,
   type ExtraProvider,
   type ExtraProviderId,
   type ProviderId,
@@ -467,6 +472,186 @@ function AntigravitySection(props: {
   );
 }
 
+const EXTERNAL_TOOL_LABELS: Readonly<Record<ExternalToolId, string>> = {
+  "claude-code": "Claude Code",
+  codex: "Codex",
+  opencode: "OpenCode",
+};
+
+/**
+ * Claude Code, Codex and OpenCode, pointed at Flixa with this app's sign-in or taken off
+ * it again: what `flixa claude-code`, `flixa codex` and `flixa opencode` do in a terminal.
+ */
+function ExternalToolsSection(props: {
+  /** Signed in to Flixa: there is a key to give the tools. */
+  signedIn: boolean;
+  /** Changes when a provider's state may have. */
+  version: unknown;
+}) {
+  const [tools, setTools] = useState<ExternalToolStatus[]>([]);
+  const [busy, setBusy] = useState<ExternalToolId | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    api.externalTools().then(
+      (next) => {
+        if (!cancelled) setTools(next);
+      },
+      () => undefined,
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [props.version]);
+
+  const change = (tool: ExternalToolId, connect: boolean) => {
+    setBusy(tool);
+    setProblem(null);
+    (connect ? api.connectExternalTool(tool) : api.disconnectExternalTool(tool))
+      .then(setTools, (error: unknown) => setProblem(describeError(error)))
+      .finally(() => setBusy(null));
+  };
+
+  return (
+    <Section
+      title="Use Flixa in other tools"
+      description="Point Claude Code, Codex or OpenCode at Flixa with this sign-in, so they run on your Deni AI plan in a terminal too. Flixa's address and key are written into the tool's own settings in place of the provider it uses now; each file that is replaced is kept beside it as a .bak copy."
+    >
+      {tools.map(({ tool, connected, files }) => (
+        <Row
+          key={tool}
+          label={EXTERNAL_TOOL_LABELS[tool]}
+          hint={
+            <>
+              {connected ? "Set up: it sends its requests to Flixa. " : "Not set up. "}
+              <span className="break-all">{files.join(", ")}</span>
+            </>
+          }
+        >
+          {connected ? (
+            <button
+              type="button"
+              className={buttonClass}
+              disabled={busy !== null}
+              onClick={() => change(tool, false)}
+            >
+              Remove
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={buttonClass}
+              disabled={busy !== null || !props.signedIn}
+              onClick={() => change(tool, true)}
+            >
+              {busy === tool ? "Setting up…" : "Set up"}
+            </button>
+          )}
+        </Row>
+      ))}
+      {props.signedIn ? null : (
+        <p className="text-[12px] text-dim">Sign in above to set a tool up.</p>
+      )}
+      {problem ? <p className="text-red-600 dark:text-red-400">{problem}</p> : null}
+    </Section>
+  );
+}
+
+/** What Settings says about each agent built in through its ACP server. */
+const ACP_PRESET_COPY: Readonly<
+  Record<
+    AcpPresetId,
+    {
+      description: string;
+      /** The program whose path can be set. */
+      program: string;
+      envExample: string;
+      envNote: string;
+      /** The button of a sign-in the app can start; without one the agent's own command does it. */
+      signIn?: string;
+    }
+  >
+> = {
+  opencode: {
+    description:
+      "Runs OpenCode through its ACP server (opencode acp), with the providers and sign-ins you set up in OpenCode. It lists its models; pick one under the message box.",
+    program: "opencode",
+    envExample: "ANTHROPIC_API_KEY=your-key",
+    envNote:
+      "OpenCode reads a provider's API key from its environment, beside the sign-ins of opencode auth login.",
+  },
+  grok: {
+    description:
+      "Runs xAI's Grok Build through its ACP server (grok agent stdio) with its own sign-in: your Grok account, or an xAI API key in its environment. Grok Build's usage metrics, analytics and crash reports are turned off for sessions started here.",
+    program: "grok",
+    envExample: "XAI_API_KEY=your-key",
+    envNote: "XAI_API_KEY signs Grok Build in with an xAI API key instead of a Grok account.",
+    signIn: "Sign in with Grok",
+  },
+  pi: {
+    description:
+      "Runs Pi through pi-acp, its ACP adapter, with the providers and keys you set up in Pi. Pi does not ask before it runs a tool, so a thread's approval mode does not apply to it. Pi's install ping and version check are turned off for sessions started here.",
+    program: "pi-acp",
+    envExample: "PI_ACP_PI_COMMAND=/path/to/pi",
+    envNote: "PI_ACP_PI_COMMAND tells the adapter where Pi is when it is not on PATH.",
+  },
+};
+
+/**
+ * OpenCode, Grok Build or Pi, or one of them added again: its sign-in, executable, and
+ * environment variables.
+ */
+function AcpPresetSection(props: {
+  preset: AcpPresetId;
+  provider: ProviderId;
+  title: string;
+  status: ProviderStatus | undefined;
+  path: string;
+  onPath: (path: string) => void;
+  onError: (error: unknown) => void;
+}) {
+  const { provider, status, onError } = props;
+  const copy = ACP_PRESET_COPY[props.preset];
+  const [login, setLogin] = useState<{ waiting: boolean; error: string | null }>({
+    waiting: false,
+    error: null,
+  });
+  return (
+    <Section title={props.title} status={status} description={copy.description}>
+      {copy.signIn && status?.state === "signed_out" ? (
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className={primaryClass}
+            disabled={login.waiting}
+            onClick={() => {
+              setLogin({ waiting: true, error: null });
+              api.startAgentLogin(provider).then(
+                (result) => setLogin({ waiting: false, error: result.ok ? null : result.error }),
+                (error: unknown) => setLogin({ waiting: false, error: describeError(error) }),
+              );
+            }}
+          >
+            {login.waiting ? "Waiting for the browser…" : copy.signIn}
+          </button>
+        </div>
+      ) : null}
+      {login.error ? <p className="text-red-600 dark:text-red-400">{login.error}</p> : null}
+      <PathForm
+        value={props.path}
+        placeholder={`Path to ${copy.program} (empty = auto-detect)`}
+        onSave={props.onPath}
+      />
+      <EnvEditor
+        provider={provider}
+        example={copy.envExample}
+        note={copy.envNote}
+        onError={onError}
+      />
+    </Section>
+  );
+}
+
 /** Claude Code, or a Claude Code added again: its executable and environment variables. */
 function ClaudeCodeSection(props: {
   provider: ProviderId;
@@ -806,6 +991,7 @@ type ProviderTabId =
   | "codex"
   | "claude-code"
   | "antigravity"
+  | AcpPresetId
   | "acp"
   | ApiProviderId
   | ExtraProviderId;
@@ -824,6 +1010,11 @@ const PROVIDER_TABS: readonly ProviderTab[] = [
   { id: "codex", label: "Codex", group: "Agents on this computer" },
   { id: "claude-code", label: "Claude Code", group: "Agents on this computer" },
   { id: "antigravity", label: "Antigravity", group: "Agents on this computer" },
+  ...ACP_PRESET_IDS.map((id) => ({
+    id,
+    label: BUILTIN_PROVIDER_LABELS[id],
+    group: "Agents on this computer",
+  })),
   { id: "acp", label: "ACP agents", group: "Agents on this computer" },
   ...API_PROVIDER_IDS.map((id) => ({
     id,
@@ -1224,6 +1415,17 @@ function ExtraProviderPage(props: {
       ) : null}
       {base === "antigravity" ? (
         <AntigravitySection
+          provider={extra.id}
+          title={extra.name}
+          status={status}
+          path={extra.path}
+          onPath={(path) => props.onChange({ ...extra, path })}
+          onError={onError}
+        />
+      ) : null}
+      {isAcpPresetId(base) ? (
+        <AcpPresetSection
+          preset={base}
           provider={extra.id}
           title={extra.name}
           status={status}
@@ -1721,6 +1923,11 @@ export function SettingsView(props: {
                 onSettings={updateSettings}
               />
 
+              <ExternalToolsSection
+                signedIn={statuses.flixa?.state === "ready"}
+                version={providersVersion}
+              />
+
               <Section
                 title="Context"
                 description="A long thread is summarized so it keeps fitting in the model's context: the earlier conversation is replaced with a summary, and the transcript shows where."
@@ -1796,6 +2003,30 @@ export function SettingsView(props: {
                 onSettings={updateSettings}
               />
               {nameSection("antigravity")}
+            </>
+          ) : null}
+          {isAcpPresetId(providerTab) ? (
+            <>
+              <AcpPresetSection
+                key={providerTab}
+                preset={providerTab}
+                provider={providerTab}
+                title={nameOf(providerTab)}
+                status={statuses[providerTab]}
+                path={settings.agentPaths[providerTab] ?? ""}
+                onPath={(path) =>
+                  updateSettings({ agentPaths: { ...settings.agentPaths, [providerTab]: path } })
+                }
+                onError={onError}
+              />
+              <ProviderDefaults
+                provider={providerTab}
+                label={nameOf(providerTab)}
+                settings={settings}
+                version={providersVersion}
+                onSettings={updateSettings}
+              />
+              {nameSection(providerTab)}
             </>
           ) : null}
           {providerTab === "acp" ? (

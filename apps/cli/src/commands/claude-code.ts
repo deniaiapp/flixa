@@ -2,6 +2,7 @@ import { copyFileSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import chalk from "chalk";
+import { toClaudeCodeBaseUrl } from "@deniai/flixa-core/node";
 import { getApiKey } from "../auth/service.ts";
 import { getDefaultProvider, getPersistedProviderBaseUrl } from "../config/store.ts";
 import { getProviderDefinition, isProviderId, type ProviderId } from "../providers/registry.ts";
@@ -10,16 +11,6 @@ import type { Command } from "commander";
 
 const CLAUDE_JSON = join(homedir(), ".claude.json");
 const CLAUDE_SETTINGS_JSON = join(homedir(), ".claude", "settings.json");
-
-/**
- * A provider's base URL as Claude Code takes it. Claude Code appends `/v1/messages` to
- * `ANTHROPIC_BASE_URL`, so the API root (`…/v1`) or Flixa's agent base (`…/v1/agent`), which
- * the provider's other clients use, would make it request `/v1/v1/messages` or
- * `/v1/agent/v1/messages`.
- */
-export function toClaudeCodeBaseUrl(baseUrl: string): string {
-  return baseUrl.replace(/\/+$/, "").replace(/\/v1(\/agent)?$/, "");
-}
 
 export function registerClaudeCodeCommand(program: Command): void {
   const claudeCode = program

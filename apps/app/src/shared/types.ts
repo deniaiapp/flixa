@@ -5,11 +5,24 @@ export type BuiltinProviderId =
   | "codex"
   | "claude-code"
   | "antigravity"
+  | AcpPresetId
   | "anthropic"
   | "openai"
   | "google"
   | "openrouter"
   | "openai-compatible";
+
+/**
+ * Agents built in through their own Agent Client Protocol server: OpenCode (`opencode
+ * acp`), Grok Build (`grok agent stdio`) and Pi (`pi-acp`, its adapter).
+ */
+export type AcpPresetId = "opencode" | "grok" | "pi";
+
+export const ACP_PRESET_IDS: readonly AcpPresetId[] = ["opencode", "grok", "pi"];
+
+export function isAcpPresetId(id: unknown): id is AcpPresetId {
+  return ACP_PRESET_IDS.includes(id as AcpPresetId);
+}
 
 export type AcpProviderId = `acp:${string}`;
 
@@ -40,6 +53,7 @@ export const BUILTIN_PROVIDER_IDS: readonly BuiltinProviderId[] = [
   "codex",
   "claude-code",
   "antigravity",
+  ...ACP_PRESET_IDS,
   ...API_PROVIDER_IDS,
 ];
 
@@ -48,6 +62,9 @@ export const BUILTIN_PROVIDER_LABELS: Readonly<Record<BuiltinProviderId, string>
   codex: "Codex",
   "claude-code": "Claude Code",
   antigravity: "Antigravity",
+  opencode: "OpenCode",
+  grok: "Grok Build",
+  pi: "Pi",
   anthropic: "Anthropic API",
   openai: "OpenAI API",
   google: "Google Gemini API",
@@ -127,7 +144,13 @@ export function isApiProvider(id: ProviderId): boolean {
 /** Providers that start an agent program, which can be given environment variables. */
 export function isAgentProvider(id: ProviderId): boolean {
   const base = baseProviderId(id);
-  return base === null || base === "codex" || base === "claude-code" || base === "antigravity";
+  return (
+    base === null ||
+    base === "codex" ||
+    base === "claude-code" ||
+    base === "antigravity" ||
+    isAcpPresetId(base)
+  );
 }
 
 /**
@@ -138,6 +161,19 @@ export function isAgentProvider(id: ProviderId): boolean {
  */
 export function carriesConversation(id: ProviderId): boolean {
   return baseProviderId(id) !== "antigravity";
+}
+
+/** The tools on this computer that the app can point at Flixa. */
+export type ExternalToolId = "claude-code" | "codex" | "opencode";
+
+export const EXTERNAL_TOOL_IDS: readonly ExternalToolId[] = ["claude-code", "codex", "opencode"];
+
+/** Whether a tool's own settings send it to Flixa. */
+export interface ExternalToolStatus {
+  tool: ExternalToolId;
+  connected: boolean;
+  /** The files of the tool that setting it up changes. */
+  files: string[];
 }
 
 /** How many times each built-in provider can be added again. */
@@ -151,7 +187,7 @@ export interface ExtraProvider {
   id: ExtraProviderId;
   /** Shown wherever the provider is named. */
   name: string;
-  /** Codex, Claude Code, Antigravity: path to the executable. Empty means auto-detect. */
+  /** An agent on this computer: path to its executable. Empty means auto-detect. */
   path: string;
   /** OpenAI-compatible: the server's base URL. */
   baseUrl: string;
@@ -744,6 +780,11 @@ export interface Settings {
   /** Path to the Antigravity CLI (`agy`). Empty means auto-detect on PATH. */
   antigravityPath: string;
   /**
+   * Paths to the programs of OpenCode (`opencode`), Grok Build (`grok`) and Pi's ACP
+   * adapter (`pi-acp`). One without an entry is looked up on PATH.
+   */
+  agentPaths: Partial<Record<AcpPresetId, string>>;
+  /**
    * Base URL for the OpenAI-compatible provider (Ollama, LM Studio, vLLM, …). Empty until
    * the user adds the provider: it is then not set up, and asks no server for models.
    */
@@ -881,6 +922,7 @@ export const DEFAULT_SETTINGS: Settings = {
   claudeCodeHarness: "claude-code",
   codexPath: "",
   antigravityPath: "",
+  agentPaths: {},
   openaiCompatibleBaseUrl: "",
   acpAgents: [],
   extraProviders: [],

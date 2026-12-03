@@ -10,7 +10,7 @@ export function getFlixaCliClientHeaders(version: string = CLI_VERSION): Record<
 }
 
 /**
- * fetch that always attaches Flixa CLI client signals (not used for device auth).
+ * fetch that always attaches Flixa CLI client signals.
  * Also suitable as a custom `fetch` for AI SDKs, which often overwrite User-Agent.
  */
 export function createFlixaFetch(): typeof fetch {

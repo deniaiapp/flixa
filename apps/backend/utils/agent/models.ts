@@ -13,6 +13,11 @@ export interface ModelDefinition {
   /** Maximum number of tokens the model can generate in one request. */
   maxOutputTokens?: number;
   /**
+   * The model takes images in its input. From Deni AI API's catalog (`capabilities.vision`
+   * in its `packages/shared/src/pricing.ts`): keep the two in step.
+   */
+  images: boolean;
+  /**
    * Usage tier (see USAGE_TIER_MULTIPLIERS): each token counts as the tier's
    * multiplier toward the quota. Tier 4 and above are premium models.
    */
@@ -120,6 +125,7 @@ export const MODEL_DEFINITIONS: ModelDefinition[] = [
     efforts: OPENAI_GPT_6_EFFORTS,
     ...OPENAI_1M_CONTEXT,
     ...OPENAI_1M_LONG_CONTEXT,
+    images: true,
     tier: "plus",
   },
   {
@@ -131,6 +137,7 @@ export const MODEL_DEFINITIONS: ModelDefinition[] = [
     efforts: OPENAI_GPT_6_EFFORTS,
     ...OPENAI_1M_CONTEXT,
     ...OPENAI_1M_LONG_CONTEXT,
+    images: true,
     tier: "plus",
   },
   {
@@ -142,6 +149,7 @@ export const MODEL_DEFINITIONS: ModelDefinition[] = [
     efforts: OPENAI_GPT_5_6_EFFORTS,
     ...OPENAI_1M_CONTEXT,
     ...OPENAI_1M_LONG_CONTEXT,
+    images: true,
     tier: "free",
   },
   {
@@ -153,6 +161,7 @@ export const MODEL_DEFINITIONS: ModelDefinition[] = [
     efforts: OPENAI_GPT_5_6_EFFORTS,
     ...OPENAI_1M_CONTEXT,
     ...OPENAI_1M_LONG_CONTEXT,
+    images: true,
     tier: "free",
   },
   // DeepSeek V4.1 Flash standard (peak) rates verified 2026-12-01: $0.30 / 1M input and
@@ -169,6 +178,7 @@ export const MODEL_DEFINITIONS: ModelDefinition[] = [
     efforts: DEEPSEEK_EFFORTS,
     contextWindow: 1_000_000,
     maxOutputTokens: 384_000,
+    images: true,
     tier: "free",
   },
   // Claude Haiku 5.5 standard rates verified 2026-10-07:
@@ -185,6 +195,7 @@ export const MODEL_DEFINITIONS: ModelDefinition[] = [
     efforts: ANTHROPIC_HAIKU_5_5_EFFORTS,
     contextWindow: 1_000_000,
     maxOutputTokens: 128_000,
+    images: true,
     tier: "free",
   },
   // Claude Sonnet 5.5 standard rates verified 2026-09-28:
@@ -199,6 +210,7 @@ export const MODEL_DEFINITIONS: ModelDefinition[] = [
     efforts: ANTHROPIC_SONNET_5_5_EFFORTS,
     contextWindow: 1_000_000,
     maxOutputTokens: 128_000,
+    images: true,
     tier: "free",
   },
   // Claude Fable 5.2 standard rates verified 2026-11-09:
@@ -213,6 +225,7 @@ export const MODEL_DEFINITIONS: ModelDefinition[] = [
     efforts: ANTHROPIC_FABLE_OPUS_EFFORTS,
     contextWindow: 1_000_000,
     maxOutputTokens: 128_000,
+    images: true,
     tier: "plus",
   },
   {
@@ -224,6 +237,7 @@ export const MODEL_DEFINITIONS: ModelDefinition[] = [
     efforts: ANTHROPIC_FABLE_OPUS_EFFORTS,
     contextWindow: 1_000_000,
     maxOutputTokens: 128_000,
+    images: true,
     tier: "plus",
   },
 ];

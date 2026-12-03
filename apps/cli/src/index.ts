@@ -4,6 +4,7 @@ import { closeMcpConnections, endAgentSessions } from "@deniai/flixa-core/node";
 import { registerLoginCommand } from "./commands/login.ts";
 import { registerClaudeCodeCommand } from "./commands/claude-code.ts";
 import { registerCodexCommand } from "./commands/codex.ts";
+import { registerOpencodeCommand } from "./commands/opencode.ts";
 import { registerShipCommand } from "./commands/ship.ts";
 import { registerShareCommand } from "./commands/share.ts";
 import { registerChatCommand } from "./commands/chat.ts";
@@ -31,6 +32,7 @@ registerProvidersCommand(program);
 registerDoctorCommand(program);
 registerClaudeCodeCommand(program);
 registerCodexCommand(program);
+registerOpencodeCommand(program);
 registerShipCommand(program);
 registerShareCommand(program);
 

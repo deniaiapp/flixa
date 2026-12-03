@@ -275,7 +275,7 @@ export class UsageService {
   async loginWithDeviceAuth(): Promise<boolean> {
     let session: DeviceAuthSession;
     try {
-      session = await initiateDeviceAuth();
+      session = await initiateDeviceAuth({ headers: getFlixaClientHeaders() });
     } catch (error) {
       log(
         '[Flixa] loginWithDeviceAuth initiate failed',
@@ -304,6 +304,8 @@ export class UsageService {
         token.onCancellationRequested(() => controller.abort());
 
         const outcome = await waitForDeviceAuth(session, {
+          // Names this sign-in ("Flixa for VS Code") in the account's connected apps.
+          headers: getFlixaClientHeaders(),
           signal: controller.signal,
           onPollError: (error) => log('[Flixa] loginWithDeviceAuth poll error', error),
           onPollResult: (result) =>

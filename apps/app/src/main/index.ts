@@ -5,7 +5,9 @@ import { app, BrowserWindow, nativeTheme, Notification, session, shell } from "e
 import { PUSH_CHANNELS } from "../shared/ipc";
 import {
   baseProviderId,
+  isAcpPresetId,
   isApiProviderId,
+  type AcpPresetId,
   type ExtraProvider,
   type FlixaLoginEvent,
   type ProviderId,
@@ -18,6 +20,7 @@ import { Attachments } from "./attachments";
 import { readProviderEnv } from "./provider-settings";
 import type { EnvSource, Provider } from "./providers/types";
 import { ApiProvider } from "./providers/api";
+import { createAcpPresetProvider } from "./providers/acp-agents";
 import { createAntigravityProvider } from "./providers/antigravity";
 import { ClaudeCodeProvider } from "./providers/claude-code";
 import { CodexProvider } from "./providers/codex";
@@ -250,11 +253,25 @@ async function main(): Promise<void> {
         onChanged: providersChanged,
       });
     }
+    if (isAcpPresetId(base)) {
+      return createAcpPresetProvider(base, {
+        ...identity,
+        path: async () => extra.path,
+        onChanged: providersChanged,
+      });
+    }
     if (isApiProviderId(base)) {
       return new ApiProvider(base, secrets, async () => extra.baseUrl, reasoningModels, identity);
     }
     throw new Error("This provider cannot be added again.");
   };
+  /** OpenCode, Grok Build or Pi, at the path Settings has for it. */
+  const acpPreset = (id: AcpPresetId) =>
+    createAcpPresetProvider(id, {
+      path: async () => (await settings()).agentPaths[id] ?? "",
+      onChanged: providersChanged,
+      env: envOf(id),
+    });
   const providers = new ProviderRegistry(
     {
       flixa,
@@ -270,6 +287,9 @@ async function main(): Promise<void> {
         onChanged: providersChanged,
         env: envOf("antigravity"),
       }),
+      opencode: acpPreset("opencode"),
+      grok: acpPreset("grok"),
+      pi: acpPreset("pi"),
       anthropic: new ApiProvider("anthropic", secrets, noBaseUrl, reasoningModels),
       openai: new ApiProvider("openai", secrets, noBaseUrl, reasoningModels),
       google: new ApiProvider("google", secrets, noBaseUrl, reasoningModels),

@@ -14,6 +14,7 @@ import {
   type AcpAgentSpec,
   type ThinkingLevels,
 } from "./acp";
+import { ACP_PRESETS, createAcpPresetProvider } from "./acp-agents";
 import { ANTIGRAVITY_ARGS } from "./antigravity";
 import type { RunContext } from "./types";
 
@@ -114,6 +115,46 @@ describe("modelsFromConfig", () => {
 describe("Antigravity", () => {
   it("starts the ACP server with telemetry off", () => {
     expect(ANTIGRAVITY_ARGS).toEqual(["acp", "--disable-telemetry"]);
+  });
+});
+
+describe("agents built in through ACP", () => {
+  it("start each agent's own ACP server", () => {
+    expect([ACP_PRESETS.opencode.command, ...ACP_PRESETS.opencode.args]).toEqual([
+      "opencode",
+      "acp",
+    ]);
+    expect([ACP_PRESETS.grok.command, ...ACP_PRESETS.grok.args]).toEqual([
+      "grok",
+      "agent",
+      "stdio",
+    ]);
+    // Pi has none of its own: the adapter is the program.
+    expect([ACP_PRESETS.pi.command, ...ACP_PRESETS.pi.args]).toEqual(["pi-acp"]);
+  });
+
+  it("turn off what Grok Build and Pi send about their use", () => {
+    expect(ACP_PRESETS.grok.env).toEqual({
+      DISABLE_TELEMETRY: "1",
+      DISABLE_ERROR_REPORTING: "1",
+      GROK_TELEMETRY_ENABLED: "false",
+    });
+    expect(ACP_PRESETS.pi.env).toEqual({ PI_TELEMETRY: "0", PI_SKIP_VERSION_CHECK: "1" });
+  });
+
+  it("are unavailable, with what to install, when the program is not there", async () => {
+    const provider = createAcpPresetProvider("pi", {
+      path: async () => join(tmpdir(), "no-such-folder", "pi-acp"),
+      onChanged: () => undefined,
+      id: "pi:2",
+      label: "Pi work",
+    });
+    expect(provider.id).toBe("pi:2");
+    expect(provider.label).toBe("Pi work");
+    expect(await provider.status()).toEqual({
+      state: "unavailable",
+      detail: expect.stringContaining("npm install -g @earendil-works/pi-coding-agent pi-acp"),
+    });
   });
 });
 

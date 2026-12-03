@@ -4,23 +4,19 @@ import { join } from "node:path";
 import { confirm } from "@inquirer/prompts";
 import chalk from "chalk";
 import { DEFAULT_FLIXA_BASE_URL } from "@deniai/flixa-api-client";
+import {
+  codexFlixaSection,
+  codexModelProvider,
+  hasCodexFlixaSection,
+  removeCodexModelProvider,
+  setCodexModelProvider,
+  upsertCodexFlixaSection,
+} from "@deniai/flixa-core/node";
 import { getApiKey } from "../auth/service.ts";
 import type { Command } from "commander";
 
 const CODEX_DIR = join(homedir(), ".codex");
 const CODEX_CONFIG_TOML = join(CODEX_DIR, "config.toml");
-
-function buildFlixaSection(apiKey: string): string {
-  const token = `Bearer ${apiKey}`.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-  return `[model_providers.flixa]
-name = "flixa"
-base_url = "${DEFAULT_FLIXA_BASE_URL}"
-wire_api = "responses"
-requires_openai_auth = false
-
-[model_providers.flixa.http_headers]
-Authorization = "${token}"`;
-}
 
 function readToml(path: string): string {
   if (!existsSync(path)) return "";
@@ -37,55 +33,6 @@ function writeToml(path: string, content: string): void {
   writeFileSync(path, content, { mode: 0o600 });
 }
 
-/** Insert or replace the [model_providers.flixa] section in a TOML string. */
-function upsertFlixaSection(content: string, section: string): string {
-  const header = "[model_providers.flixa]";
-  const idx = content.indexOf(header);
-
-  if (idx === -1) {
-    const sep = content.length > 0 && !content.endsWith("\n\n") ? "\n\n" : "";
-    return content + sep + section + "\n";
-  }
-
-  const afterHeader = idx + header.length;
-  const nextSection = content.slice(afterHeader).search(/\n\[(?!model_providers\.flixa\.)/);
-  const end = nextSection === -1 ? content.length : afterHeader + nextSection + 1;
-
-  return content.slice(0, idx) + section + "\n" + content.slice(end);
-}
-
-const MODEL_PROVIDER_LINE = /^model_provider[ \t]*=[ \t]*(.*?)[ \t]*$/m;
-
-/** Split TOML into the top-level key region (before the first table) and the rest. */
-function splitTopLevel(content: string): { top: string; rest: string } {
-  const m = /^\[/m.exec(content);
-  return m
-    ? { top: content.slice(0, m.index), rest: content.slice(m.index) }
-    : { top: content, rest: "" };
-}
-
-function getModelProvider(content: string): string | null {
-  const m = MODEL_PROVIDER_LINE.exec(splitTopLevel(content).top);
-  return m ? m[1]!.replace(/^["']|["']$/g, "") : null;
-}
-
-/** Set top-level model_provider = "flixa" (must live before any [table]). */
-function setModelProvider(content: string): string {
-  const { top, rest } = splitTopLevel(content);
-  const line = 'model_provider = "flixa"';
-  if (MODEL_PROVIDER_LINE.test(top)) {
-    return top.replace(MODEL_PROVIDER_LINE, line) + rest;
-  }
-  const head = top.length > 0 && !top.endsWith("\n") ? top + "\n" : top;
-  return head + line + "\n" + (rest ? "\n" : "") + rest;
-}
-
-function removeModelProvider(content: string): string {
-  const { top, rest } = splitTopLevel(content);
-  const stripped = top.replace(new RegExp(MODEL_PROVIDER_LINE.source + "\r?\n?", "m"), "");
-  return (rest ? stripped.replace(/(\r?\n){2,}$/, "\n\n") : stripped) + rest;
-}
-
 /** Same pattern as updateField but for a TOML section. */
 async function updateTomlSection(
   path: string,
@@ -93,8 +40,8 @@ async function updateTomlSection(
   apiKey: string,
 ): Promise<{ changed: boolean; skipped: boolean }> {
   const current = readToml(path);
-  const section = buildFlixaSection(apiKey);
-  const hasSection = current.includes("[model_providers.flixa]");
+  const section = codexFlixaSection(apiKey, DEFAULT_FLIXA_BASE_URL);
+  const hasSection = hasCodexFlixaSection(current);
 
   if (hasSection && current.includes(section)) {
     console.log(chalk.dim(`  ${label}: already set, skipping`));
@@ -112,13 +59,13 @@ async function updateTomlSection(
     }
   }
 
-  writeToml(path, upsertFlixaSection(current, section));
+  writeToml(path, upsertCodexFlixaSection(current, section));
   return { changed: true, skipped: false };
 }
 
 async function enableModelProvider(path: string, label: string): Promise<boolean> {
   const current = readToml(path);
-  const existing = getModelProvider(current);
+  const existing = codexModelProvider(current);
   if (existing === "flixa") {
     console.log(chalk.dim(`  ${label}: model_provider already "flixa", skipping`));
     return false;
@@ -133,7 +80,7 @@ async function enableModelProvider(path: string, label: string): Promise<boolean
       return false;
     }
   }
-  writeToml(path, setModelProvider(current));
+  writeToml(path, setCodexModelProvider(current));
   return true;
 }
 
@@ -171,12 +118,12 @@ export function registerCodexCommand(program: Command): void {
     .description('Remove model_provider = "flixa" from ~/.codex/config.toml')
     .action(() => {
       const current = readToml(CODEX_CONFIG_TOML);
-      const existing = getModelProvider(current);
+      const existing = codexModelProvider(current);
       if (existing !== "flixa") {
         console.log(chalk.dim('model_provider is not "flixa", nothing to remove.'));
         return;
       }
-      writeToml(CODEX_CONFIG_TOML, removeModelProvider(current));
+      writeToml(CODEX_CONFIG_TOML, removeCodexModelProvider(current));
       console.log(chalk.green("✓ Removed model_provider from ~/.codex/config.toml."));
     });
 }

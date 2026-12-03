@@ -27,4 +27,10 @@ describe("hasProviderLogo", () => {
     expect(hasProviderLogo("antigravity:2")).toBe(true);
     expect(hasProviderLogo("acp:gemini")).toBe(false);
   });
+
+  it("knows the marks of the agents built in through ACP", () => {
+    for (const id of ["opencode", "grok", "pi", "grok:2"]) {
+      expect(hasProviderLogo(id)).toBe(true);
+    }
+  });
 });

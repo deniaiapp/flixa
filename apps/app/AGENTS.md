@@ -174,6 +174,20 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
     `src/shared/types.ts`), no text of the app's own before or after a message, and no
     turn the user did not send. Google suspends accounts whose sign-in drives `agy acp`
     from a harness.
+  - `acp-agents.ts` — OpenCode, Grok Build and Pi (`AcpPresetId` in
+    `src/shared/types.ts`): each an `AcpProvider` on the agent's own ACP server
+    (`opencode acp`, `grok agent stdio`, and for Pi the adapter `pi-acp`), with `probe`
+    like Antigravity. `ACP_PRESETS` has the command, the environment that turns off what
+    the agent sends about its use, and the status lines; add such an agent there, to
+    `ACP_PRESET_IDS`, to `ACP_PRESET_COPY` in `SettingsView.tsx` and to
+    `ProviderLogo.tsx`. Their paths are `Settings.agentPaths`.
+- Use Flixa in other tools: `FlixaProvider.externalTools` / `connectTool` /
+  `disconnectTool` (IPC `externalTools`, `connectExternalTool`,
+  `disconnectExternalTool`; `ExternalToolsSection` in `SettingsView.tsx`). The edits of
+  the tools' files are core's (`node/tool-setup.ts`, which the CLI's commands use too);
+  the key goes from the provider into those files and nowhere else. `ipc.ts` restarts the
+  app's own providers of the tool afterwards (`restartProvidersOf`), and asks the
+  installed opencode for its version (`src/main/tool-setup.ts`) to pick the config shape.
 - Provider names: `Settings.providerNames` (built-in providers), `ExtraProvider.name`, and
   `AcpAgentConfig.name`. `providerLabelOf` (`src/shared/types.ts`) gives the current one;
   the registry sets it as `Provider.label` (a rename does not rebuild a provider), and the
@@ -186,7 +200,7 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
   through `baseProviderId` / `isApiProvider` (`src/shared/types.ts`), not with a built-in
   id, wherever an added one must behave like the one it repeats. An added API-key provider
   has its own key (`apiKey:<id>`) and ignores the key in the app's environment.
-- Environment variables of agents (Codex, Claude Code, Antigravity, ACP; `getProviderEnv` /
+- Environment variables of agents (Codex, Claude Code, Antigravity, OpenCode, Grok Build, Pi, ACP; `getProviderEnv` /
   `setProviderEnv`): validated in `src/main/provider-settings.ts`, saved as the secret
   `env:<provider id>`, and read through an `EnvSource` each time a process starts. Merge
   them with `mergeEnv` (Windows variable names ignore case), the user's under whatever
@@ -219,7 +233,7 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
   the obvious cases. New network calls must be ones the user asked for, and must be listed
   in the README privacy table. Agents the app starts get their documented telemetry
   switches turned off (`CODEX_PRIVACY_CONFIG`, `CLAUDE_CODE_PRIVACY_ENV`,
-  `ANTIGRAVITY_ARGS`). The one
+  `ANTIGRAVITY_ARGS`, `ACP_PRESETS[…].env`). The one
   exception is the user's own opt-in to Claude Code's telemetry (`claudeCodeTelemetry`,
   off by default); never turn an agent's telemetry on without such a setting.
 - Agent providers never read, store, or forward the agent's own credentials; sign-in runs

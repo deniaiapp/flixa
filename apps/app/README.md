@@ -15,6 +15,9 @@ Each thread uses one provider:
 | Agents on the computer | **Codex** (`codex app-server`)               | Codex's own: ChatGPT plan or OpenAI API key         | Codex, in its sandbox                  |
 |                        | **Claude Code** (Claude Agent SDK)           | Claude Code's own (`claude /login`)                 | Claude Code                            |
 |                        | **Antigravity** (`agy acp`)                  | Antigravity's own: Google account or Gemini API key | Antigravity                            |
+|                        | **OpenCode** (`opencode acp`)                | OpenCode's own (`opencode auth login`)              | OpenCode                               |
+|                        | **Grok Build** (`grok agent stdio`)          | Grok Build's own: Grok account or xAI API key       | Grok Build                             |
+|                        | **Pi** (`pi-acp`, its ACP adapter)           | Pi's own (`/login` in Pi, or a provider's key)      | Pi, without asking                     |
 |                        | **ACP agents** you add (e.g. Gemini CLI)     | The agent's own                                     | The agent                              |
 | API keys               | Anthropic, OpenAI, Google Gemini, OpenRouter | Your API key                                        | Flixa's tools, model called via AI SDK |
 |                        | OpenAI-compatible (Ollama, LM Studio, …)     | Server URL, optional key                            | Flixa's tools                          |
@@ -35,7 +38,7 @@ Network traffic is limited to what you ask for:
 | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
 | Flixa sign-in, models, usage, runs   | `deniai.app` (device login), `flixa-api.deniai.app`                                                                                |
 | API-key threads and models           | That provider only (`api.anthropic.com`, `api.openai.com`, `generativelanguage.googleapis.com`, `openrouter.ai`, or your server)   |
-| Codex, Claude Code, Antigravity, ACP | Whatever that agent itself calls                                                                                                   |
+| Codex, Claude Code, Antigravity, ACP | Whatever that agent itself calls (OpenCode, Grok Build and Pi are such agents)                                                     |
 | You open the pull requests           | GitHub, through your own GitHub CLI (`gh`) and its sign-in; the app holds no GitHub token                                          |
 | You click **Install Claude Code**    | `claude.ai` and `downloads.claude.ai`: Anthropic's own installer, which downloads Claude Code and checks it; the app sends nothing |
 | You click **Check for updates**      | `api.github.com`: one anonymous read of the repository's public release list; no version, identifier, or token is sent             |
@@ -61,6 +64,12 @@ Details:
   to this app.
 - Antigravity is started as `agy acp --disable-telemetry`. To list its models and to see
   whether it is signed in, the app starts it once and opens a session that gets no message.
+- Grok Build is started with `DISABLE_TELEMETRY=1`, `DISABLE_ERROR_REPORTING=1` and
+  `GROK_TELEMETRY_ENABLED=false` (its usage metrics, crash reports and product analytics),
+  and Pi's adapter with `PI_TELEMETRY=0` and `PI_SKIP_VERSION_CHECK=1` (Pi's install ping
+  and its look for a newer version). OpenCode collects no usage data to turn off. Like
+  Antigravity, each of the three is started once without a message, to list its models and
+  see whether it is signed in.
 - ACP agents are separate programs; check their own telemetry settings.
 - Chromium spellcheck is off, because it downloads dictionaries from Google.
 - The renderer is sandboxed (context isolation, no Node.js), gets no browser permissions,
@@ -240,7 +249,7 @@ Settings (`Ctrl/Cmd+,`) has eight tabs:
   text-editing combinations (copy, paste, undo, select all) cannot be taken.
 - **Git**: per-turn snapshots (turn them off and new turns have no **Changes** and cannot
   restore files on rewind), and ignoring whitespace in the changes panel.
-- **Providers**: Deni AI Flixa, Codex, Claude Code, Antigravity, and ACP agents. Each provider can be
+- **Providers**: Deni AI Flixa, Codex, Claude Code, Antigravity, OpenCode, Grok Build, Pi, and ACP agents. Each provider can be
   given a name of your own (**Name** on its page, **Rename** on an ACP agent): the model
   menu, threads, and replies then show it, earlier threads included. Renaming changes
   nothing else and ends nothing the provider has running; **Reset** brings a built-in
@@ -366,17 +375,36 @@ model when a request fails; Claude Code picks its classifier's model itself.
   person drives the session; its terms do not say so. The app sends Antigravity your
   messages as you wrote them and nothing of its own, but it cannot promise how Google
   treats an account. A Gemini API key signs Antigravity in without the Google account.
+- **OpenCode, Grok Build, Pi**: each runs through its Agent Client Protocol server, like
+  Antigravity, and has its page under Settings → Providers (**Add provider** while it is
+  not set up). OpenCode is `opencode acp`, with the providers and sign-ins you set up in
+  OpenCode. Grok Build is `grok agent stdio`: use **Sign in with Grok** on its page (or
+  `grok login` in a terminal), or put `XAI_API_KEY` among its environment variables. Pi
+  has no ACP server of its own, so the app starts `pi-acp`, the adapter the ACP registry
+  lists: install both with `npm install -g @earendil-works/pi-coding-agent pi-acp` and sign
+  in inside Pi (`/login`). Pi does not ask before it runs a tool, so the approval mode of
+  a thread does not apply to it, and it sends no separate stream of its thinking.
+- **Use Flixa in other tools**: Settings → Providers → Deni AI Flixa lists Claude Code,
+  Codex and OpenCode with **Set up** and **Remove**. Setting one up does what
+  `flixa claude-code`, `flixa codex` and `flixa opencode` do in a terminal: Flixa's
+  address and this sign-in's key go into the tool's own settings (`~/.claude.json` and
+  `~/.claude/settings.json`; `~/.codex/config.toml`; `~/.config/opencode/opencode.json`
+  and `~/.flixa/opencode-api-key`), in place of the provider the tool uses now, and each
+  file that is replaced is kept beside it as `*.bak`. The tool then runs on your Deni AI
+  plan in a terminal too, and its provider in this app with it. **Remove** takes out only
+  what was written; a key or provider of your own stays. A settings file with comments
+  (opencode accepts them) is left alone, with a message saying so.
 - **ACP agents**: add a name, command, and arguments in Settings. The app speaks the Agent
   Client Protocol over stdio, answers permission requests, and serves `fs/read_text_file` /
   `fs/write_text_file` inside the project only. One agent process runs per thread. An agent
   that lists models or thinking levels as session options has them in the model menu from
   its first thread on; a saved session is resumed (or loaded) where the agent can.
-- **Environment variables**: Codex, Claude Code, Antigravity, and each ACP agent take `NAME=value`
+- **Environment variables**: Codex, Claude Code, Antigravity, OpenCode, Grok Build, Pi, and each ACP agent take `NAME=value`
   lines in Settings, set for the processes the app starts for them over the app's own
   environment (a `PATH` set there is also where the program is looked for). The app's
   privacy switches for Claude Code stay over them.
 - **Another account or setup**: Settings → Providers → Add provider → "Another …" adds a
-  provider again, up to two more of each: Codex, Claude Code, Antigravity, and every API-key provider,
+  provider again, up to two more of each: Codex, Claude Code, Antigravity, OpenCode, Grok Build, Pi, and every API-key provider,
   but not Deni AI Flixa. Each has its own name, executable path, environment variables,
   sign-in or key, and defaults, and is picked like any other provider. A second Claude
   Code account is `CLAUDE_CONFIG_DIR` set to another folder, a second Codex account

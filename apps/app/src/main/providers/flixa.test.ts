@@ -229,3 +229,66 @@ describe("FlixaProvider with a slash command", () => {
     );
   });
 });
+
+describe("FlixaProvider setting other tools up", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  function setup(key: string | null) {
+    // A home folder of the test's own: the tools' real settings are not touched.
+    const home = mkdtempSync(join(tmpdir(), "flixa-tools-"));
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    vi.stubEnv("XDG_CONFIG_HOME", "");
+    vi.stubEnv("FLIXA_API_KEY", "");
+    vi.stubEnv("FLIXA_BASE_URL", "");
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", async (url: string | URL) => {
+      requests.push(String(url));
+      return new Response(
+        JSON.stringify([{ id: "openai/gpt-6-luna", label: "GPT-6 Luna", default: true }]),
+        { headers: { "content-type": "application/json" } },
+      );
+    });
+    const secrets = { get: async () => key } as unknown as Secrets;
+    return { home, requests, provider: new FlixaProvider(secrets, "0.0.0") };
+  }
+
+  it("points Codex at Flixa with the sign-in's key and takes it off again", async () => {
+    const { home, requests, provider } = setup("deni_app_key");
+    expect(provider.externalTools()).toMatchObject([
+      { tool: "claude-code", connected: false },
+      { tool: "codex", connected: false },
+      { tool: "opencode", connected: false },
+    ]);
+
+    await provider.connectTool("codex", null);
+    const config = readFileSync(join(home, ".codex", "config.toml"), "utf8");
+    expect(config).toContain('model_provider = "flixa"');
+    expect(config).toContain('Authorization = "Bearer deni_app_key"');
+    expect(provider.externalTools().find((entry) => entry.tool === "codex")?.connected).toBe(true);
+    // Only OpenCode needs the model list.
+    expect(requests).toEqual([]);
+
+    await provider.disconnectTool("codex");
+    expect(readFileSync(join(home, ".codex", "config.toml"), "utf8")).not.toContain("deni_");
+  });
+
+  it("gives OpenCode Flixa's models, and the key in a file its config only names", async () => {
+    const { home, requests, provider } = setup("deni_app_key");
+    await provider.connectTool("opencode", "opencode v2.4.2");
+    expect(requests).toHaveLength(1);
+    const config = readFileSync(join(home, ".config", "opencode", "opencode.json"), "utf8");
+    expect(config).toContain('"openai/gpt-6-luna"');
+    expect(config).not.toContain("deni_app_key");
+    expect(readFileSync(join(home, ".flixa", "opencode-api-key"), "utf8")).toBe("deni_app_key");
+  });
+
+  it("sets nothing up while signed out", async () => {
+    const { provider } = setup(null);
+    await expect(provider.connectTool("claude-code", null)).rejects.toThrow("Sign in");
+    expect(provider.externalTools().every((entry) => !entry.connected)).toBe(true);
+  });
+});

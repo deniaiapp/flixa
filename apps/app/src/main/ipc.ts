@@ -27,7 +27,13 @@ import {
   type ProviderNames,
   SEND_SHORTCUTS,
   UI_SCALES,
+  ACP_PRESET_IDS,
+  EXTERNAL_TOOL_IDS,
+  baseProviderId,
+  isAcpPresetId,
   isAgentProvider,
+  type AcpPresetId,
+  type ExternalToolId,
   isApiProvider,
   isExtraProviderId,
   isProviderId,
@@ -70,6 +76,7 @@ import type { RunManager } from "./runs";
 import type { Secrets } from "./secrets";
 import type { Store } from "./store";
 import { TERMINAL_SIZE, type TerminalManager } from "./terminals";
+import { programVersion } from "./tool-setup";
 
 /** The longest text one call may send to a terminal's shell (a large paste). */
 const MAX_TERMINAL_INPUT = 1_000_000;
@@ -175,6 +182,7 @@ const SETTINGS_KEYS: ReadonlySet<keyof Settings> = new Set([
   "claudeCodeHarness",
   "codexPath",
   "antigravityPath",
+  "agentPaths",
   "openaiCompatibleBaseUrl",
   "acpAgents",
   "extraProviders",
@@ -310,6 +318,18 @@ export function registerIpc(deps: IpcDependencies): void {
    * Providers taken out of Settings leave nothing behind: their key and environment
    * variables are deleted, and the settings that named them forget them.
    */
+  /**
+   * A tool whose settings changed under it (it was pointed at Flixa, or taken off it) is
+   * started anew, the ones added again for it too: a running process still has the old ones.
+   */
+  const restartProvidersOf = async (tool: ExternalToolId): Promise<void> => {
+    for (const { id } of await providers.list()) {
+      if (baseProviderId(id) === tool) {
+        (await providers.get(id)).restart?.();
+      }
+    }
+    deps.providersChanged();
+  };
   const forgetProviders = async (removed: readonly ProviderId[]): Promise<void> => {
     for (const id of removed) {
       await deps.secrets.delete(`env:${id}`);
@@ -435,6 +455,23 @@ export function registerIpc(deps: IpcDependencies): void {
       if (clean.antigravityPath !== undefined) {
         assertString(clean.antigravityPath, "antigravityPath");
       }
+      if (clean.agentPaths !== undefined) {
+        const paths = clean.agentPaths;
+        if (typeof paths !== "object" || paths === null || Array.isArray(paths)) {
+          throw new TypeError("agentPaths must map agents to paths.");
+        }
+        const kept: Partial<Record<AcpPresetId, string>> = {};
+        for (const [id, path] of Object.entries(paths)) {
+          if (!isAcpPresetId(id)) {
+            throw new TypeError("agentPaths names an unknown agent.");
+          }
+          assertString(path, `agentPaths.${id}`);
+          if (path.trim()) {
+            kept[id] = path.trim();
+          }
+        }
+        clean.agentPaths = kept;
+      }
       if (clean.openaiCompatibleBaseUrl !== undefined) {
         assertString(clean.openaiCompatibleBaseUrl, "openaiCompatibleBaseUrl");
         const url = clean.openaiCompatibleBaseUrl.trim();
@@ -514,11 +551,19 @@ export function registerIpc(deps: IpcDependencies): void {
       if (clean.antigravityPath !== undefined) {
         (await providers.get("antigravity")).restart?.();
       }
+      if (clean.agentPaths !== undefined) {
+        for (const id of ACP_PRESET_IDS) {
+          if ((clean.agentPaths[id] ?? "") !== (before.agentPaths[id] ?? "")) {
+            (await providers.get(id)).restart?.();
+          }
+        }
+      }
       if (
         clean.acpAgents !== undefined ||
         clean.extraProviders !== undefined ||
         clean.codexPath !== undefined ||
         clean.antigravityPath !== undefined ||
+        clean.agentPaths !== undefined ||
         clean.claudeCodePath !== undefined ||
         clean.claudeCodeTelemetry !== undefined ||
         clean.reasoningModels !== undefined ||
@@ -958,6 +1003,23 @@ export function registerIpc(deps: IpcDependencies): void {
       deps.providersChanged();
     },
     flixaUsage: () => deps.flixa.usage(),
+    externalTools: async () => deps.flixa.externalTools(),
+    connectExternalTool: async (tool) => {
+      assertOneOf(tool, EXTERNAL_TOOL_IDS, "tool");
+      const version =
+        tool === "opencode"
+          ? await programVersion("opencode", (await store.getSettings()).agentPaths.opencode ?? "")
+          : null;
+      await deps.flixa.connectTool(tool, version);
+      await restartProvidersOf(tool);
+      return deps.flixa.externalTools();
+    },
+    disconnectExternalTool: async (tool) => {
+      assertOneOf(tool, EXTERNAL_TOOL_IDS, "tool");
+      await deps.flixa.disconnectTool(tool);
+      await restartProvidersOf(tool);
+      return deps.flixa.externalTools();
+    },
     agentUsage: async (provider) => {
       assertProvider(provider);
       return (await (await deps.providers.get(provider)).planUsage?.()) ?? null;

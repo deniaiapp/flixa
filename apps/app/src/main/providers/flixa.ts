@@ -1,9 +1,11 @@
+import { homedir } from "node:os";
 import {
   createClientHeaders,
   fetchDeniUsage,
   fetchFlixaModels,
   getUsageSummary,
   initiateDeviceAuth,
+  resolveFlixaBaseUrl,
   waitForDeviceAuth,
   describeDeviceAuthKeyProblem,
   usageUnitsToUsd,
@@ -27,8 +29,11 @@ import {
   type ResponsesClientConfig,
 } from "@deniai/flixa-core";
 import {
+  connectExternalTool,
   createCommandSandbox,
   createNodeToolHost,
+  disconnectExternalTool,
+  externalToolState,
   loadAgentFeatures,
   loadCustomCommands,
   runMcpCommand,
@@ -40,8 +45,11 @@ import {
 } from "@deniai/flixa-core/node";
 import {
   DEFAULT_SETTINGS,
+  EXTERNAL_TOOL_IDS,
   flixaCompactThreshold,
   type AgentCommand,
+  type ExternalToolId,
+  type ExternalToolStatus,
   type FlixaLoginEvent,
   type FlixaUsage,
   type ModelOption,
@@ -136,6 +144,49 @@ export class FlixaProvider implements Provider {
           plan: model.tier,
         };
       });
+  }
+
+  /** Whether each tool Flixa can be set up in sends its requests to Flixa now. */
+  externalTools(): ExternalToolStatus[] {
+    const baseUrl = resolveFlixaBaseUrl();
+    const home = homedir();
+    // As the tools' own guides name them: a path under the home folder starts with `~`.
+    const shown = (path: string) => (path.startsWith(home) ? `~${path.slice(home.length)}` : path);
+    return EXTERNAL_TOOL_IDS.map((tool) => {
+      const state = externalToolState(tool, { baseUrl });
+      return { ...state, files: state.files.map(shown) };
+    });
+  }
+
+  /**
+   * Writes Flixa's address and this sign-in's key into a tool's own settings. The key goes
+   * from here to the tool's files and nowhere else.
+   */
+  async connectTool(tool: ExternalToolId, opencodeVersion: string | null): Promise<void> {
+    const apiKey = await this.apiKey();
+    if (!apiKey) {
+      throw new Error("Sign in with your Deni AI account first.");
+    }
+    connectExternalTool(tool, {
+      apiKey,
+      baseUrl: resolveFlixaBaseUrl(),
+      ...(tool === "opencode"
+        ? {
+            // opencode lists only the models its settings name.
+            models: await fetchFlixaModels({ apiKey, headers: this.headers() }),
+            opencodeVersion,
+          }
+        : {}),
+    });
+  }
+
+  /** Takes Flixa out of a tool's settings; what the user set there themselves stays. */
+  async disconnectTool(tool: ExternalToolId): Promise<void> {
+    const apiKey = await this.apiKey();
+    disconnectExternalTool(tool, {
+      baseUrl: resolveFlixaBaseUrl(),
+      ...(apiKey ? { apiKey } : {}),
+    });
   }
 
   /** The account's plan and monthly usage pool; null when signed out. */

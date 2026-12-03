@@ -413,6 +413,38 @@ Run the Codex-related command flow.
 flixa codex
 ```
 
+### opencode
+
+Configure [opencode](https://opencode.ai) to use Flixa with the sign-in of `flixa login`, so
+there is no API key to create or paste.
+
+```sh
+flixa opencode
+flixa opencode --dry-run
+flixa opencode unset
+```
+
+This command updates:
+
+- opencode's global config (`~/.config/opencode/opencode.json`, or `opencode.jsonc` when that
+  is the file there is; `$XDG_CONFIG_HOME/opencode` when set): a `flixa` provider with Flixa's
+  current models. opencode 2 gets it under `providers`; opencode 1, or no opencode on PATH,
+  under `provider`, which both versions read.
+- `~/.flixa/opencode-api-key`: the key opencode sends. The config only refers to it
+  (`{file:~/.flixa/opencode-api-key}`), so the key is not in a file kept with dotfiles.
+
+Then pick a Flixa model with `/models` in opencode, or start it with
+`opencode -m flixa/<model id>`. Run the command again after `flixa login` or when Flixa
+adds models.
+
+Safety features:
+
+- Asks before replacing a `flixa` provider it did not write
+- `--dry-run` shows planned changes without writing files
+- Keeps the previous config as `*.bak`
+- Leaves a config with comments or trailing commas alone and prints the entry to add by hand
+- `unset` removes only the entry and the key file this command wrote
+
 ## Configuration and storage
 
 Flixa stores local config in:

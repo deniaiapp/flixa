@@ -363,3 +363,13 @@ describe("usage tiers", () => {
     assert.equal(getModelTokenUsageMultiplier("anthropic/claude-sonnet-5.5", "free"), 4);
   });
 });
+
+describe("image input", () => {
+  test("every model says whether it takes images, and all of today's do", () => {
+    const models = listModelDefinitions();
+    assert.ok(models.length > 0);
+    for (const model of models) {
+      assert.equal(model.images, true, model.id);
+    }
+  });
+});
