@@ -37,6 +37,8 @@ export interface DeniUsageInfo {
 
 export interface BillingRow {
   plan_id: string | null;
+  /** The amount chosen on the Max plan; null on every other plan. */
+  plan_quantity: number | null;
   status: string;
   current_period_end: Date | null;
   max_mode_enabled: boolean;
