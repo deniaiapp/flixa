@@ -12,6 +12,7 @@ export const FLIXA_ERROR_CODES = [
   "tier_restricted",
   "invalid_parameter",
   "invalid_tool",
+  "content_blocked",
   "USAGE_LIMIT_EXCEEDED",
   "rate_limit_exceeded",
   "db_error",

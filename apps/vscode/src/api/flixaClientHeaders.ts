@@ -25,6 +25,11 @@ export function getClientSignalUserMessage(code: string): string | null {
   if (code === 'invalid_key' || code === 'expired_key') {
     return 'API key is invalid or expired. Please log in again.';
   }
+  // Its own message, without the `[API Error]` prefix the agent loop retries on: the same
+  // request would be refused again.
+  if (code === 'content_blocked') {
+    return "The model provider's content filter blocked this request. Change your message or attachments and try again.";
+  }
   return null;
 }
 

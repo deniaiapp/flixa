@@ -1410,7 +1410,7 @@ router.post("/agent/chat/completions", validateAgentRequest, validateAgentAuth, 
       return c.json(
         {
           error: {
-            message: publicErrorMessage(statusCode),
+            message: publicErrorMessage(statusCode, error.code),
             type: error.type || "api_error",
             param: null,
             code: error.code || null,
@@ -1485,7 +1485,7 @@ router.post("/agent/responses", validateResponsesRequest, validateAgentAuth, asy
       return c.json(
         {
           error: {
-            message: publicErrorMessage(statusCode),
+            message: publicErrorMessage(statusCode, error.code),
             type: error.type || "api_error",
             param: null,
             code: error.code || null,

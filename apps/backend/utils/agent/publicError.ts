@@ -16,7 +16,21 @@ export interface PublicErrorBody {
 
 const IDENTIFIER_PATTERN = /^[a-z0-9_.-]{1,64}$/i;
 
-export function publicErrorMessage(status: number): string {
+/**
+ * Codes whose message says what the user has to do, which the status alone does not:
+ * `content_blocked` is Deni AI API's 400 for a request the model provider's content filter
+ * refused. The text is ours, not the provider's.
+ */
+const PUBLIC_CODE_MESSAGES = new Map<string, string>([
+  [
+    "content_blocked",
+    "The request was blocked by the model provider's content filter. Change the content and try again.",
+  ],
+]);
+
+export function publicErrorMessage(status: number, code?: unknown): string {
+  const codeMessage = typeof code === "string" ? PUBLIC_CODE_MESSAGES.get(code) : undefined;
+  if (codeMessage) return codeMessage;
   if (status === 400 || status === 422) return "Invalid request";
   if (status === 401) return "Authentication failed";
   if (status === 403) return "Permission denied";
@@ -47,7 +61,7 @@ export function publicErrorBody(
 ): PublicErrorBody {
   return {
     error: {
-      message: publicErrorMessage(status),
+      message: publicErrorMessage(status, options.code),
       type: safeIdentifier(options.type) ?? defaultErrorType(status),
       param: null,
       code: safeIdentifier(options.code),
