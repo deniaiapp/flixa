@@ -2,7 +2,8 @@ name: Update providers
 
 # Refreshes the CLI's bundled models.dev catalog every day. When it changed, bumps the CLI patch
 # version, pushes to main and pushes a cli-v* tag, which the Publish CLI workflow turns into a
-# stable release.
+# stable release. The commit and its tag go in one atomic push, so the push to main finds the
+# tag on its commit and stages no canary beside the release.
 
 on:
   schedule:

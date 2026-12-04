@@ -196,7 +196,9 @@ from the repository root: `docker build -f apps/backend/Dockerfile .`
 - `.github/workflows/ci.yml` — typecheck, lint, format check, tests, builds, VSIX package
   (no publish); the CLI also runs on Windows.
 - `publish-cli.yml` — CLI + OpenClaw plugin + Flixa Ship skill: canary on `main` pushes
-  touching them, stable on `cli-v*` tags. npm versions are staged (`npm stage publish`
+  touching them, stable on `cli-v*` tags. A push to `main` whose commit already carries a
+  `cli-v*` tag (the daily catalog refresh, or a release pushed with `git push --atomic`)
+  stages no canary. npm versions are staged (`npm stage publish`
   through trusted publishing) and go live only after a maintainer runs
   `npm stage approve <stage-id>` with 2FA; ClawHub publishes are not staged. The OpenClaw
   plugin is published without `--wait`: ClawHub runs its security checks afterwards

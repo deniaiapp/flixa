@@ -7,6 +7,11 @@ name: Publish CLI
 #   -> canary release ({version}-canary.{run_number}, npm dist-tag "canary")
 # - cli-v* tag -> stable release
 #
+# A push to main whose commit is itself a release (it already carries a cli-v* tag, as the
+# commit of the daily catalog refresh does) gets no canary: the tag's own run stages that
+# version, and a canary of the same code would only be one more thing to approve. Push a
+# release commit and its tag in one `git push --atomic` to have this apply to it.
+#
 # npm uses trusted publishing (OIDC provenance, no NPM_TOKEN secret) with staged publishing:
 # the workflow runs `npm stage publish`, so each npm version waits until a maintainer approves
 # it with 2FA (`npm stage list @deniai/flixa`, then `npm stage approve <stage-id>`). The trusted
@@ -34,13 +39,40 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  plan:
+    name: Decide what to publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Skip the canary of a commit that is a release
+        id: plan
+        shell: bash
+        run: |
+          publish=true
+          # An annotated tag is listed with the commit it points to on its `^{}` line.
+          if [ "${GITHUB_REF_TYPE}" = "branch" ] &&
+            git ls-remote --tags origin 'cli-v*' | grep -q "^${GITHUB_SHA}[[:space:]]"; then
+            publish=false
+            echo "${GITHUB_SHA} is tagged as a CLI release: its tag's run stages it, no canary."
+          fi
+          echo "publish=${publish}" >> "$GITHUB_OUTPUT"
+
   sandbox-helper:
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
     uses: ./.github/workflows/sandbox-helper.yml
     permissions:
       contents: read
 
   publish:
-    needs: sandbox-helper
+    needs: [plan, sandbox-helper]
+    if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
