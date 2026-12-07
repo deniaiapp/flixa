@@ -1,4 +1,6 @@
 import { useRef, useState } from "react";
+import { useMessages } from "../lib/i18n";
+import { chromeMessages } from "../messages/chrome";
 
 /** How much of the two panes' width the side pane may take, in percent. */
 export const MIN_SPLIT_SHARE = 25;
@@ -37,6 +39,7 @@ export function SplitHandle({
   share: number;
   onChange: (share: number) => void;
 }) {
+  const t = useMessages(chromeMessages);
   const ref = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
 
@@ -50,12 +53,12 @@ export function SplitHandle({
       ref={ref}
       role="separator"
       aria-orientation="vertical"
-      aria-label="Width of the pane to the side"
+      aria-label={t("splitWidth")}
       aria-valuemin={MIN_SPLIT_SHARE}
       aria-valuemax={MAX_SPLIT_SHARE}
       aria-valuenow={Math.round(share)}
       tabIndex={0}
-      data-tooltip={dragging ? undefined : "Drag to resize; double-click for equal widths"}
+      data-tooltip={dragging ? undefined : t("splitHint")}
       onPointerDown={(event) => {
         if (event.button !== 0) {
           return;

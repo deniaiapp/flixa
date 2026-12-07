@@ -135,6 +135,7 @@ export function applyRunEvent(message: AssistantMessage, event: RunEvent): Assis
           status: "pending_approval",
           note: event.note,
           approvalId: event.approvalId,
+          ...(event.canRemember ? { canRemember: true } : {}),
         })),
       };
     case "approval_resolved":
@@ -142,7 +143,12 @@ export function applyRunEvent(message: AssistantMessage, event: RunEvent): Assis
         ...message,
         parts: updateTool(message.parts, event.callId, (part) =>
           part.status === "pending_approval"
-            ? { ...part, status: event.approved ? "running" : "denied", approvalId: undefined }
+            ? {
+                ...part,
+                status: event.approved ? "running" : "denied",
+                approvalId: undefined,
+                canRemember: undefined,
+              }
             : part,
         ),
       };

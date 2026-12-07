@@ -1,4 +1,6 @@
 import type { NewImage } from "../../shared/types";
+import { composerMessages } from "../messages/composer";
+import { messagesFor } from "./i18n";
 
 /** Mirrors the checks in `src/main/attachments.ts`. */
 export const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
@@ -29,14 +31,15 @@ export async function readImages(
   room: number,
 ): Promise<{ images: PendingImage[]; note: string | null }> {
   const images: PendingImage[] = [];
+  const t = messagesFor(composerMessages);
   let note: string | null = null;
   for (const file of files) {
     if (!IMAGE_TYPES.includes(file.type)) {
-      note = "Only PNG, JPEG, GIF, and WebP images can be attached.";
+      note = t("imageTypes");
     } else if (file.size > MAX_IMAGE_BYTES) {
-      note = "Each image can be up to 10 MB.";
+      note = t("imageTooLarge");
     } else if (images.length >= room) {
-      note = `Attach up to ${MAX_IMAGES} images per message.`;
+      note = t("tooManyImages", { max: MAX_IMAGES });
     } else {
       images.push({
         id: crypto.randomUUID(),

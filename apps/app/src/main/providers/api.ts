@@ -1,3 +1,5 @@
+import { tm } from "../messages";
+import { approvalKey } from "./approval-key";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
@@ -155,7 +157,9 @@ function positiveNumber(value: unknown): number | undefined {
 const SPECS: Readonly<Record<ApiProviderId, ApiProviderSpec>> = {
   anthropic: {
     envKeys: ["ANTHROPIC_API_KEY"],
-    setupHint: "Add an Anthropic API key in Settings.",
+    get setupHint() {
+      return tm("anthropicSetup");
+    },
     createModel: ({ apiKey, model }) => createAnthropic({ apiKey })(model),
     fetchModels: async ({ apiKey }) =>
       parseModelList(
@@ -176,7 +180,9 @@ const SPECS: Readonly<Record<ApiProviderId, ApiProviderSpec>> = {
   },
   openai: {
     envKeys: ["OPENAI_API_KEY"],
-    setupHint: "Add an OpenAI API key in Settings.",
+    get setupHint() {
+      return tm("openaiSetup");
+    },
     createModel: ({ apiKey, model }) => createOpenAI({ apiKey }).responses(model),
     fetchModels: async ({ apiKey }) =>
       parseModelList(
@@ -196,7 +202,9 @@ const SPECS: Readonly<Record<ApiProviderId, ApiProviderSpec>> = {
   },
   google: {
     envKeys: ["GEMINI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY", "GOOGLE_API_KEY"],
-    setupHint: "Add a Google Gemini API key in Settings.",
+    get setupHint() {
+      return tm("googleSetup");
+    },
     createModel: ({ apiKey, model }) => createGoogleGenerativeAI({ apiKey })(model),
     fetchModels: async ({ apiKey }) => {
       const payload = await getJson(
@@ -233,7 +241,9 @@ const SPECS: Readonly<Record<ApiProviderId, ApiProviderSpec>> = {
   },
   openrouter: {
     envKeys: ["OPENROUTER_API_KEY"],
-    setupHint: "Add an OpenRouter API key in Settings.",
+    get setupHint() {
+      return tm("openrouterSetup");
+    },
     createModel: ({ apiKey, model }) =>
       createOpenAICompatible({
         name: "openrouter",
@@ -250,7 +260,9 @@ const SPECS: Readonly<Record<ApiProviderId, ApiProviderSpec>> = {
   "openai-compatible": {
     envKeys: [],
     keyOptional: true,
-    setupHint: "Set the server URL in Settings.",
+    get setupHint() {
+      return tm("compatibleSetup");
+    },
     createModel: ({ apiKey, baseUrl, model }) =>
       createOpenAICompatible({
         name: "openai-compatible",
@@ -354,7 +366,7 @@ export class ApiProvider implements Provider {
     if (this.base === "openai-compatible") {
       const baseUrl = (await this.baseUrl()).trim();
       return baseUrl
-        ? { state: "ready", detail: `Server: ${baseUrl}` }
+        ? { state: "ready", detail: tm("server", { url: baseUrl }) }
         : { state: "signed_out", detail: this.spec.setupHint };
     }
     return (await this.apiKey())
@@ -477,7 +489,11 @@ export class ApiProvider implements Provider {
         // A thread with a conversation is one taken up again (after a restart of the app).
         resumed: (context.state.apiMessages ?? []).length > 0,
         requestApproval: (request) =>
-          context.requestApproval(request.call.callId, request.modelReason ?? request.reason),
+          context.requestApproval(
+            request.call.callId,
+            request.modelReason ?? request.reason,
+            approvalKey(request.call.name, request.call.input),
+          ),
       }),
       project.path,
       { signal },

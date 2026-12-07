@@ -1,18 +1,23 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
+import { useMessages } from "../lib/i18n";
+import { commonMessages } from "../messages/common";
 import { CheckIcon, CopyIcon } from "./Icons";
 
 /** Copies text through the main process and shows a check for a moment. */
 export function CopyButton({
   getText,
-  label = "Copy",
+  label,
   className = "",
 }: {
   getText: () => string;
+  /** What it copies, already in the window's language; "Copy" without it. */
   label?: string;
   className?: string;
 }) {
+  const t = useMessages(commonMessages);
   const [copied, setCopied] = useState(false);
+  const name = copied ? t("copied") : (label ?? t("copy"));
 
   useEffect(() => {
     if (!copied) {
@@ -25,8 +30,8 @@ export function CopyButton({
   return (
     <button
       type="button"
-      aria-label={copied ? "Copied" : label}
-      data-tooltip={copied ? "Copied" : label}
+      aria-label={name}
+      data-tooltip={name}
       onClick={() => {
         void api.copyText(getText()).then(
           () => setCopied(true),

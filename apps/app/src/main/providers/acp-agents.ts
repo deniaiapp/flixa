@@ -1,3 +1,4 @@
+import { tm } from "../messages";
 import type { AcpPresetId, ProviderId } from "../../shared/types";
 import { describeLaunch, mergeEnv, type Launch } from "../executables";
 import { AcpProvider, launchCommand } from "./acp";
@@ -29,9 +30,12 @@ export const ACP_PRESETS: Readonly<Record<AcpPresetId, AcpPreset>> = {
     command: "opencode",
     args: ["acp"],
     env: {},
-    notFound:
-      "OpenCode (opencode) was not found. Install it from opencode.ai, or set its path below.",
-    signInHint: 'Run "opencode auth login" in a terminal, or use one of its free models.',
+    get notFound() {
+      return tm("opencodeNotFound");
+    },
+    get signInHint() {
+      return tm("opencodeSignIn");
+    },
   },
   /**
    * `grok agent stdio` is Grok Build's ACP server. `DISABLE_TELEMETRY` turns its usage
@@ -47,10 +51,13 @@ export const ACP_PRESETS: Readonly<Record<AcpPresetId, AcpPreset>> = {
       DISABLE_ERROR_REPORTING: "1",
       GROK_TELEMETRY_ENABLED: "false",
     },
-    notFound: "Grok Build (grok) was not found. Install it from x.ai/cli, or set its path below.",
+    get notFound() {
+      return tm("grokNotFound");
+    },
     authMethod: "grok.com",
-    signInHint:
-      'Sign in under Settings → Providers → Grok Build, or run "grok login" in a terminal.',
+    get signInHint() {
+      return tm("grokSignIn");
+    },
   },
   /**
    * Pi has no ACP server of its own: `pi-acp` (npm, the adapter the ACP registry lists) is
@@ -62,9 +69,12 @@ export const ACP_PRESETS: Readonly<Record<AcpPresetId, AcpPreset>> = {
     command: "pi-acp",
     args: [],
     env: { PI_TELEMETRY: "0", PI_SKIP_VERSION_CHECK: "1" },
-    notFound:
-      "Pi's ACP adapter (pi-acp) was not found. Install both with: npm install -g @earendil-works/pi-coding-agent pi-acp, or set the adapter's path below.",
-    signInHint: 'Run "pi" in a terminal and use /login, or set a provider\'s API key below.',
+    get notFound() {
+      return tm("piNotFound");
+    },
+    get signInHint() {
+      return tm("piSignIn");
+    },
   },
 };
 
@@ -112,11 +122,13 @@ export function createAcpPresetProvider(
         );
         return launch ? { ...launch, env: { ...launch.env, ...spec.env } } : null;
       },
-      found: (launch) => `Using ${describeAgentLaunch(launch)}.`,
+      found: (launch) => tm("usingProgram", { program: describeAgentLaunch(launch) }),
       notFound: () => spec.notFound,
       probe: true,
       ...(spec.authMethod ? { authMethod: spec.authMethod } : {}),
-      signInHint: spec.signInHint,
+      get signInHint() {
+        return spec.signInHint;
+      },
       onChanged: options.onChanged,
     },
     env,

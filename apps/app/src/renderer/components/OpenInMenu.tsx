@@ -7,8 +7,10 @@ import {
   type Project,
 } from "../../shared/types";
 import { api } from "../lib/api";
+import { useMessages } from "../lib/i18n";
 import { usePresence } from "../lib/use-presence";
 import { useShortcut } from "../lib/keybindings";
+import { terminalMessages } from "../messages/terminal";
 import { CheckIcon, OpenIcon } from "./Icons";
 import { iconButtonClass } from "./TopBar";
 
@@ -71,7 +73,7 @@ export async function openProjectTerminal(project: Project): Promise<void> {
 }
 
 const itemClass =
-  "flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[13px] hover:bg-hover";
+  "flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-ui-13 hover:bg-hover";
 
 /**
  * Top-bar menu: open the project in the file manager, the terminal, or an editor found on
@@ -84,6 +86,7 @@ export function OpenInMenu({
   project: Project;
   onError: (error: unknown) => void;
 }) {
+  const t = useMessages(terminalMessages);
   const [open, setOpen] = useState(false);
   const openKeys = useShortcut("openProject");
   const terminalKeys = useShortcut("openTerminal");
@@ -133,11 +136,11 @@ export function OpenInMenu({
     >
       <button
         type="button"
-        aria-label="Open project in…"
+        aria-label={t("openProjectIn")}
         aria-haspopup="menu"
         aria-expanded={open}
         data-tooltip={
-          openKeys ? `Open project in… (${openKeys} opens the last one used)` : "Open project in…"
+          openKeys ? t("openProjectInLastUsed", { keys: openKeys }) : t("openProjectIn")
         }
         onClick={() => setOpen((value) => !value)}
         className={iconButtonClass}
@@ -147,17 +150,17 @@ export function OpenInMenu({
       {mounted ? (
         <div
           role="menu"
-          aria-label="Open project in"
+          aria-label={t("openProjectInMenu")}
           inert={closing}
           className={`${closing ? "pop-out" : "pop-in"} shadow-pop absolute top-full right-0 z-50 mt-1.5 w-56 origin-top-right rounded-xl border border-line bg-canvas p-1`}
         >
           {folders.length > 1 ? (
             <div
               role="group"
-              aria-label="Folder to open"
+              aria-label={t("folderToOpen")}
               className="mb-1 border-b border-line pb-1"
             >
-              <p className="px-2.5 pt-1.5 pb-1 text-[11px] font-medium text-faint">Folder</p>
+              <p className="px-2.5 pt-1.5 pb-1 text-ui-11 font-medium text-faint">{t("folder")}</p>
               {folders.map((path, index) => (
                 <button
                   key={path}
@@ -172,7 +175,9 @@ export function OpenInMenu({
                   className={itemClass}
                 >
                   <span className="min-w-0 flex-1 truncate">{labels[index]}</span>
-                  {index === 0 ? <span className="text-[11px] text-faint">main</span> : null}
+                  {index === 0 ? (
+                    <span className="text-ui-11 text-faint">{t("mainFolder")}</span>
+                  ) : null}
                   <CheckIcon
                     className={`h-3.5 w-3.5 text-accent ${path === folder ? "" : "invisible"}`}
                   />
@@ -197,14 +202,14 @@ export function OpenInMenu({
               >
                 <span className="min-w-0 flex-1 truncate">{editor.label}</span>
                 {editor.kind === "terminal" && terminalKeys ? (
-                  <kbd className="font-sans text-[11px] text-faint">{terminalKeys}</kbd>
+                  <kbd className="font-sans text-ui-11 text-faint">{terminalKeys}</kbd>
                 ) : null}
                 {editor.id === preferred ? <CheckIcon className="h-3.5 w-3.5 text-accent" /> : null}
               </button>
             </div>
           ))}
           {editors.length === 0 ? (
-            <p className="px-2.5 py-2 text-[12px] text-faint">Looking for editors…</p>
+            <p className="px-2.5 py-2 text-ui-12 text-faint">{t("lookingForEditors")}</p>
           ) : null}
         </div>
       ) : null}

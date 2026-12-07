@@ -1,3 +1,5 @@
+import { tm } from "../messages";
+import { approvalKey, shellApprovalKey } from "./approval-key";
 import { spawn } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
@@ -11,7 +13,13 @@ import type {
 import { codexContextParts } from "./context-parts";
 import { codexUsage, currentUsage, mergeUsage } from "./usage";
 import type { RunImage } from "../attachments";
-import { describeLaunch, mergeEnv, resolveCli, type Launch } from "../executables";
+import {
+  AGENT_PRIVACY_ENV,
+  describeLaunch,
+  mergeEnv,
+  resolveCli,
+  type Launch,
+} from "../executables";
 import { RpcError, StdioRpc } from "../jsonrpc";
 import { cleanTitle, pickLightModel, TITLE_INSTRUCTIONS, titleRequest } from "../titles";
 import {
@@ -352,13 +360,18 @@ class TurnHandler implements TurnSink {
     if (method === "item/commandExecution/requestApproval") {
       const command = typeof params["command"] === "string" ? params["command"] : "";
       this.startTool(itemId, "Bash", `$ ${firstLine(command)}`);
-      const approved = await this.context.requestApproval(itemId, reason ?? `Run: ${command}`);
+      const approved = await this.context.requestApproval(
+        itemId,
+        reason ?? `Run: ${command}`,
+        shellApprovalKey(command),
+      );
       return { decision: approved ? "accept" : "decline" };
     }
     this.startTool(itemId, "Edit", "Edit files");
     const approved = await this.context.requestApproval(
       itemId,
       reason ?? "Codex wants to change files.",
+      approvalKey("Edit", {}),
     );
     return { decision: approved ? "accept" : "decline" };
   }
@@ -493,7 +506,7 @@ export class CodexProvider implements Provider {
     ];
     const child = spawn(launch.command, args, {
       stdio: ["pipe", "pipe", "pipe"],
-      env: mergeEnv(process.env, [await this.userEnv(), launch.env]),
+      env: mergeEnv(process.env, [AGENT_PRIVACY_ENV, await this.userEnv(), launch.env]),
       windowsHide: true,
     });
     this.stderr = [];
@@ -574,7 +587,7 @@ export class CodexProvider implements Provider {
     if (!launch) {
       return {
         state: "unavailable",
-        detail: "Codex was not found. Install it with npm i -g @openai/codex, or set its path.",
+        detail: tm("codexNotFound"),
       };
     }
     try {
@@ -584,17 +597,23 @@ export class CodexProvider implements Provider {
       }>("account/read", { refreshToken: false });
       const account = result.account;
       if (!account) {
-        return { state: "signed_out", detail: "Sign in with ChatGPT or an OpenAI API key." };
+        return { state: "signed_out", detail: tm("codexSignIn") };
       }
       const who =
         account.type === "chatgpt"
           ? `ChatGPT${account.planType ? ` (${account.planType})` : ""}${account.email ? ` · ${account.email}` : ""}`
           : account.type === "apiKey"
-            ? "OpenAI API key"
+            ? tm("codexApiKey")
             : account.type;
-      return { state: "ready", detail: `Signed in with ${who}. Using ${describeLaunch(launch)}.` };
+      return {
+        state: "ready",
+        detail: tm("codexReady", { who, program: describeLaunch(launch) }),
+      };
     } catch (error) {
-      return { state: "unavailable", detail: `Codex did not start: ${errorMessage(error)}` };
+      return {
+        state: "unavailable",
+        detail: tm("codexDidNotStart", { error: errorMessage(error) }),
+      };
     }
   }
 

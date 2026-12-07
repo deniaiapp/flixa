@@ -1,13 +1,21 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import type { GitStatus } from "../../shared/types";
 import { api } from "../lib/api";
+import { useMessages } from "../lib/i18n";
 import { shortcutSuffix, useShortcut } from "../lib/keybindings";
+import { diffMessages } from "../messages/diff";
+import { gitMessages } from "../messages/git";
 import { BranchIcon, DiffIcon, PullRequestIcon } from "./Icons";
 import { Picker } from "./Picker";
 
 /** Git state of the project in view, shared by the top bar, the transcript, and the diff panel. */
 export interface GitUi {
   projectId: string | undefined;
+  /**
+   * The thread whose worktree this is about, when the thread in view has one; without it,
+   * the project's own folder.
+   */
+  threadId?: string;
   /** Null until loaded. */
   status: GitStatus | null;
   /** Reload the status and the open diff. */
@@ -40,6 +48,7 @@ export const GitContext = createContext<GitUi>({
 /** Switches the project's branch. Shows the commit state on a detached HEAD. */
 export function BranchPicker() {
   const git = useContext(GitContext);
+  const t = useMessages(gitMessages);
   const [branches, setBranches] = useState<string[]>([]);
   const projectId = git.projectId;
   const current = git.status?.branch ?? null;
@@ -49,7 +58,7 @@ export function BranchPicker() {
       return;
     }
     let cancelled = false;
-    api.gitBranches(projectId).then(
+    api.gitBranches(projectId, git.threadId).then(
       (list) => {
         if (!cancelled) setBranches(list);
       },
@@ -58,7 +67,7 @@ export function BranchPicker() {
     return () => {
       cancelled = true;
     };
-  }, [projectId, git.status?.isRepo, current]);
+  }, [projectId, git.threadId, git.status?.isRepo, current]);
 
   if (!projectId || !git.status?.isRepo) {
     return null;
@@ -66,16 +75,18 @@ export function BranchPicker() {
   const names = current && !branches.includes(current) ? [current, ...branches] : branches;
   return (
     <Picker
-      label="Branch"
+      label={t("branch")}
       icon={<BranchIcon className="h-3.5 w-3.5" />}
       value={current ?? ""}
-      display={current ?? "Detached HEAD"}
+      display={current ?? t("detachedHead")}
       options={names.map((name) => ({ value: name, label: name }))}
       onChange={(branch) => {
-        api.gitCheckout(projectId, branch, false).then(git.refresh, (error: unknown) => {
-          git.onError(error);
-          git.refresh();
-        });
+        api
+          .gitCheckout(projectId, branch, false, git.threadId)
+          .then(git.refresh, (error: unknown) => {
+            git.onError(error);
+            git.refresh();
+          });
       }}
     />
   );
@@ -84,30 +95,37 @@ export function BranchPicker() {
 /** Top-bar git controls: the branch, and the button that opens the diff panel. */
 export function GitControls() {
   const git = useContext(GitContext);
+  const t = useMessages(gitMessages);
+  const tDiff = useMessages(diffMessages);
   const diffKeys = useShortcut("toggleDiff");
   if (!git.status?.isRepo) {
     return null;
   }
   const changed = git.status.files.length;
+  const changesLabel = t(git.panelOpen ? "hideChanges" : "showChanges");
   return (
-    <div className="no-drag flex shrink-0 items-center gap-0.5">
-      <BranchPicker />
+    // In a narrow pane a long branch name (a worktree's) is cut short, so the title keeps room.
+    <div className="no-drag flex shrink-0 items-center gap-0.5 @max-[40rem]/topbar:[&_.truncate]:max-w-24 @max-[26rem]/topbar:[&_.truncate]:max-w-12">
+      {/* A paired device reads the changes; branches and pull requests stay on the computer. */}
+      <span className="remote-hidden contents">
+        <BranchPicker />
+      </span>
       <button
         type="button"
-        aria-label="Show pull requests"
-        data-tooltip="Pull requests"
+        aria-label={tDiff("showPullRequests")}
+        data-tooltip={tDiff("pullRequests")}
         onClick={git.showPullRequests}
-        className="flex h-7 shrink-0 items-center rounded-md px-2 text-dim hover:bg-hover hover:text-fg"
+        className="remote-hidden flex h-7 shrink-0 items-center rounded-md px-2 text-dim hover:bg-hover hover:text-fg"
       >
         <PullRequestIcon className="h-3.5 w-3.5" />
       </button>
       <button
         type="button"
-        aria-label={git.panelOpen ? "Hide changes" : "Show changes"}
+        aria-label={changesLabel}
         aria-pressed={git.panelOpen}
-        data-tooltip={`${git.panelOpen ? "Hide" : "Show"} changes${shortcutSuffix(diffKeys)}`}
+        data-tooltip={`${changesLabel}${shortcutSuffix(diffKeys)}`}
         onClick={git.togglePanel}
-        className={`flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[12px] hover:bg-hover hover:text-fg ${
+        className={`flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-ui-12 hover:bg-hover hover:text-fg ${
           git.panelOpen ? "bg-hover text-fg" : "text-dim"
         }`}
       >

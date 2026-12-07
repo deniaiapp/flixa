@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { LANGUAGES, LOCALE_NAMES } from "../../shared/i18n";
 import type { AppInfo } from "../../shared/ipc";
 import {
   ACP_PRESET_IDS,
@@ -15,6 +24,10 @@ import {
   effortKey,
   isAcpPresetId,
   isApiProviderId,
+  CHAT_FONT_SIZES,
+  TEXT_SCALES,
+  DEFAULT_SETTINGS,
+  CODE_FONT_SIZES,
   isBuiltinProviderId,
   isRepeatableProviderId,
   nextExtraProviderId,
@@ -40,7 +53,8 @@ import { api, describeError } from "../lib/api";
 import { splitArgs } from "../lib/args";
 import { formatEnv, parseEnv } from "../lib/env";
 import { formatTokens } from "../lib/format";
-import { shortcutSuffix, useShortcut } from "../lib/keybindings";
+import { useMessages } from "../lib/i18n";
+import { useShortcut } from "../lib/keybindings";
 import { MOD_KEY } from "../lib/platform";
 import {
   isSettingsTabId,
@@ -49,12 +63,21 @@ import {
   type SettingsTabId,
 } from "../lib/settings";
 import { usePresence } from "../lib/use-presence";
+import { licensesMessages } from "../messages/licenses";
+import { modelsMessages } from "../messages/models";
+import { settingsMessages, type SettingsMessageKey } from "../messages/settings";
+import {
+  settingsAgentsMessages,
+  settingsProvidersMessages,
+  type SettingsAgentsMessageKey,
+} from "../messages/settings-providers";
 import { ApprovalSelect, ModelSelect, useModels } from "./Controls";
 import { EffortSelect } from "./EffortSelect";
 import {
   AlertIcon,
   BranchIcon,
   ChatIcon,
+  DevicesIcon,
   InfoIcon,
   KeyboardIcon,
   PlugIcon,
@@ -67,7 +90,10 @@ import { InstallAgent } from "./InstallAgent";
 import { KeybindingsPanel } from "./KeybindingsPanel";
 import { LicensesPanel, loadLicenses } from "./LicensesPanel";
 import { Picker } from "./Picker";
+import { FontPicker } from "./FontPicker";
+import { scrollParent } from "../lib/scroll-parent";
 import { ProviderLogo } from "./ProviderLogo";
+import { RemoteAccessPanel } from "./RemoteAccessPanel";
 import { TopBar } from "./TopBar";
 import { UpdateCheckRow } from "./UpdateCheckRow";
 import { describeUsage, UsageBar, UsageLegend, useFlixaUsage } from "./UsageMeter";
@@ -81,48 +107,58 @@ const TAB_ICONS: Record<SettingsTabId, (props: { className?: string }) => ReactN
   keyboard: KeyboardIcon,
   git: BranchIcon,
   providers: PlugIcon,
+  remote: DevicesIcon,
   licenses: ScaleIcon,
   about: InfoIcon,
 };
 
 const buttonClass =
-  "h-8 shrink-0 rounded-lg border border-line-strong px-3 text-[13px] hover:bg-hover disabled:opacity-50";
+  "h-8 shrink-0 rounded-lg border border-line-strong px-3 text-ui-13 hover:bg-hover disabled:opacity-50";
 const primaryClass =
-  "h-8 shrink-0 rounded-lg bg-accent px-3 text-[13px] font-medium text-white hover:bg-accent-strong disabled:opacity-50";
+  "h-8 shrink-0 rounded-lg bg-accent px-3 text-ui-13 font-medium text-white hover:bg-accent-strong disabled:opacity-50";
 const inputClass =
-  "h-8 min-w-0 flex-1 rounded-lg border border-line bg-canvas px-3 text-[13px] placeholder:text-faint focus:border-line-strong";
+  "h-8 min-w-0 flex-1 rounded-lg border border-line bg-canvas px-3 text-ui-13 placeholder:text-faint focus:border-line-strong";
 
-const THEMES: Array<{ value: Settings["theme"]; label: string }> = [
-  { value: "system", label: "System" },
-  { value: "light", label: "Light" },
-  { value: "dark", label: "Dark" },
+/** Keys of `settingsMessages`, translated where the choices are shown. */
+const THEMES: Array<{ value: Settings["theme"]; label: SettingsMessageKey }> = [
+  { value: "system", label: "themeSystem" },
+  { value: "light", label: "themeLight" },
+  { value: "dark", label: "themeDark" },
 ];
 
+/** Names of keys: the same in every language. */
 const SEND_LABELS: Record<SendShortcut, string> = {
   enter: "Enter",
   "mod-enter": `${MOD_KEY}+Enter`,
 };
 
-const WIDTH_LABELS: Record<ChatWidth, string> = {
-  narrow: "Narrow",
-  normal: "Normal",
-  wide: "Wide",
+const WIDTH_LABELS: Record<ChatWidth, SettingsMessageKey> = {
+  narrow: "widthNarrow",
+  normal: "widthNormal",
+  wide: "widthWide",
 };
 
 function StatusBadge({ status }: { status: ProviderStatus | undefined }) {
+  const t = useMessages(settingsMessages);
   if (!status) {
     return null;
   }
   const ready = status.state === "ready";
   return (
     <span
-      className={`rounded-full px-2 py-0.5 text-[11px] ${
+      className={`rounded-full px-2 py-0.5 text-ui-11 ${
         ready
           ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
           : "bg-amber-500/10 text-amber-600 dark:text-amber-400"
       }`}
     >
-      {ready ? "Ready" : status.state === "signed_out" ? "Not set up" : "Unavailable"}
+      {t(
+        ready
+          ? "statusReady"
+          : status.state === "signed_out"
+            ? "statusNotSetUp"
+            : "statusUnavailable",
+      )}
     </span>
   );
 }
@@ -136,16 +172,16 @@ function Section(props: {
   return (
     <section className="rounded-xl border border-line bg-raised p-5">
       <div className="mb-1.5 flex items-center gap-2">
-        <h2 className="text-[14px] font-semibold">{props.title}</h2>
+        <h2 className="text-ui-14 font-semibold">{props.title}</h2>
         <StatusBadge status={props.status} />
       </div>
       {props.description ? (
-        <p className="mb-3 text-[13px] leading-relaxed text-dim">{props.description}</p>
+        <p className="mb-3 text-ui-13 leading-relaxed text-dim">{props.description}</p>
       ) : null}
       {props.status?.detail ? (
-        <p className="mb-3 text-[12px] text-dim">{props.status.detail}</p>
+        <p className="mb-3 text-ui-12 text-dim">{props.status.detail}</p>
       ) : null}
-      <div className="flex flex-col gap-3 text-[13px]">{props.children}</div>
+      <div className="flex flex-col gap-3 text-ui-13">{props.children}</div>
     </section>
   );
 }
@@ -159,7 +195,7 @@ function Row(props: { label: string; hint?: ReactNode; labelId?: string; childre
           {props.label}
         </span>
         {props.hint ? (
-          <span className="mt-0.5 block text-[12px] leading-snug text-dim">{props.hint}</span>
+          <span className="mt-0.5 block text-ui-12 leading-snug text-dim">{props.hint}</span>
         ) : null}
       </span>
       <span className="flex shrink-0 items-center">{props.children}</span>
@@ -221,7 +257,7 @@ function Choice<T extends string | number>(props: {
             role="radio"
             aria-checked={props.value === option.value}
             onClick={() => props.onChange(option.value)}
-            className={`h-7 rounded-md px-3 text-[12px] ${
+            className={`h-7 rounded-md px-3 text-ui-12 ${
               props.value === option.value
                 ? "bg-hover font-medium text-fg"
                 : "text-dim hover:text-fg"
@@ -236,6 +272,7 @@ function Choice<T extends string | number>(props: {
 }
 
 function PathForm(props: { value: string; placeholder: string; onSave: (value: string) => void }) {
+  const t = useMessages(settingsMessages);
   const [value, setValue] = useState(props.value);
   return (
     <form
@@ -252,7 +289,7 @@ function PathForm(props: { value: string; placeholder: string; onSave: (value: s
         className={inputClass}
       />
       <button type="submit" className={buttonClass}>
-        Save
+        {t("save")}
       </button>
     </form>
   );
@@ -271,6 +308,8 @@ function EnvEditor(props: {
   onError: (error: unknown) => void;
 }) {
   const { provider, onError } = props;
+  const t = useMessages(settingsMessages);
+  const ta = useMessages(settingsAgentsMessages);
   const id = useId();
   /** What is saved, and what the box holds; both null until the saved ones are read. */
   const [saved, setSaved] = useState<string | null>(null);
@@ -309,11 +348,11 @@ function EnvEditor(props: {
       }}
     >
       <label htmlFor={id} className="min-w-0">
-        <span className="block">Environment variables</span>
-        <span className="mt-0.5 block text-[12px] leading-snug text-dim">
-          One NAME=value per line, set for the processes this provider starts, over the app's own
-          environment. Encrypted with your system keychain. Saving ends the provider's running
-          sessions. {props.note}
+        <span className="block">{ta("envTitle")}</span>
+        <span className="mt-0.5 block text-ui-12 leading-snug text-dim">
+          {props.note
+            ? ta("envHintNote", { hint: ta("envHint"), note: props.note })
+            : ta("envHint")}
         </span>
       </label>
       <div className="flex items-start gap-2">
@@ -329,13 +368,13 @@ function EnvEditor(props: {
             setText(event.target.value);
             setProblem(null);
           }}
-          className="min-w-0 flex-1 resize-y rounded-lg border border-line bg-canvas px-3 py-1.5 font-mono text-[12px] leading-relaxed placeholder:text-faint focus:border-line-strong"
+          className="min-w-0 flex-1 resize-y rounded-lg border border-line bg-canvas px-3 py-1.5 font-mono text-ui-12 leading-relaxed placeholder:text-faint focus:border-line-strong"
         />
         <button type="submit" className={buttonClass} disabled={text === null || text === saved}>
-          Save
+          {t("save")}
         </button>
       </div>
-      {problem ? <p className="text-[12px] text-red-600 dark:text-red-400">{problem}</p> : null}
+      {problem ? <p className="text-ui-12 text-red-600 dark:text-red-400">{problem}</p> : null}
     </form>
   );
 }
@@ -350,16 +389,13 @@ function CodexSection(props: {
   onError: (error: unknown) => void;
 }) {
   const { provider, status, onError } = props;
+  const ta = useMessages(settingsAgentsMessages);
   const [login, setLogin] = useState<{ waiting: boolean; error: string | null }>({
     waiting: false,
     error: null,
   });
   return (
-    <Section
-      title={props.title}
-      status={status}
-      description="Runs OpenAI's Codex CLI with its own sign-in: your ChatGPT plan or an OpenAI API key. Codex's usage analytics and feedback uploads are turned off for sessions started here."
-    >
+    <Section title={props.title} status={status} description={ta("codexDescription")}>
       <div className="flex flex-wrap gap-2">
         {status?.state === "ready" ? (
           <button
@@ -367,7 +403,7 @@ function CodexSection(props: {
             className={buttonClass}
             onClick={() => void api.signOutCodex(provider).catch(onError)}
           >
-            Sign out of Codex
+            {ta("signOutCodex")}
           </button>
         ) : status?.state === "signed_out" ? (
           <button
@@ -382,20 +418,20 @@ function CodexSection(props: {
               );
             }}
           >
-            {login.waiting ? "Waiting for the browser…" : "Sign in with ChatGPT"}
+            {ta(login.waiting ? "waitingForBrowser" : "signInChatGpt")}
           </button>
         ) : null}
       </div>
       {login.error ? <p className="text-red-600 dark:text-red-400">{login.error}</p> : null}
       <PathForm
         value={props.path}
-        placeholder="Path to codex (empty = auto-detect)"
+        placeholder={ta("pathPlaceholder", { program: "codex" })}
         onSave={props.onPath}
       />
       <EnvEditor
         provider={provider}
         example="CODEX_HOME=/path/to/another/.codex"
-        note="CODEX_HOME points Codex at another folder for its sign-in and configuration."
+        note={ta("codexEnvNote")}
         onError={onError}
       />
     </Section>
@@ -415,28 +451,19 @@ function AntigravitySection(props: {
   onError: (error: unknown) => void;
 }) {
   const { provider, status, onError } = props;
+  const ta = useMessages(settingsAgentsMessages);
   const [login, setLogin] = useState<{ waiting: boolean; error: string | null }>({
     waiting: false,
     error: null,
   });
   return (
-    <Section
-      title={props.title}
-      status={status}
-      description="Runs Google Antigravity through its CLI (agy acp) with its own sign-in: your Google account, or a Gemini API key in its environment. Antigravity's telemetry is turned off for sessions started here. It lists its Gemini models; pick one and a thinking level under the message box."
-    >
+    <Section title={props.title} status={status} description={ta("antigravityDescription")}>
       <div
         role="note"
-        className="flex gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/8 px-3 py-2.5 text-[13px]"
+        className="flex gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/8 px-3 py-2.5 text-ui-13"
       >
         <AlertIcon className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
-        <p className="leading-relaxed">
-          Google can suspend a Google account whose Antigravity sign-in is used from software other
-          than its own. Google staff have said that an app like this one, where you write every
-          message yourself, may use agy acp, but its terms do not say so, and Flixa App cannot
-          promise how Google will treat your account. A Gemini API key (GEMINI_API_KEY below) signs
-          Antigravity in without your Google account.
-        </p>
+        <p className="leading-relaxed">{ta("antigravityWarning")}</p>
       </div>
       {status?.state === "signed_out" ? (
         <div className="flex flex-wrap gap-2">
@@ -452,26 +479,27 @@ function AntigravitySection(props: {
               );
             }}
           >
-            {login.waiting ? "Waiting for the browser…" : "Sign in with Google"}
+            {ta(login.waiting ? "waitingForBrowser" : "signInGoogle")}
           </button>
         </div>
       ) : null}
       {login.error ? <p className="text-red-600 dark:text-red-400">{login.error}</p> : null}
       <PathForm
         value={props.path}
-        placeholder="Path to agy (empty = auto-detect)"
+        placeholder={ta("pathPlaceholder", { program: "agy" })}
         onSave={props.onPath}
       />
       <EnvEditor
         provider={provider}
         example="GEMINI_API_KEY=your-key"
-        note="GEMINI_API_KEY signs Antigravity in with a Gemini API key instead of a Google account."
+        note={ta("antigravityEnvNote")}
         onError={onError}
       />
     </Section>
   );
 }
 
+/** Names of products: the same in every language. */
 const EXTERNAL_TOOL_LABELS: Readonly<Record<ExternalToolId, string>> = {
   "claude-code": "Claude Code",
   codex: "Codex",
@@ -488,6 +516,8 @@ function ExternalToolsSection(props: {
   /** Changes when a provider's state may have. */
   version: unknown;
 }) {
+  const t = useMessages(settingsMessages);
+  const tp = useMessages(settingsProvidersMessages);
   const [tools, setTools] = useState<ExternalToolStatus[]>([]);
   const [busy, setBusy] = useState<ExternalToolId | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -513,20 +543,14 @@ function ExternalToolsSection(props: {
   };
 
   return (
-    <Section
-      title="Use Flixa in other tools"
-      description="Point Claude Code, Codex or OpenCode at Flixa with this sign-in, so they run on your Deni AI plan in a terminal too. Flixa's address and key are written into the tool's own settings in place of the provider it uses now; each file that is replaced is kept beside it as a .bak copy."
-    >
+    <Section title={tp("externalTools")} description={tp("externalToolsDescription")}>
       {tools.map(({ tool, connected, files }) => (
         <Row
           key={tool}
           label={EXTERNAL_TOOL_LABELS[tool]}
-          hint={
-            <>
-              {connected ? "Set up: it sends its requests to Flixa. " : "Not set up. "}
-              <span className="break-all">{files.join(", ")}</span>
-            </>
-          }
+          hint={tp.rich(connected ? "toolConnected" : "toolNotConnected", {
+            files: <span className="break-all">{files.join(", ")}</span>,
+          })}
         >
           {connected ? (
             <button
@@ -535,7 +559,7 @@ function ExternalToolsSection(props: {
               disabled={busy !== null}
               onClick={() => change(tool, false)}
             >
-              Remove
+              {t("remove")}
             </button>
           ) : (
             <button
@@ -544,56 +568,53 @@ function ExternalToolsSection(props: {
               disabled={busy !== null || !props.signedIn}
               onClick={() => change(tool, true)}
             >
-              {busy === tool ? "Setting up…" : "Set up"}
+              {tp(busy === tool ? "settingUp" : "setUp")}
             </button>
           )}
         </Row>
       ))}
-      {props.signedIn ? null : (
-        <p className="text-[12px] text-dim">Sign in above to set a tool up.</p>
-      )}
+      {props.signedIn ? null : <p className="text-ui-12 text-dim">{tp("signInForTools")}</p>}
       {problem ? <p className="text-red-600 dark:text-red-400">{problem}</p> : null}
     </Section>
   );
 }
 
-/** What Settings says about each agent built in through its ACP server. */
+/**
+ * What Settings says about each agent built in through its ACP server. The texts are keys
+ * of `settingsAgentsMessages`, translated where they are shown.
+ */
 const ACP_PRESET_COPY: Readonly<
   Record<
     AcpPresetId,
     {
-      description: string;
+      description: SettingsAgentsMessageKey;
       /** The program whose path can be set. */
       program: string;
       envExample: string;
-      envNote: string;
+      envNote: SettingsAgentsMessageKey;
       /** The button of a sign-in the app can start; without one the agent's own command does it. */
-      signIn?: string;
+      signIn?: SettingsAgentsMessageKey;
     }
   >
 > = {
   opencode: {
-    description:
-      "Runs OpenCode through its ACP server (opencode acp), with the providers and sign-ins you set up in OpenCode. It lists its models; pick one under the message box.",
+    description: "opencodeDescription",
     program: "opencode",
     envExample: "ANTHROPIC_API_KEY=your-key",
-    envNote:
-      "OpenCode reads a provider's API key from its environment, beside the sign-ins of opencode auth login.",
+    envNote: "opencodeEnvNote",
   },
   grok: {
-    description:
-      "Runs xAI's Grok Build through its ACP server (grok agent stdio) with its own sign-in: your Grok account, or an xAI API key in its environment. Grok Build's usage metrics, analytics and crash reports are turned off for sessions started here.",
+    description: "grokDescription",
     program: "grok",
     envExample: "XAI_API_KEY=your-key",
-    envNote: "XAI_API_KEY signs Grok Build in with an xAI API key instead of a Grok account.",
-    signIn: "Sign in with Grok",
+    envNote: "grokEnvNote",
+    signIn: "signInGrok",
   },
   pi: {
-    description:
-      "Runs Pi through pi-acp, its ACP adapter, with the providers and keys you set up in Pi. Pi does not ask before it runs a tool, so a thread's approval mode does not apply to it. Pi's install ping and version check are turned off for sessions started here.",
+    description: "piDescription",
     program: "pi-acp",
     envExample: "PI_ACP_PI_COMMAND=/path/to/pi",
-    envNote: "PI_ACP_PI_COMMAND tells the adapter where Pi is when it is not on PATH.",
+    envNote: "piEnvNote",
   },
 };
 
@@ -611,13 +632,14 @@ function AcpPresetSection(props: {
   onError: (error: unknown) => void;
 }) {
   const { provider, status, onError } = props;
+  const ta = useMessages(settingsAgentsMessages);
   const copy = ACP_PRESET_COPY[props.preset];
   const [login, setLogin] = useState<{ waiting: boolean; error: string | null }>({
     waiting: false,
     error: null,
   });
   return (
-    <Section title={props.title} status={status} description={copy.description}>
+    <Section title={props.title} status={status} description={ta(copy.description)}>
       {copy.signIn && status?.state === "signed_out" ? (
         <div className="flex flex-wrap gap-2">
           <button
@@ -632,20 +654,20 @@ function AcpPresetSection(props: {
               );
             }}
           >
-            {login.waiting ? "Waiting for the browser…" : copy.signIn}
+            {ta(login.waiting ? "waitingForBrowser" : copy.signIn)}
           </button>
         </div>
       ) : null}
       {login.error ? <p className="text-red-600 dark:text-red-400">{login.error}</p> : null}
       <PathForm
         value={props.path}
-        placeholder={`Path to ${copy.program} (empty = auto-detect)`}
+        placeholder={ta("pathPlaceholder", { program: copy.program })}
         onSave={props.onPath}
       />
       <EnvEditor
         provider={provider}
         example={copy.envExample}
-        note={copy.envNote}
+        note={ta(copy.envNote)}
         onError={onError}
       />
     </Section>
@@ -665,12 +687,9 @@ function ClaudeCodeSection(props: {
 }) {
   /** The warning shown before Flixa's tools are turned on. */
   const [warning, setWarning] = useState(false);
+  const ta = useMessages(settingsAgentsMessages);
   return (
-    <Section
-      title={props.title}
-      status={props.status}
-      description="Runs Claude Code with its own sign-in. Claude Code's telemetry and error reporting are turned off for sessions started here, unless you allow telemetry below."
-    >
+    <Section title={props.title} status={props.status} description={ta("claudeDescription")}>
       <InstallAgent
         provider={props.provider}
         label="Claude Code"
@@ -679,22 +698,22 @@ function ClaudeCodeSection(props: {
       />
       <PathForm
         value={props.path}
-        placeholder="Path to claude (empty = auto-detect)"
+        placeholder={ta("pathPlaceholder", { program: "claude" })}
         onSave={props.onPath}
       />
       <EnvEditor
         provider={props.provider}
         example="CLAUDE_CONFIG_DIR=/path/to/another/.claude"
-        note="CLAUDE_CONFIG_DIR points Claude Code at another folder for its sign-in and settings. The telemetry switches below stay as they are set here."
+        note={ta("claudeEnvNote")}
         onError={props.onError}
       />
       <Choice
-        label="Tools and rules"
-        hint="Claude Code's own tools and settings, or Flixa's tools and approval rules on your Claude Code sign-in. Flixa's may put your Claude account at risk."
+        label={ta("toolsAndRules")}
+        hint={ta("toolsAndRulesHint")}
         value={props.settings.claudeCodeHarness}
         options={[
-          { value: "claude-code", label: "Claude Code's" },
-          { value: "flixa", label: "Flixa's" },
+          { value: "claude-code", label: ta("harnessClaudeCode") },
+          { value: "flixa", label: ta("harnessFlixa") },
         ]}
         onChange={(claudeCodeHarness) => {
           // Flixa's is turned on only past a warning; going back needs none.
@@ -707,27 +726,18 @@ function ClaudeCodeSection(props: {
       />
       {warning ? (
         <ConfirmDialog
-          title="Use Flixa's tools with Claude Code?"
-          confirmLabel="Use Flixa's tools"
+          title={ta("harnessWarningTitle")}
+          confirmLabel={ta("harnessConfirm")}
           onClose={() => setWarning(false)}
           onConfirm={() => props.onSettings({ claudeCodeHarness: "flixa" })}
         >
-          <span className="block">
-            Your Claude account may be restricted or suspended for this. Anthropic does not let
-            other apps offer Claude subscription sign-in or its usage limits for agents of their
-            own, including ones built on the Claude Agent SDK, and says it may enforce that without
-            notice. With Flixa's tools, a session is Flixa's agent running on your Claude Code
-            sign-in.
-          </span>
-          <span className="mt-2 block">
-            Flixa App has no approval from Anthropic for this. To use Claude models with Flixa's
-            tools at no such risk, add an Anthropic API key under Providers instead.
-          </span>
+          <span className="block">{ta("harnessWarningAccount")}</span>
+          <span className="mt-2 block">{ta("harnessWarningApproval")}</span>
         </ConfirmDialog>
       ) : null}
       <Toggle
-        label="Allow Claude Code telemetry"
-        hint="Off by default, and one setting for every Claude Code provider. With it on, Claude Code may send its own usage data and other non-essential traffic to Anthropic, and lists its older models too. Error reporting stays off. Flixa App itself still collects nothing."
+        label={ta("allowClaudeTelemetry")}
+        hint={ta("allowClaudeTelemetryHint")}
         checked={props.settings.claudeCodeTelemetry}
         onChange={(claudeCodeTelemetry) => props.onSettings({ claudeCodeTelemetry })}
       />
@@ -735,18 +745,15 @@ function ClaudeCodeSection(props: {
   );
 }
 
-const API_NOTE =
-  "API-key providers run Flixa's own tools and approval rules with the model you pick. Keys are encrypted with your system keychain.";
+type ProvidersMessageKey = keyof typeof settingsProvidersMessages.en;
 
-const API_DESCRIPTIONS: Record<ApiProviderId, string> = {
-  anthropic: "Claude models with your Anthropic API key. Sent only to api.anthropic.com.",
-  openai:
-    "OpenAI models with your API key (billed to the API, not ChatGPT). Sent only to api.openai.com.",
-  google:
-    "Gemini models with your Google AI Studio key. Sent only to generativelanguage.googleapis.com.",
-  openrouter: "Hundreds of models through one OpenRouter key. Sent only to openrouter.ai.",
-  "openai-compatible":
-    "Any server with an OpenAI-style API: Ollama, LM Studio, vLLM, Groq, DeepSeek, and more. The key is optional.",
+/** Keys of `settingsProvidersMessages`, translated where the page is shown. */
+const API_DESCRIPTIONS: Record<ApiProviderId, ProvidersMessageKey> = {
+  anthropic: "apiAnthropic",
+  openai: "apiOpenai",
+  google: "apiGoogle",
+  openrouter: "apiOpenrouter",
+  "openai-compatible": "apiOpenaiCompatible",
 };
 
 function ApiKeySection(props: {
@@ -762,6 +769,8 @@ function ApiKeySection(props: {
   onError: (error: unknown) => void;
 }) {
   const [key, setKey] = useState("");
+  const t = useMessages(settingsMessages);
+  const tp = useMessages(settingsProvidersMessages);
   const { provider } = props;
   const compatible = props.base === "openai-compatible";
   const hasKey = props.status?.state === "ready" && !compatible;
@@ -769,7 +778,7 @@ function ApiKeySection(props: {
     <Section
       title={props.title}
       status={props.status?.state === "signed_out" ? { state: "signed_out" } : props.status}
-      description={API_DESCRIPTIONS[props.base]}
+      description={tp(API_DESCRIPTIONS[props.base])}
     >
       {compatible ? (
         <PathForm
@@ -790,13 +799,13 @@ function ApiKeySection(props: {
         <input
           type="password"
           autoComplete="off"
-          placeholder={hasKey ? "Replace key" : compatible ? "API key (optional)" : "API key"}
+          placeholder={tp(hasKey ? "replaceKey" : compatible ? "apiKeyOptional" : "apiKey")}
           value={key}
           onChange={(event) => setKey(event.target.value)}
           className={inputClass}
         />
         <button type="submit" className={primaryClass} disabled={!key.trim()}>
-          Save
+          {t("save")}
         </button>
         {hasKey || compatible ? (
           <button
@@ -804,7 +813,7 @@ function ApiKeySection(props: {
             className={buttonClass}
             onClick={() => void api.clearApiKey(provider).catch(props.onError)}
           >
-            Remove key
+            {tp("removeKey")}
           </button>
         ) : null}
       </form>
@@ -818,6 +827,8 @@ function AcpAgents(props: {
   onChange: (agents: AcpAgentConfig[]) => void;
   onError: (error: unknown) => void;
 }) {
+  const t = useMessages(settingsMessages);
+  const tp = useMessages(settingsProvidersMessages);
   const [name, setName] = useState("");
   const [command, setCommand] = useState("");
   const [args, setArgs] = useState("");
@@ -848,10 +859,7 @@ function AcpAgents(props: {
   };
 
   return (
-    <Section
-      title="ACP agents"
-      description="Add any agent that speaks the Agent Client Protocol over stdio, such as Gemini CLI in its ACP mode. The agent signs in and runs tools on its own; file reads and writes it asks the app for stay inside the project."
-    >
+    <Section title={tp("acpAgents")} description={tp("acpDescription")}>
       {props.agents.length > 0 ? (
         <ul className="flex flex-col gap-2">
           {props.agents.map((agent) => (
@@ -880,7 +888,7 @@ function AcpAgents(props: {
                       >
                         <input
                           autoFocus
-                          aria-label="Name"
+                          aria-label={t("name")}
                           maxLength={MAX_PROVIDER_NAME_LENGTH}
                           value={renaming.name}
                           onChange={(event) =>
@@ -894,7 +902,7 @@ function AcpAgents(props: {
                           className={inputClass}
                         />
                         <button type="submit" className={buttonClass}>
-                          Save
+                          {t("save")}
                         </button>
                       </form>
                     ) : (
@@ -904,7 +912,7 @@ function AcpAgents(props: {
                       </>
                     )}
                   </div>
-                  <code className="block truncate font-mono text-[12px] text-dim">
+                  <code className="block truncate font-mono text-ui-12 text-dim">
                     {[agent.command, ...agent.args].join(" ")}
                   </code>
                 </div>
@@ -914,7 +922,7 @@ function AcpAgents(props: {
                     className={buttonClass}
                     onClick={() => setRenaming({ id: agent.id, name: agent.name })}
                   >
-                    Rename
+                    {t("rename")}
                   </button>
                 )}
                 <button
@@ -923,7 +931,7 @@ function AcpAgents(props: {
                   aria-expanded={envOf === agent.id}
                   onClick={() => setEnvOf(envOf === agent.id ? null : agent.id)}
                 >
-                  Environment
+                  {tp("environment")}
                 </button>
                 <button
                   type="button"
@@ -932,7 +940,7 @@ function AcpAgents(props: {
                     props.onChange(props.agents.filter((item) => item.id !== agent.id))
                   }
                 >
-                  Remove
+                  {t("remove")}
                 </button>
               </div>
               {envOf === agent.id ? (
@@ -956,28 +964,28 @@ function AcpAgents(props: {
         }}
       >
         <input
-          aria-label="Agent name"
-          placeholder="Name (e.g. Gemini CLI)"
+          aria-label={tp("agentName")}
+          placeholder={tp("agentNamePlaceholder")}
           value={name}
           onChange={(event) => setName(event.target.value)}
           className={`${inputClass} basis-40`}
         />
         <input
-          aria-label="Agent command"
-          placeholder="Command (e.g. gemini)"
+          aria-label={tp("agentCommand")}
+          placeholder={tp("agentCommandPlaceholder")}
           value={command}
           onChange={(event) => setCommand(event.target.value)}
           className={`${inputClass} basis-40`}
         />
         <input
-          aria-label="Agent arguments"
-          placeholder="Arguments"
+          aria-label={tp("agentArguments")}
+          placeholder={tp("agentArgumentsPlaceholder")}
           value={args}
           onChange={(event) => setArgs(event.target.value)}
           className={`${inputClass} basis-40`}
         />
         <button type="submit" className={buttonClass} disabled={!name.trim() || !command.trim()}>
-          Add agent
+          {tp("addAgent")}
         </button>
       </form>
     </Section>
@@ -998,28 +1006,30 @@ type ProviderTabId =
 
 interface ProviderTab {
   id: ProviderTabId;
+  /** The provider's name. The page of the added agents (`acp`) has none: see `acpAgents`. */
   label: string;
-  group: string;
+  /** The heading it is listed under: a key of `settingsProvidersMessages`. */
+  group: "groupDeniAi" | "groupLocalAgents" | "groupApiKeys";
   /** Set on a provider added again: the built-in one it repeats. */
   base?: RepeatableProviderId;
 }
 
 /** The pages every installation has: one per built-in provider, and one for added agents. */
 const PROVIDER_TABS: readonly ProviderTab[] = [
-  { id: "flixa", label: "Deni AI Flixa", group: "Deni AI" },
-  { id: "codex", label: "Codex", group: "Agents on this computer" },
-  { id: "claude-code", label: "Claude Code", group: "Agents on this computer" },
-  { id: "antigravity", label: "Antigravity", group: "Agents on this computer" },
+  { id: "flixa", label: BUILTIN_PROVIDER_LABELS.flixa, group: "groupDeniAi" },
+  { id: "codex", label: BUILTIN_PROVIDER_LABELS.codex, group: "groupLocalAgents" },
+  { id: "claude-code", label: BUILTIN_PROVIDER_LABELS["claude-code"], group: "groupLocalAgents" },
+  { id: "antigravity", label: BUILTIN_PROVIDER_LABELS.antigravity, group: "groupLocalAgents" },
   ...ACP_PRESET_IDS.map((id) => ({
     id,
     label: BUILTIN_PROVIDER_LABELS[id],
-    group: "Agents on this computer",
+    group: "groupLocalAgents" as const,
   })),
-  { id: "acp", label: "ACP agents", group: "Agents on this computer" },
+  { id: "acp", label: "", group: "groupLocalAgents" },
   ...API_PROVIDER_IDS.map((id) => ({
     id,
     label: BUILTIN_PROVIDER_LABELS[id],
-    group: "API keys",
+    group: "groupApiKeys" as const,
   })),
 ];
 
@@ -1074,10 +1084,15 @@ function ProviderTabs(props: {
   /** "Another …" was picked from the + menu: add the provider again. */
   onAddAgain: (base: RepeatableProviderId) => void;
 }) {
+  const t = useMessages(settingsMessages);
+  const tp = useMessages(settingsProvidersMessages);
   const ref = useRef<HTMLDivElement>(null);
   const addRef = useRef<HTMLDivElement>(null);
   const [adding, setAdding] = useState(false);
   const addMenu = usePresence(adding);
+  // Where the + menu opens and how tall it may get: below the button while there is room,
+  // else above it, never past the page it is on (which clips it). Taller than that, it scrolls.
+  const [addPlace, setAddPlace] = useState({ up: false, maxHeight: 320 });
 
   const inUse = ({ id: tab, base }: ProviderTab) =>
     tab === "flixa" ||
@@ -1112,13 +1127,36 @@ function ProviderTabs(props: {
     return () => document.removeEventListener("pointerdown", onPointerDown);
   }, [adding]);
 
+  useLayoutEffect(() => {
+    if (!adding) {
+      return;
+    }
+    const place = () => {
+      const box = addRef.current?.getBoundingClientRect();
+      if (!box) {
+        return;
+      }
+      const page = scrollParent(addRef.current);
+      const top = Math.max(0, page?.top ?? 0);
+      const bottom = Math.min(window.innerHeight, page?.bottom ?? window.innerHeight);
+      // The menu's 6px gap from the button, and 12px from the page's edge.
+      const below = bottom - box.bottom - 18;
+      const above = box.top - top - 18;
+      const up = below < 240 && above > below;
+      setAddPlace({ up, maxHeight: Math.max(96, up ? above : below) });
+    };
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [adding]);
+
   return (
     // Stays in view while a long page scrolls.
     <div className="sticky top-6 flex w-44 shrink-0 flex-col rounded-xl border border-line bg-raised p-1.5">
       <div
         ref={ref}
         role="tablist"
-        aria-label="Providers"
+        aria-label={t("tabProviders")}
         aria-orientation="vertical"
         onKeyDown={(event) => {
           const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
@@ -1140,9 +1178,11 @@ function ProviderTabs(props: {
           const status = tab.id === "acp" ? undefined : props.statuses[tab.id];
           const heading = tab.group !== listed[index - 1]?.group ? tab.group : null;
           return (
-            <div key={tab.id} className="flex flex-col">
+            <div key={tab.id} className="flex shrink-0 flex-col">
               {heading ? (
-                <div className="px-2.5 pt-2 pb-1 text-[11px] font-medium text-faint">{heading}</div>
+                <div className="px-2.5 pt-2 pb-1 text-ui-11 font-medium text-faint">
+                  {tp(heading)}
+                </div>
               ) : null}
               <button
                 type="button"
@@ -1151,20 +1191,22 @@ function ProviderTabs(props: {
                 aria-selected={selected}
                 tabIndex={selected ? 0 : -1}
                 onClick={() => props.onChange(tab.id)}
-                className={`flex h-8 items-center gap-2 rounded-lg px-2.5 text-left text-[13px] ${
+                className={`flex h-8 items-center gap-2 rounded-lg px-2.5 text-left text-ui-13 ${
                   selected
                     ? "bg-hover font-medium text-fg"
                     : "text-dim hover:bg-hover/60 hover:text-fg"
                 }`}
               >
                 <ProviderLogo id={tab.id} />
-                <span className="min-w-0 flex-1 truncate">{tab.label}</span>
+                <span className="min-w-0 flex-1 truncate">
+                  {tab.id === "acp" ? tp("acpAgents") : tab.label}
+                </span>
                 {tab.id === "acp" && props.agentCount > 0 ? (
-                  <span className="text-[11px] text-faint tabular-nums">{props.agentCount}</span>
+                  <span className="text-ui-11 text-faint tabular-nums">{props.agentCount}</span>
                 ) : null}
                 {status ? (
                   <span
-                    data-tooltip={status.state === "ready" ? "Ready" : "Not set up"}
+                    data-tooltip={t(status.state === "ready" ? "statusReady" : "statusNotSetUp")}
                     className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                       status.state === "ready" ? "bg-emerald-500" : "bg-line-strong"
                     }`}
@@ -1183,17 +1225,17 @@ function ProviderTabs(props: {
             aria-haspopup="menu"
             aria-expanded={adding}
             onClick={() => setAdding((open) => !open)}
-            className={`flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[13px] hover:bg-hover/60 hover:text-fg ${
+            className={`flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-ui-13 hover:bg-hover/60 hover:text-fg ${
               adding ? "bg-hover/60 text-fg" : "text-dim"
             }`}
           >
             <PlusIcon className="h-3.5 w-3.5" />
-            Add provider
+            {tp("addProvider")}
           </button>
           {addMenu.mounted ? (
             <div
               role="menu"
-              aria-label="Add provider"
+              aria-label={tp("addProvider")}
               inert={addMenu.closing}
               onKeyDown={(event) => {
                 if (event.key === "Escape") {
@@ -1201,15 +1243,20 @@ function ProviderTabs(props: {
                   setAdding(false);
                 }
               }}
-              className={`${addMenu.closing ? "pop-out" : "pop-in"} shadow-pop absolute top-full left-0 z-40 mt-1.5 flex max-h-[60vh] w-56 origin-top-left flex-col overflow-y-auto rounded-xl border border-line bg-canvas p-1`}
+              style={{ maxHeight: addPlace.maxHeight }}
+              className={`${addMenu.closing ? "pop-out" : "pop-in"} ${
+                addPlace.up
+                  ? "bottom-full mb-1.5 origin-bottom-left"
+                  : "top-full mt-1.5 origin-top-left"
+              } shadow-pop absolute left-0 z-40 flex w-56 flex-col overflow-y-auto overscroll-contain rounded-xl border border-line bg-canvas p-1`}
             >
               {addable.map((tab, index) => {
                 const heading = tab.group !== addable[index - 1]?.group ? tab.group : null;
                 return (
                   <div key={tab.id} className="flex flex-col">
                     {heading ? (
-                      <div className="px-2.5 pt-2 pb-1 text-[11px] font-medium text-faint">
-                        {heading}
+                      <div className="px-2.5 pt-2 pb-1 text-ui-11 font-medium text-faint">
+                        {tp(heading)}
                       </div>
                     ) : null}
                     <button
@@ -1220,17 +1267,17 @@ function ProviderTabs(props: {
                         setAdding(false);
                         props.onAdd(tab.id);
                       }}
-                      className="flex h-8 items-center gap-2 rounded-lg px-2.5 text-left text-[13px] hover:bg-hover focus-visible:bg-hover"
+                      className="flex h-8 items-center gap-2 rounded-lg px-2.5 text-left text-ui-13 hover:bg-hover focus-visible:bg-hover"
                     >
                       <ProviderLogo id={tab.id} />
-                      {tab.id === "acp" ? "ACP agent" : tab.label}
+                      {tab.id === "acp" ? tp("acpAgent") : tab.label}
                     </button>
                   </div>
                 );
               })}
               {repeatable.length > 0 ? (
-                <div className="px-2.5 pt-2 pb-1 text-[11px] font-medium text-faint">
-                  Another account or setup
+                <div className="shrink-0 px-2.5 pt-2 pb-1 text-ui-11 font-medium text-faint">
+                  {tp("anotherAccount")}
                 </div>
               ) : null}
               {repeatable.map((item, index) => (
@@ -1243,10 +1290,12 @@ function ProviderTabs(props: {
                     setAdding(false);
                     props.onAddAgain(item.base);
                   }}
-                  className="flex h-8 shrink-0 items-center gap-2 rounded-lg px-2.5 text-left text-[13px] hover:bg-hover focus-visible:bg-hover"
+                  className="flex h-8 shrink-0 items-center gap-2 rounded-lg px-2.5 text-left text-ui-13 hover:bg-hover focus-visible:bg-hover"
                 >
                   <ProviderLogo id={item.base} />
-                  <span className="min-w-0 truncate">Another {item.label}</span>
+                  <span className="min-w-0 truncate">
+                    {tp("anotherProvider", { name: item.label })}
+                  </span>
                 </button>
               ))}
             </div>
@@ -1271,6 +1320,8 @@ function ProviderDefaults(props: {
   onSettings: (patch: Partial<Settings>) => void;
 }) {
   const { provider, settings } = props;
+  const tp = useMessages(settingsProvidersMessages);
+  const tm = useMessages(modelsMessages);
   const { models, loading } = useModels(provider, props.version);
   const saved = settings.defaultModels[provider];
   // The same rule as a new thread: the saved model while the list still has it, else the first.
@@ -1284,12 +1335,8 @@ function ProviderDefaults(props: {
   const shown = isDefault || !settings.hiddenProviders.includes(provider);
   const show = (
     <Toggle
-      label="Show in the model menu"
-      hint={
-        isDefault
-          ? "The provider new threads start with is always shown."
-          : "Turn off to leave this provider out of the model menu of a new thread. Threads that already use it keep working."
-      }
+      label={tp("showInModelMenu")}
+      hint={tp(isDefault ? "showInModelMenuDefaultHint" : "showInModelMenuHint")}
       checked={shown}
       disabled={isDefault}
       onChange={(next) =>
@@ -1303,34 +1350,31 @@ function ProviderDefaults(props: {
   );
   if (!shown) {
     return (
-      <Section title="New threads" description="This provider is turned off for new threads.">
+      <Section title={tp("newThreads")} description={tp("providerOff")}>
         {show}
       </Section>
     );
   }
   return (
-    <Section
-      title="New threads"
-      description="What a new thread starts with. Each can still be changed when you write the first message."
-    >
+    <Section title={tp("newThreads")} description={tp("newThreadsDescription")}>
       {show}
       <Row
-        label={`Start new threads with ${props.label}`}
-        hint={isDefault ? "New threads open with this provider." : undefined}
+        label={tp("startWith", { name: props.label })}
+        hint={isDefault ? tp("startWithHint") : undefined}
       >
         {isDefault ? (
-          <span className="text-[12px] text-dim">Default</span>
+          <span className="text-ui-12 text-dim">{tp("isDefault")}</span>
         ) : (
           <button
             type="button"
             className={buttonClass}
             onClick={() => props.onSettings({ defaultProvider: provider })}
           >
-            Make default
+            {tp("makeDefault")}
           </button>
         )}
       </Row>
-      <Row label="Model" hint="The model picked when a new thread opens.">
+      <Row label={tm("model")} hint={tp("modelHint")}>
         <ModelSelect
           models={models}
           loading={loading}
@@ -1343,8 +1387,8 @@ function ProviderDefaults(props: {
       </Row>
       {props.reasoningToggle && option ? (
         <Toggle
-          label={`${option.label} takes a reasoning effort`}
-          hint="Set from the provider's model list and the model's name. Turn it on for a model that reasons, or off if the model rejects an effort."
+          label={tp("takesEffort", { model: option.label })}
+          hint={tp("takesEffortHint")}
           checked={Boolean(option.efforts?.length)}
           onChange={(reasons) =>
             props.onSettings({ reasoningModels: { ...settings.reasoningModels, [key]: reasons } })
@@ -1352,7 +1396,7 @@ function ProviderDefaults(props: {
         />
       ) : null}
       {option?.efforts?.length ? (
-        <Row label="Effort" hint="How hard this model thinks, from faster to smarter.">
+        <Row label={tp("effort")} hint={tp("effortHint")}>
           <EffortSelect
             model={option}
             value={settings.defaultEfforts[key]}
@@ -1388,6 +1432,8 @@ function ExtraProviderPage(props: {
 }) {
   const { extra, status, settings, onError } = props;
   const base = baseProviderId(extra.id);
+  const t = useMessages(settingsMessages);
+  const tp = useMessages(settingsProvidersMessages);
   const [name, setName] = useState(extra.name);
   return (
     <>
@@ -1454,8 +1500,14 @@ function ExtraProviderPage(props: {
         onSettings={props.onSettings}
       />
       <Section
-        title="This provider"
-        description={`Added beside ${base ? settings.providerNames[base] || BUILTIN_PROVIDER_LABELS[base] : "the first one"}, and set up on its own: nothing here changes the first one.`}
+        title={tp("thisProvider")}
+        description={
+          base
+            ? tp("addedBeside", {
+                name: settings.providerNames[base] || BUILTIN_PROVIDER_LABELS[base],
+              })
+            : tp("addedBesideFirst")
+        }
       >
         <form
           className="flex gap-2"
@@ -1467,8 +1519,8 @@ function ExtraProviderPage(props: {
           }}
         >
           <input
-            aria-label="Name"
-            placeholder="Name"
+            aria-label={t("name")}
+            placeholder={t("name")}
             maxLength={60}
             value={name}
             onChange={(event) => setName(event.target.value)}
@@ -1479,20 +1531,17 @@ function ExtraProviderPage(props: {
             className={buttonClass}
             disabled={!name.trim() || name.trim() === extra.name}
           >
-            Rename
+            {t("rename")}
           </button>
         </form>
-        <Row
-          label="Remove this provider"
-          hint="Its key and environment variables are deleted. Threads that use it stay, and can be continued with another provider."
-        >
+        <Row label={tp("removeThisProvider")} hint={tp("removeThisProviderHint")}>
           <button type="button" className={buttonClass} onClick={props.onRemove}>
-            Remove
+            {t("remove")}
           </button>
         </Row>
       </Section>
       {isApiProviderId(base) ? (
-        <p className="px-1 text-[12px] leading-relaxed text-dim">{API_NOTE}</p>
+        <p className="px-1 text-ui-12 leading-relaxed text-dim">{tp("apiNote")}</p>
       ) : null}
     </>
   );
@@ -1506,13 +1555,12 @@ function ProviderNameSection(props: {
   name: string;
   onChange: (name: string) => void;
 }) {
+  const t = useMessages(settingsMessages);
+  const tp = useMessages(settingsProvidersMessages);
   const [name, setName] = useState(props.name);
   const next = name.trim();
   return (
-    <Section
-      title="Name"
-      description="What this provider is called in the model menu, in threads, and under replies. Nothing else changes."
-    >
+    <Section title={t("name")} description={tp("nameDescription")}>
       <form
         className="flex gap-2"
         onSubmit={(event) => {
@@ -1521,7 +1569,7 @@ function ProviderNameSection(props: {
         }}
       >
         <input
-          aria-label="Name"
+          aria-label={t("name")}
           placeholder={props.label}
           maxLength={MAX_PROVIDER_NAME_LENGTH}
           value={name}
@@ -1529,19 +1577,19 @@ function ProviderNameSection(props: {
           className={inputClass}
         />
         <button type="submit" className={buttonClass} disabled={next === props.name}>
-          Rename
+          {t("rename")}
         </button>
         {props.name ? (
           <button
             type="button"
             className={buttonClass}
-            data-tooltip={`Call it ${props.label} again`}
+            data-tooltip={tp("callItAgain", { name: props.label })}
             onClick={() => {
               setName("");
               props.onChange("");
             }}
           >
-            Reset
+            {t("reset")}
           </button>
         ) : null}
       </form>
@@ -1568,6 +1616,9 @@ export function SettingsView(props: {
   onError: (error: unknown) => void;
 }) {
   const { settings, providersVersion, onSettingsChange, onError } = props;
+  const t = useMessages(settingsMessages);
+  const tp = useMessages(settingsProvidersMessages);
+  const tl = useMessages(licensesMessages);
   const [tab, setTab] = useState<SettingsTabId>(loadTab);
   const [statuses, setStatuses] = useState(lastStatuses);
   const [info, setInfo] = useState<AppInfo | null>(null);
@@ -1654,53 +1705,112 @@ export function SettingsView(props: {
   const openers = editors.filter((item) => item.kind !== "terminal");
 
   const openKeys = useShortcut("openProject");
+  const sizeLabel = (size: number, standard: number) =>
+    size === standard ? t("fontSizeDefault", { size }) : t("fontSize", { size });
   let panel: ReactNode;
   if (tab === "general") {
     panel = (
       <>
-        <Section title="Appearance">
+        <Section title={t("appearance")}>
           <Choice
-            label="Theme"
+            label={t("theme")}
             value={settings.theme}
-            options={THEMES}
+            options={THEMES.map((theme) => ({ value: theme.value, label: t(theme.label) }))}
             onChange={(theme) => updateSettings({ theme })}
           />
           <Choice
-            label="Interface scale"
-            hint="Zooms the whole window."
+            label={t("language")}
+            value={settings.language}
+            options={LANGUAGES.map((language) => ({
+              value: language,
+              label: language === "system" ? t("languageSystem") : LOCALE_NAMES[language],
+            }))}
+            onChange={(language) => updateSettings({ language })}
+          />
+          <Row label={t("font")} hint={t("fontHint")}>
+            <FontPicker
+              label={t("font")}
+              kind="sans"
+              value={settings.uiFonts}
+              onChange={(uiFonts) => updateSettings({ uiFonts })}
+            />
+          </Row>
+          <Row label={t("codeFont")} hint={t("codeFontHint")}>
+            <FontPicker
+              label={t("codeFont")}
+              kind="mono"
+              value={settings.codeFonts}
+              onChange={(codeFonts) => updateSettings({ codeFonts })}
+            />
+          </Row>
+          <Choice
+            label={t("textScale")}
+            hint={t("textScaleHint")}
+            value={settings.textScale}
+            options={TEXT_SCALES.map((scale) => ({ value: scale, label: `${scale}%` }))}
+            onChange={(textScale) => updateSettings({ textScale })}
+          />
+          <Row label={t("chatFontSize")} hint={t("chatFontSizeHint")}>
+            <Picker
+              label={t("chatFontSize")}
+              value={String(settings.chatFontSize)}
+              options={CHAT_FONT_SIZES.map((size) => ({
+                value: String(size),
+                label: sizeLabel(size, DEFAULT_SETTINGS.chatFontSize),
+              }))}
+              onChange={(size) =>
+                updateSettings({ chatFontSize: Number(size) as Settings["chatFontSize"] })
+              }
+            />
+          </Row>
+          <Row label={t("codeFontSize")} hint={t("codeFontSizeHint")}>
+            <Picker
+              label={t("codeFontSize")}
+              value={String(settings.codeFontSize)}
+              options={CODE_FONT_SIZES.map((size) => ({
+                value: String(size),
+                label: sizeLabel(size, DEFAULT_SETTINGS.codeFontSize),
+              }))}
+              onChange={(size) =>
+                updateSettings({ codeFontSize: Number(size) as Settings["codeFontSize"] })
+              }
+            />
+          </Row>
+          <Choice
+            label={t("interfaceScale")}
+            hint={t("interfaceScaleHint")}
             value={settings.uiScale}
             options={UI_SCALES.map((scale) => ({ value: scale, label: `${scale}%` }))}
             onChange={(uiScale) => updateSettings({ uiScale })}
           />
         </Section>
 
-        <Section title="Threads">
-          <Row
-            label="Approval mode for new threads"
-            hint="Follows the mode you last started a thread with."
-          >
+        <Section title={t("threads")}>
+          <Row label={t("defaultApproval")} hint={t("defaultApprovalHint")}>
             <ApprovalSelect
               value={settings.defaultApproval}
               onChange={(defaultApproval) => updateSettings({ defaultApproval })}
             />
           </Row>
           <Toggle
-            label="Write thread titles"
-            hint="A new thread is named from your first message by the provider's light model, such as GPT-6 Luna or Claude Haiku; ACP agents name their own. Off, the title is the start of that message."
+            label={t("writeTitles")}
+            hint={t("writeTitlesHint")}
             checked={settings.generateTitles}
             onChange={(generateTitles) => updateSettings({ generateTitles })}
           />
           <Toggle
-            label="Ask before deleting a thread"
+            label={t("confirmDelete")}
             checked={settings.confirmDelete}
             onChange={(confirmDelete) => updateSettings({ confirmDelete })}
           />
           <Row
-            label="Open projects in"
-            hint={`What the top-bar button and its shortcut${shortcutSuffix(openKeys)} open. Editors are found on PATH.`}
+            label={t("openProjectsIn")}
+            hint={
+              openKeys ? t("openProjectsInHintKeys", { keys: openKeys }) : t("openProjectsInHint")
+            }
           >
             <Picker
-              label="Editor"
+              label={t("editor")}
               value={editor}
               options={(openers.some((item) => item.id === editor)
                 ? openers
@@ -1711,10 +1821,10 @@ export function SettingsView(props: {
           </Row>
         </Section>
 
-        <Section title="Notifications">
+        <Section title={t("notifications")}>
           <Toggle
-            label="Notify when a run finishes or needs approval"
-            hint="Only while the window is in the background. Shown by your system; nothing is sent anywhere."
+            label={t("notifyRuns")}
+            hint={t("notifyRunsHint")}
             checked={settings.notifications}
             onChange={(notifications) => updateSettings({ notifications })}
           />
@@ -1724,43 +1834,41 @@ export function SettingsView(props: {
   } else if (tab === "chat") {
     panel = (
       <>
-        <Section title="Message box">
+        <Section title={t("messageBox")}>
           <Choice
-            label="Send with"
-            hint={
-              settings.sendShortcut === "enter"
-                ? "Shift+Enter starts a new line."
-                : "Enter starts a new line."
-            }
+            label={t("sendWith")}
+            hint={t(
+              settings.sendShortcut === "enter" ? "sendWithEnterHint" : "sendWithModEnterHint",
+            )}
             value={settings.sendShortcut}
             options={SEND_SHORTCUTS.map((value) => ({ value, label: SEND_LABELS[value] }))}
             onChange={(sendShortcut) => updateSettings({ sendShortcut })}
           />
         </Section>
 
-        <Section title="Transcript">
+        <Section title={t("transcript")}>
           <Choice
-            label="Width"
-            hint="How wide the messages and the message box can get."
+            label={t("width")}
+            hint={t("widthHint")}
             value={settings.chatWidth}
-            options={CHAT_WIDTHS.map((value) => ({ value, label: WIDTH_LABELS[value] }))}
+            options={CHAT_WIDTHS.map((value) => ({ value, label: t(WIDTH_LABELS[value]) }))}
             onChange={(chatWidth) => updateSettings({ chatWidth })}
           />
           <Toggle
-            label="Fold finished tool calls"
-            hint="A finished group of tool calls becomes one line you can open. Calls that failed or were denied stay visible."
+            label={t("foldToolCalls")}
+            hint={t("foldToolCallsHint")}
             checked={settings.collapseToolCalls}
             onChange={(collapseToolCalls) => updateSettings({ collapseToolCalls })}
           />
           <Toggle
-            label="Show reasoning"
-            hint="The model's thinking, as a line you can open."
+            label={t("showReasoning")}
+            hint={t("showReasoningHint")}
             checked={settings.showReasoning}
             onChange={(showReasoning) => updateSettings({ showReasoning })}
           />
           <Toggle
-            label="Show token counts and cost"
-            hint="Under each reply, when the provider reports them."
+            label={t("showUsage")}
+            hint={t("showUsageHint")}
             checked={settings.showUsage}
             onChange={(showUsage) => updateSettings({ showUsage })}
           />
@@ -1777,21 +1885,18 @@ export function SettingsView(props: {
   } else if (tab === "git") {
     panel = (
       <>
-        <Section
-          title="Snapshots"
-          description="In a git repository, the app can save the project folder as a tree object before and after each turn. Nothing refers to these objects, and the index, branches, and files are not touched."
-        >
+        <Section title={t("snapshots")} description={t("snapshotsDescription")}>
           <Toggle
-            label="Snapshot the project around each turn"
-            hint="Needed for a turn's Changes and for restoring files when you rewind. Turns run while this is off have neither."
+            label={t("snapshotTurns")}
+            hint={t("snapshotTurnsHint")}
             checked={settings.turnSnapshots}
             onChange={(turnSnapshots) => updateSettings({ turnSnapshots })}
           />
         </Section>
-        <Section title="Changes panel">
+        <Section title={t("changesPanel")}>
           <Toggle
-            label="Ignore whitespace"
-            hint="Leaves out lines that differ only in spaces or tabs."
+            label={t("ignoreWhitespace")}
+            hint={t("ignoreWhitespaceHint")}
             checked={settings.diffIgnoreWhitespace}
             onChange={(diffIgnoreWhitespace) => updateSettings({ diffIgnoreWhitespace })}
           />
@@ -1842,7 +1947,7 @@ export function SettingsView(props: {
               <Section
                 title={nameOf("flixa")}
                 status={statuses.flixa}
-                description="Sign in with your Deni AI account. Requests go to the Flixa API and count toward your Deni AI usage."
+                description={tp("flixaDescription")}
               >
                 {flixaUsage ? (
                   <div className="flex flex-col gap-2 rounded-lg border border-line bg-canvas px-3 py-2.5">
@@ -1851,19 +1956,19 @@ export function SettingsView(props: {
                       <UsageBar usage={flixaUsage} className="h-1.5" />
                     )}
                     <UsageLegend usage={flixaUsage} />
-                    <span className="text-[12px] text-dim">
-                      One pool shared with Deni AI chat and Deni Run. A model's tier sets how fast
-                      it spends it: the model list shows each model's tier and multiplier.
-                    </span>
+                    <span className="text-ui-12 text-dim">{tp("usagePoolNote")}</span>
                   </div>
                 ) : null}
                 {flixaLogin.state === "waiting" ? (
                   <div className="flex flex-wrap items-center gap-3 rounded-lg border border-line bg-canvas px-3 py-2">
                     <span>
-                      Code:{" "}
-                      <code className="font-mono text-[15px] font-semibold">
-                        {flixaLogin.code ?? "…"}
-                      </code>
+                      {tp.rich("loginCode", {
+                        code: (
+                          <code className="font-mono text-ui-15 font-semibold">
+                            {flixaLogin.code ?? "…"}
+                          </code>
+                        ),
+                      })}
                     </span>
                     {flixaLogin.url ? (
                       <button
@@ -1871,7 +1976,7 @@ export function SettingsView(props: {
                         className={buttonClass}
                         onClick={() => void api.openExternal(flixaLogin.url ?? "").catch(onError)}
                       >
-                        Open sign-in page
+                        {tp("openSignInPage")}
                       </button>
                     ) : null}
                     <button
@@ -1882,7 +1987,7 @@ export function SettingsView(props: {
                         setFlixaLogin({ state: "idle" });
                       }}
                     >
-                      Cancel
+                      {tp("cancel")}
                     </button>
                   </div>
                 ) : null}
@@ -1896,7 +2001,7 @@ export function SettingsView(props: {
                       className={buttonClass}
                       onClick={() => void api.signOutFlixa().catch(onError)}
                     >
-                      Sign out
+                      {tp("signOut")}
                     </button>
                   ) : (
                     <button
@@ -1908,7 +2013,7 @@ export function SettingsView(props: {
                         void api.startFlixaLogin().catch(onError);
                       }}
                     >
-                      Sign in
+                      {tp("signIn")}
                     </button>
                   )}
                 </div>
@@ -1928,13 +2033,10 @@ export function SettingsView(props: {
                 version={providersVersion}
               />
 
-              <Section
-                title="Context"
-                description="A long thread is summarized so it keeps fitting in the model's context: the earlier conversation is replaced with a summary, and the transcript shows where."
-              >
+              <Section title={tp("context")} description={tp("contextDescription")}>
                 <Choice
-                  label="Summarize at"
-                  hint="Tokens in the conversation. A larger size keeps more detail for longer, and each request then costs more of your usage. A model with a smaller context window is summarized at 80% of it."
+                  label={tp("summarizeAt")}
+                  hint={tp("summarizeAtHint")}
                   value={settings.flixaCompactAt}
                   options={COMPACT_SIZES.map((value) => ({ value, label: formatTokens(value) }))}
                   onChange={(flixaCompactAt) => updateSettings({ flixaCompactAt })}
@@ -2057,7 +2159,7 @@ export function SettingsView(props: {
                 onSettings={updateSettings}
               />
               {nameSection(providerTab)}
-              <p className="px-1 text-[12px] leading-relaxed text-dim">{API_NOTE}</p>
+              <p className="px-1 text-ui-12 leading-relaxed text-dim">{tp("apiNote")}</p>
             </>
           ) : null}
           {extra ? (
@@ -2086,18 +2188,25 @@ export function SettingsView(props: {
         </div>
       </div>
     );
+  } else if (tab === "remote") {
+    panel = (
+      <RemoteAccessPanel
+        settings={settings}
+        onSettingsChange={onSettingsChange}
+        onError={onError}
+      />
+    );
   } else if (tab === "licenses") {
     panel = <LicensesPanel onError={onError} />;
   } else {
     panel = (
       <>
-        <Section title="Privacy">
+        <Section title={t("privacy")}>
           <p>
-            Flixa App has <strong>no telemetry</strong>: no analytics, usage tracking, crash
-            reporting, or update pings. Threads and settings stay in this computer's app data
-            folder. The app only talks to the providers you use and opens links you click in your
-            browser. It looks for a newer version only when you click{" "}
-            <strong>Check for updates</strong> below.
+            {t.rich("privacyText", {
+              noTelemetry: <strong>{t("noTelemetry")}</strong>,
+              checkForUpdates: <strong>{tl("checkForUpdates")}</strong>,
+            })}
           </p>
           <div className="flex flex-wrap gap-2">
             <button
@@ -2105,7 +2214,7 @@ export function SettingsView(props: {
               className={buttonClass}
               onClick={() => void api.openDataFolder().catch(onError)}
             >
-              Open the data folder
+              {t("openDataFolder")}
             </button>
             <button
               type="button"
@@ -2116,20 +2225,20 @@ export function SettingsView(props: {
                   .catch(onError)
               }
             >
-              View the source code
+              {t("viewSource")}
             </button>
           </div>
         </Section>
         {info ? (
-          <Section title="Version">
+          <Section title={t("version")}>
             <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5">
               <dt className="text-dim">{info.name}</dt>
-              <dd className="font-mono text-[12px]">{info.version}</dd>
+              <dd className="font-mono text-ui-12">{info.version}</dd>
               <dt className="text-dim">Electron</dt>
-              <dd className="font-mono text-[12px]">{info.electron}</dd>
-              <dt className="text-dim">Platform</dt>
-              <dd className="font-mono text-[12px]">{info.platform}</dd>
-              <dt className="text-dim">License</dt>
+              <dd className="font-mono text-ui-12">{info.electron}</dd>
+              <dt className="text-dim">{t("platform")}</dt>
+              <dd className="font-mono text-ui-12">{info.platform}</dd>
+              <dt className="text-dim">{t("license")}</dt>
               <dd>MIT</dd>
             </dl>
             <UpdateCheckRow onError={onError} />
@@ -2142,13 +2251,13 @@ export function SettingsView(props: {
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col">
       <TopBar>
-        <h1 className="text-[13px] font-medium">Settings</h1>
+        <h1 className="text-ui-13 font-medium">{t("settings")}</h1>
       </TopBar>
       <div className="shrink-0 border-b border-line">
         <div
           ref={tabsRef}
           role="tablist"
-          aria-label="Settings"
+          aria-label={t("settings")}
           onKeyDown={(event) => {
             const next = nextSettingsTab(tab, event.key);
             if (next) {
@@ -2157,7 +2266,7 @@ export function SettingsView(props: {
               tabsRef.current?.querySelector<HTMLElement>(`#settings-tab-${next}`)?.focus();
             }
           }}
-          className="mx-auto flex max-w-2xl gap-1 overflow-x-auto overflow-y-hidden px-5"
+          className="mx-auto flex max-w-3xl gap-1 overflow-x-auto overflow-y-hidden px-5"
         >
           {SETTINGS_TABS.map((item) => (
             <button
@@ -2169,14 +2278,14 @@ export function SettingsView(props: {
               aria-controls="settings-panel"
               tabIndex={tab === item.id ? 0 : -1}
               onClick={() => selectTab(item.id)}
-              className={`flex h-10 shrink-0 items-center gap-1.5 border-b-2 px-2.5 text-[13px] ${
+              className={`flex h-10 shrink-0 items-center gap-1.5 border-b-2 px-2.5 text-ui-13 ${
                 tab === item.id
                   ? "border-accent font-medium text-fg"
                   : "border-transparent text-dim hover:text-fg"
               }`}
             >
               <TabIcon id={item.id} selected={tab === item.id} />
-              {item.label}
+              {t(item.label)}
             </button>
           ))}
         </div>

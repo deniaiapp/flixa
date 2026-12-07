@@ -1,8 +1,13 @@
 import type { LicenseEntry } from "../../shared/types";
+import { licensesMessages } from "../messages/licenses";
+import { messagesFor } from "./i18n";
 
-/** The label for a package.json license value; npm's "see the file" marker is not a name. */
+/**
+ * The label for a package.json license value, in the window's language; npm's "see the
+ * file" marker is not a name.
+ */
 export function licenseLabel(license: string): string {
-  return /^see license/i.test(license) ? "Own terms" : license;
+  return /^see license/i.test(license) ? messagesFor(licensesMessages)("ownTerms") : license;
 }
 
 /**

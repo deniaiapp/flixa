@@ -10,23 +10,31 @@ import {
   type IpcMainInvokeEvent,
 } from "electron";
 import { INVOKE_METHODS, invokeChannel, type AppApi, type InvokeMethod } from "../shared/ipc";
+import { isLanguage } from "../shared/i18n";
 import { isBinding, isKeyActionId } from "../shared/keybindings";
 import {
   pickProjectFolder,
   projectFolders,
   CLAUDE_CODE_HARNESSES,
   MAX_PROJECT_NAME,
+  MAX_PULL_REQUEST_BODY,
+  MAX_PULL_REQUEST_TITLE,
   NO_PROJECT_ID,
   TERMINAL_ID,
   APPROVAL_LEVELS,
   effortKey,
   CHAT_WIDTHS,
+  CHAT_FONT_SIZES,
+  CODE_FONT_SIZES,
   COMPACT_SIZES,
   MAX_PROVIDER_NAME_LENGTH,
   isBuiltinProviderId,
   type ProviderNames,
   SEND_SHORTCUTS,
   UI_SCALES,
+  TEXT_SCALES,
+  isFontList,
+  MAX_FONTS,
   ACP_PRESET_IDS,
   EXTERNAL_TOOL_IDS,
   baseProviderId,
@@ -41,6 +49,7 @@ import {
   type ApiProviderId,
   type ApprovalLevel,
   type ExtraProviderId,
+  type Project,
   type ProviderId,
   type Settings,
   type Thread,
@@ -54,10 +63,11 @@ import {
   gitBranches,
   gitCheckout,
   gitCommitAll,
+  gitPushBranch,
   gitStatus,
   restoreSnapshot,
 } from "./git";
-import { getPullRequest, listPullRequests, pullRequestDiff } from "./github";
+import { createPullRequest, getPullRequest, listPullRequests, pullRequestDiff } from "./github";
 import {
   cleanEnv,
   cleanExtraProviders,
@@ -70,13 +80,17 @@ import { CodexProvider } from "./providers/codex";
 import type { FlixaProvider } from "./providers/flixa";
 import type { ProviderRegistry } from "./providers/registry";
 import { chromiumNoticesFile, loadLicenses } from "./licenses";
+import { tm } from "./messages";
 import { checkForUpdate } from "./updates";
 import { moveStoredThread, rewindStoredThread, stateForNewProvider } from "./rewind";
+import { cleanRemoteSettings } from "./remote/policy";
+import type { RemoteAccess } from "./remote/service";
 import type { RunManager } from "./runs";
 import type { Secrets } from "./secrets";
 import type { Store } from "./store";
 import { TERMINAL_SIZE, type TerminalManager } from "./terminals";
 import { programVersion } from "./tool-setup";
+import { createThreadWorktree, removeThreadWorktree } from "./worktrees";
 
 /** The longest text one call may send to a terminal's shell (a large paste). */
 const MAX_TERMINAL_INPUT = 1_000_000;
@@ -93,6 +107,18 @@ export interface IpcDependencies {
   providers: ProviderRegistry;
   flixa: FlixaProvider;
   terminals: TerminalManager;
+  /** The folder that holds the worktrees of threads. */
+  worktreesDir: string;
+  /** Remote access from a browser on another device (Settings → Remote access). */
+  remote: Pick<
+    RemoteAccess,
+    | "state"
+    | "newPairingLink"
+    | "revoke"
+    | "tailscaleCertificate"
+    | "makeCertificate"
+    | "deleteAuthority"
+  >;
   /** True when the IPC sender is this app's own renderer. */
   isTrustedSender: (event: IpcMainInvokeEvent) => boolean;
   pushFlixaLogin: (event: Parameters<Parameters<AppApi["onFlixaLogin"]>[0]>[0]) => void;
@@ -187,12 +213,18 @@ const SETTINGS_KEYS: ReadonlySet<keyof Settings> = new Set([
   "acpAgents",
   "extraProviders",
   "theme",
+  "language",
   "notifications",
   "preferredEditor",
   "sendShortcut",
   "keybindings",
   "generateTitles",
   "confirmDelete",
+  "uiFonts",
+  "codeFonts",
+  "chatFontSize",
+  "codeFontSize",
+  "textScale",
   "uiScale",
   "chatWidth",
   "collapseToolCalls",
@@ -202,6 +234,7 @@ const SETTINGS_KEYS: ReadonlySet<keyof Settings> = new Set([
   "diffIgnoreWhitespace",
   "flixaCompactAt",
   "providerNames",
+  "remoteAccess",
 ]);
 
 /** Names for built-in providers from the renderer; an empty one means the provider's label. */
@@ -264,7 +297,20 @@ function assertPullRequestNumber(value: unknown): asserts value is number {
   }
 }
 
-export function registerIpc(deps: IpcDependencies): void {
+/** What a branch can be called, loosely: no spaces, no characters git gives a meaning. */
+function isBranchName(value: string): boolean {
+  return (
+    value.length > 0 &&
+    value.length <= 250 &&
+    !value.startsWith("-") &&
+    !value.includes("..") &&
+    /^[^\s~^:?*[\\]+$/.test(value)
+  );
+}
+
+export function registerIpc(
+  deps: IpcDependencies,
+): (method: string, args: unknown[]) => Promise<unknown> {
   const { store, runs, providers } = deps;
 
   /** The saved thread plus what lives in memory: queued follow-ups and background tasks. */
@@ -359,6 +405,56 @@ export function registerIpc(deps: IpcDependencies): void {
     return project.path;
   };
 
+  /**
+   * The folder a call is about: the project's main one, or the worktree of the thread
+   * named with it (a thread of that project).
+   */
+  const workFolder = async (projectId: unknown, threadId: unknown): Promise<string> => {
+    const path = await projectPath(projectId);
+    if (threadId === undefined || threadId === null) {
+      return path;
+    }
+    assertString(threadId, "threadId");
+    const stored = await store.getThread(threadId);
+    if (!stored || stored.thread.projectId !== projectId) {
+      throw new Error("Thread not found.");
+    }
+    return stored.thread.worktree?.path ?? path;
+  };
+
+  /** Whether one of the project's threads that work in `folder` is running. */
+  const folderBusy = async (projectId: string, folder: string): Promise<boolean> => {
+    const main = await projectPath(projectId);
+    return (await store.projectThreads(projectId)).some(
+      ({ thread }) => runs.isRunning(thread.id) && (thread.worktree?.path ?? main) === folder,
+    );
+  };
+
+  /**
+   * A folder of the project to open something in: one of its own, or the worktree of one
+   * of its threads. Null for any other.
+   */
+  const openableFolder = async (project: Project, folder: unknown): Promise<string | null> => {
+    if (folder !== undefined && folder !== null && typeof folder !== "string") {
+      return null;
+    }
+    const own = pickProjectFolder(project, folder);
+    if (own !== null || !folder) {
+      return own;
+    }
+    const threads = await store.projectThreads(project.id);
+    return threads.some(({ thread }) => thread.worktree?.path === folder) ? folder : null;
+  };
+
+  /** Delete a thread's worktree, after the shells the user opened in it. */
+  const dropWorktree = async (thread: Thread): Promise<void> => {
+    if (!thread.worktree) {
+      return;
+    }
+    deps.terminals.closeFolder(thread.worktree.path);
+    await removeThreadWorktree(await store.getProject(thread.projectId), thread.worktree);
+  };
+
   const handlers: Handlers = {
     appInfo: async () => ({
       name: app.getName(),
@@ -405,7 +501,7 @@ export function registerIpc(deps: IpcDependencies): void {
       if (!project) {
         throw new Error("Project not found.");
       }
-      const target = pickProjectFolder(project, folder);
+      const target = await openableFolder(project, folder);
       if (target === null) {
         throw new Error("That folder is not part of the project.");
       }
@@ -486,6 +582,9 @@ export function registerIpc(deps: IpcDependencies): void {
       if (clean.theme !== undefined && !["system", "light", "dark"].includes(clean.theme)) {
         throw new TypeError("Unknown theme.");
       }
+      if (clean.language !== undefined && !isLanguage(clean.language)) {
+        throw new TypeError("Unknown language.");
+      }
       for (const key of BOOLEAN_SETTINGS) {
         if (clean[key] !== undefined && typeof clean[key] !== "boolean") {
           throw new TypeError(`${key} must be true or false.`);
@@ -514,8 +613,28 @@ export function registerIpc(deps: IpcDependencies): void {
         }
         clean.keybindings = Object.fromEntries(entries);
       }
+      for (const key of ["uiFonts", "codeFonts"] as const) {
+        const fonts: unknown = clean[key];
+        if (fonts === undefined) {
+          continue;
+        }
+        const names = Array.isArray(fonts)
+          ? [...new Set(fonts.map((name) => (typeof name === "string" ? name.trim() : name)))]
+          : fonts;
+        if (!isFontList(names)) {
+          throw new TypeError(`${key} must list up to ${MAX_FONTS} font family names.`);
+        }
+        clean[key] = names;
+      }
+      if (clean.textScale !== undefined) assertOneOf(clean.textScale, TEXT_SCALES, "text size");
       if (clean.uiScale !== undefined) assertOneOf(clean.uiScale, UI_SCALES, "interface scale");
       if (clean.chatWidth !== undefined) assertOneOf(clean.chatWidth, CHAT_WIDTHS, "chat width");
+      if (clean.chatFontSize !== undefined) {
+        assertOneOf(clean.chatFontSize, CHAT_FONT_SIZES, "chat text size");
+      }
+      if (clean.codeFontSize !== undefined) {
+        assertOneOf(clean.codeFontSize, CODE_FONT_SIZES, "code text size");
+      }
       if (clean.providerNames !== undefined) {
         clean.providerNames = cleanProviderNames(clean.providerNames);
       }
@@ -524,6 +643,9 @@ export function registerIpc(deps: IpcDependencies): void {
       }
       if (clean.preferredEditor !== undefined) {
         assertString(clean.preferredEditor, "preferredEditor");
+      }
+      if (clean.remoteAccess !== undefined) {
+        clean.remoteAccess = cleanRemoteSettings(clean.remoteAccess);
       }
       const before = await store.getSettings();
       let next = await store.updateSettings(clean);
@@ -577,7 +699,7 @@ export function registerIpc(deps: IpcDependencies): void {
     listProjects: () => store.listProjects(),
     addProject: async () => {
       // Several folders picked together are one project: the first is its main folder.
-      const [path, ...extraPaths] = await pickFolders("Open a project folder");
+      const [path, ...extraPaths] = await pickFolders(tm("openProjectFolder"));
       if (!path) {
         return null;
       }
@@ -589,7 +711,7 @@ export function registerIpc(deps: IpcDependencies): void {
       if (!project) {
         throw new Error("Folders can only be added to a project.");
       }
-      const picked = await pickFolders(`Add folders to ${project.name}`);
+      const picked = await pickFolders(tm("addFoldersTo", { name: project.name }));
       if (picked.length === 0) {
         return null;
       }
@@ -651,6 +773,11 @@ export function registerIpc(deps: IpcDependencies): void {
           // What the thread's agent left running in the background ends with it.
           await providers.forgetThread(thread.id);
           await deps.attachments.removeThread(thread.id);
+          const stored = await store.getThread(thread.id);
+          if (stored) {
+            // A worktree that cannot be deleted does not keep the project from being removed.
+            await dropWorktree(stored.thread).catch(() => undefined);
+          }
         }
       }
       deps.terminals.closeProject(projectId);
@@ -669,15 +796,29 @@ export function registerIpc(deps: IpcDependencies): void {
       assertProvider(input.provider);
       assertString(input.model, "model");
       assertApproval(input.approval);
-      if (!(await store.getProject(input.projectId))) {
+      const project = await store.getProject(input.projectId);
+      if (!project) {
         throw new Error("Project not found.");
       }
       const provider = await providers.get(input.provider);
       const now = Date.now();
+      const id = randomUUID();
+      const asked: unknown = input.worktree;
+      const hint: unknown = asked ? (asked as { hint?: unknown }).hint : undefined;
+      // Made first: a thread that asked for a worktree and got none would work in the
+      // project folder after all.
+      const worktree = asked
+        ? await createThreadWorktree(
+            deps.worktreesDir,
+            project,
+            id,
+            typeof hint === "string" ? hint.slice(0, 200) : "",
+          )
+        : undefined;
       const thread: Thread = {
-        id: randomUUID(),
+        id,
         projectId: input.projectId,
-        title: "New thread",
+        title: tm("newThread"),
         provider: input.provider,
         providerLabel: provider.label,
         model: input.model,
@@ -685,6 +826,7 @@ export function registerIpc(deps: IpcDependencies): void {
         effort: typeof input.effort === "string" ? input.effort : undefined,
         createdAt: now,
         updatedAt: now,
+        ...(worktree ? { worktree } : {}),
         messages: [],
       };
       await store.saveThread({ thread, state: {} });
@@ -732,6 +874,10 @@ export function registerIpc(deps: IpcDependencies): void {
       }
       if (input.approval !== undefined) {
         assertApproval(input.approval);
+        if (input.approval !== stored.thread.approval) {
+          // What was allowed "always" was allowed under the mode the thread had.
+          runs.forgetApprovals(threadId);
+        }
         stored.thread.approval = input.approval;
       }
       if (input.effort !== undefined) {
@@ -764,12 +910,22 @@ export function registerIpc(deps: IpcDependencies): void {
     },
     deleteThread: async (threadId) => {
       assertString(threadId, "threadId");
+      const stored = await store.getThread(threadId);
       runs.clearQueue(threadId);
       runs.stop(threadId);
+      runs.forgetApprovals(threadId);
       await providers.forgetThread(threadId);
       await store.deleteThread(threadId);
       await deps.attachments.removeThread(threadId);
       deps.threadsChanged();
+      if (stored?.thread.worktree) {
+        const { root } = stored.thread.worktree;
+        await dropWorktree(stored.thread).catch(() => {
+          throw new Error(
+            `The thread was deleted, but its worktree folder could not be: ${root}\nClose what has it open and delete the folder yourself.`,
+          );
+        });
+      }
     },
     sendMessage: async (threadId, text, images) => {
       assertString(threadId, "threadId");
@@ -785,8 +941,8 @@ export function registerIpc(deps: IpcDependencies): void {
       const image = await deps.attachments.read(threadId, imageId);
       return image ? toDataUrl(image) : null;
     },
-    searchFiles: async (projectId, query) => {
-      const path = await projectPath(projectId);
+    searchFiles: async (projectId, query, threadId) => {
+      const path = await workFolder(projectId, threadId);
       assertString(query, "query");
       return rankFiles(await listProjectFiles(path), query.slice(0, 200));
     },
@@ -809,12 +965,9 @@ export function registerIpc(deps: IpcDependencies): void {
         if (!before) {
           throw new Error("This turn has no saved snapshot.");
         }
-        const path = await projectPath(stored.thread.projectId);
-        const threads = await store.listThreads(runs.runningThreadIds());
-        if (
-          threads.some((thread) => thread.projectId === stored.thread.projectId && thread.running)
-        ) {
-          throw new Error("Stop the runs in this project before restoring its files.");
+        const path = await workFolder(stored.thread.projectId, threadId);
+        if (await folderBusy(stored.thread.projectId, path)) {
+          throw new Error("Stop the runs in this folder before restoring its files.");
         }
         restored = await restoreSnapshot(path, before);
       }
@@ -830,12 +983,11 @@ export function registerIpc(deps: IpcDependencies): void {
         undoTree: restored && restored.changed > 0 ? restored.undoTree : null,
       };
     },
-    restoreFiles: async (projectId, tree) => {
-      const path = await projectPath(projectId);
+    restoreFiles: async (projectId, tree, threadId) => {
+      const path = await workFolder(projectId, threadId);
       assertString(tree, "tree");
-      const threads = await store.listThreads(runs.runningThreadIds());
-      if (threads.some((thread) => thread.projectId === projectId && thread.running)) {
-        throw new Error("Stop the runs in this project before restoring its files.");
+      if (await folderBusy(projectId, path)) {
+        throw new Error("Stop the runs in this folder before restoring its files.");
       }
       return (await restoreSnapshot(path, tree)).changed;
     },
@@ -858,9 +1010,9 @@ export function registerIpc(deps: IpcDependencies): void {
       assertString(threadId, "threadId");
       runs.stop(threadId);
     },
-    respondApproval: async (approvalId, approved) => {
+    respondApproval: async (approvalId, approved, remember) => {
       assertString(approvalId, "approvalId");
-      runs.respondApproval(approvalId, approved === true);
+      runs.respondApproval(approvalId, approved === true, remember === true);
     },
     respondQuestions: async (questionsId, answers) => {
       assertString(questionsId, "questionsId");
@@ -882,19 +1034,22 @@ export function registerIpc(deps: IpcDependencies): void {
       runs.respondQuestions(questionsId, given as string[][] | null);
     },
 
-    gitStatus: async (projectId) => gitStatus(await projectPath(projectId)),
-    gitBranches: async (projectId) => gitBranches(await projectPath(projectId)),
-    gitCheckout: async (projectId, branch, create) => {
-      const path = await projectPath(projectId);
+    gitStatus: async (projectId, threadId) => gitStatus(await workFolder(projectId, threadId)),
+    gitBranches: async (projectId, threadId) => gitBranches(await workFolder(projectId, threadId)),
+    gitCheckout: async (projectId, branch, create, threadId) => {
+      const path = await workFolder(projectId, threadId);
       assertString(branch, "branch");
-      const threads = await store.listThreads(runs.runningThreadIds());
-      if (threads.some((thread) => thread.projectId === projectId && thread.running)) {
-        throw new Error("Stop the runs in this project before switching branches.");
+      if (await folderBusy(projectId, path)) {
+        throw new Error("Stop the runs in this folder before switching branches.");
       }
       await gitCheckout(path, branch, create === true);
     },
-    gitDiff: async (projectId, source) => {
-      const path = await projectPath(projectId);
+    gitDiff: async (projectId, source, threadId) => {
+      // A turn's changes are in the folder of the turn's own thread.
+      const path = await workFolder(
+        projectId,
+        source?.kind === "turn" ? source.threadId : threadId,
+      );
       const options = { ignoreWhitespace: (await store.getSettings()).diffIgnoreWhitespace };
       if (source?.kind === "uncommitted") {
         return diffUncommitted(path, options);
@@ -916,16 +1071,47 @@ export function registerIpc(deps: IpcDependencies): void {
       const checkpoint = message?.role === "assistant" ? message.checkpoint : undefined;
       return diffSnapshots(path, checkpoint?.before ?? "", checkpoint?.after ?? "", options);
     },
-    listPullRequests: async (projectId) => listPullRequests(await projectPath(projectId)),
-    getPullRequest: async (projectId, number) => {
-      const path = await projectPath(projectId);
+    listPullRequests: async (projectId, threadId) =>
+      listPullRequests(await workFolder(projectId, threadId)),
+    getPullRequest: async (projectId, number, threadId) => {
+      const path = await workFolder(projectId, threadId);
       assertPullRequestNumber(number);
       return getPullRequest(path, number);
     },
-    gitCommit: async (projectId, message) => {
-      const path = await projectPath(projectId);
+    gitCommit: async (projectId, message, threadId) => {
+      const path = await workFolder(projectId, threadId);
       assertString(message, "message");
       return gitCommitAll(path, message);
+    },
+    createPullRequest: async (projectId, input, threadId) => {
+      const path = await workFolder(projectId, threadId);
+      const given = (input ?? {}) as unknown as Record<string, unknown>;
+      const title = given["title"];
+      const body = given["body"];
+      const base = given["base"];
+      assertString(title, "title");
+      assertString(body, "body");
+      if (!title.trim() || title.length > MAX_PULL_REQUEST_TITLE || /[\r\n]/.test(title)) {
+        throw new TypeError(
+          `A pull request's title is one line of 1 to ${MAX_PULL_REQUEST_TITLE} characters.`,
+        );
+      }
+      if (body.length > MAX_PULL_REQUEST_BODY) {
+        throw new TypeError("The pull request's description is too long.");
+      }
+      if (base !== undefined) {
+        assertString(base, "base");
+        if (!isBranchName(base)) {
+          throw new TypeError("That is not a branch name.");
+        }
+      }
+      const branch = await gitPushBranch(path);
+      return createPullRequest(path, branch, {
+        title: title.trim(),
+        body,
+        draft: given["draft"] === true,
+        ...(base ? { base } : {}),
+      });
     },
 
     listTerminals: async () => deps.terminals.list(),
@@ -938,7 +1124,7 @@ export function registerIpc(deps: IpcDependencies): void {
       if (!project) {
         throw new Error("Project not found.");
       }
-      const target = pickProjectFolder(project, folder);
+      const target = await openableFolder(project, folder);
       if (target === null) {
         throw new Error("That folder is not part of the project.");
       }
@@ -1088,6 +1274,21 @@ export function registerIpc(deps: IpcDependencies): void {
       await deps.secrets.delete(`apiKey:${provider}`);
       deps.providersChanged();
     },
+
+    remoteState: () => deps.remote.state(),
+    remoteNewPairingLink: () => deps.remote.newPairingLink(),
+    remoteRevoke: async (sessionId) => {
+      if (sessionId !== null) assertString(sessionId, "sessionId");
+      return deps.remote.revoke(sessionId);
+    },
+    remoteTailscaleCertificate: () => deps.remote.tailscaleCertificate(),
+    remoteMakeCertificate: async (kind) => {
+      if (kind !== "authority" && kind !== "self-signed") {
+        throw new TypeError("The app makes an authority's certificate or a self-signed one.");
+      }
+      return deps.remote.makeCertificate(kind);
+    },
+    remoteDeleteAuthority: () => deps.remote.deleteAuthority(),
   };
 
   for (const method of INVOKE_METHODS) {
@@ -1099,4 +1300,13 @@ export function registerIpc(deps: IpcDependencies): void {
       return handler(...args);
     });
   }
+  // For another way in than the window (remote access): the same handlers, with the same
+  // checks of what they are given. Which methods it may call is that caller's to decide.
+  return (method, args) => {
+    if (!(INVOKE_METHODS as readonly string[]).includes(method)) {
+      return Promise.reject(new Error("Unknown method."));
+    }
+    const handler = handlers[method as InvokeMethod] as (...args: unknown[]) => Promise<unknown>;
+    return handler(...args);
+  };
 }

@@ -1,28 +1,33 @@
 import type { AssistantMessage } from "../../shared/types";
+import { commonMessages } from "../messages/common";
+import { messagesFor } from "./i18n";
 
 /**
  * What a run is doing now, for the line under its reply: read from the last thing the
  * reply holds, since that is what the agent is on.
  */
 export function runActivity(message: Pick<AssistantMessage, "parts">): string {
+  const t = messagesFor(commonMessages);
   const last = message.parts.at(-1);
   if (!last) {
-    return "Working…";
+    return t("working");
   }
   switch (last.type) {
     case "reasoning":
-      return "Thinking…";
+      return t("thinking");
     case "text":
-      return "Writing…";
+      return t("writing");
     case "compaction":
-      return last.status === "running" ? "Compacting the conversation…" : "Working…";
+      return last.status === "running" ? t("compacting") : t("working");
     case "tool":
       if (last.status === "pending_approval") {
-        return "Waiting for your approval…";
+        return t("waitingForApproval");
       }
       // The model is still writing the call; then the tool itself runs.
-      return last.status === "running" && !last.writing ? `Running ${last.name}…` : "Working…";
+      return last.status === "running" && !last.writing
+        ? t("runningTool", { name: last.name })
+        : t("working");
     default:
-      return "Working…";
+      return t("working");
   }
 }

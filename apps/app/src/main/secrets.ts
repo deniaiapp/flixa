@@ -7,7 +7,11 @@ export type SecretName =
   | "flixaApiKey"
   | `apiKey:${ApiProviderId | ExtraProviderId}`
   /** An agent's environment variables, as JSON: they may hold tokens. */
-  | `env:${ProviderId}`;
+  | `env:${ProviderId}`
+  /** Remote access: the pairing secret and the paired devices' sessions, as JSON. */
+  | "remoteAccess"
+  /** Remote access: the private key of the app's own certificate authority, as PEM. */
+  | "remoteAuthority";
 
 interface SecretFile {
   /** `safeStorage` ciphertext (base64) when the OS keychain is available, else plain text. */

@@ -19,6 +19,8 @@ import type { ProviderRegistry } from "./providers/registry";
 import { errorMessage, type Provider, type RunContext } from "./providers/types";
 import { cleanTitle, TITLE_TIMEOUT_MS } from "./titles";
 import type { Store, StoredThread } from "./store";
+import { tm } from "./messages";
+import { projectForRun } from "./worktrees";
 
 const SAVE_INTERVAL_MS = 750;
 
@@ -33,6 +35,8 @@ interface ActiveRun {
 interface PendingApproval {
   threadId: string;
   callId: string;
+  /** What "always allow" would remember; null when the call cannot be remembered. */
+  key: string | null;
   resolve: (approved: boolean) => void;
 }
 
@@ -50,6 +54,11 @@ export type RunNotice =
 export class RunManager {
   private readonly runs = new Map<string, ActiveRun>();
   private readonly approvals = new Map<string, PendingApproval>();
+  /**
+   * Thread id -> the kinds of tool call (`approvalKey`) the user allowed for the rest of
+   * the thread. In memory only: a start of the app asks again.
+   */
+  private readonly allowed = new Map<string, Set<string>>();
   private readonly questions = new Map<string, PendingQuestions>();
   /** Follow-ups sent while a thread was running. In memory only. */
   private readonly queues = new Map<string, QueuedMessage[]>();
@@ -314,10 +323,12 @@ export class RunManager {
     if (!stored) {
       throw new Error("Thread not found.");
     }
-    const project = await this.store.getProject(stored.thread.projectId);
-    if (!project) {
+    const saved = await this.store.getProject(stored.thread.projectId);
+    if (!saved) {
       throw new Error("The thread's project was removed.");
     }
+    // A thread with a worktree of its own works there: the agent, and the snapshots.
+    const project = await projectForRun(saved, stored.thread);
     const provider = await this.providers.get(stored.thread.provider);
 
     const now = Date.now();
@@ -343,7 +354,7 @@ export class RunManager {
     const thread = stored.thread;
     const isFirstMessage = thread.messages.length === 0 && userMessage !== null;
     if (isFirstMessage) {
-      thread.title = deriveThreadTitle(prompt || "Image");
+      thread.title = deriveThreadTitle(prompt || tm("image"));
       this.autoTitles.set(threadId, thread.title);
     }
     thread.messages = [...thread.messages, ...(userMessage ? [userMessage] : []), assistant];
@@ -389,7 +400,8 @@ export class RunManager {
       signal: run.controller.signal,
       emit,
       suggestTitle: (title) => void this.retitle(stored, cleanTitle(title)),
-      requestApproval: (callId, note) => this.requestApproval(threadId, run, callId, note, emit),
+      requestApproval: (callId, note, key) =>
+        this.requestApproval(threadId, run, callId, note, emit, key ?? null),
       askUser: (callId, questions) => this.askUser(threadId, run, callId, questions, emit),
       steered: (id) => {
         const message = this.queued(threadId).find((candidate) => candidate.id === id);
@@ -531,13 +543,32 @@ export class RunManager {
     }
   }
 
-  respondApproval(approvalId: string, approved: boolean): void {
+  respondApproval(approvalId: string, approved: boolean, remember = false): void {
     const pending = this.approvals.get(approvalId);
     if (!pending) {
       return;
     }
     this.approvals.delete(approvalId);
+    if (approved && remember && pending.key) {
+      const keys = this.allowed.get(pending.threadId) ?? new Set<string>();
+      keys.add(pending.key);
+      this.allowed.set(pending.threadId, keys);
+    }
     pending.resolve(approved);
+    if (approved && remember && pending.key) {
+      // Calls of the same kind that were already waiting need no answer of their own.
+      for (const [otherId, other] of this.approvals) {
+        if (other.threadId === pending.threadId && other.key === pending.key) {
+          this.approvals.delete(otherId);
+          other.resolve(true);
+        }
+      }
+    }
+  }
+
+  /** Forget what the user allowed "always" in a thread (it was deleted, or its mode changed). */
+  forgetApprovals(threadId: string): void {
+    this.allowed.delete(threadId);
   }
 
   private requestApproval(
@@ -546,17 +577,28 @@ export class RunManager {
     callId: string,
     note: string,
     emit: (event: RunEvent) => void,
+    key: string | null = null,
   ): Promise<boolean> {
     if (run.controller.signal.aborted) {
       return Promise.resolve(false);
     }
+    if (key && this.allowed.get(threadId)?.has(key)) {
+      return Promise.resolve(true);
+    }
     const approvalId = randomUUID();
-    emit({ type: "approval_requested", approvalId, callId, note });
+    emit({
+      type: "approval_requested",
+      approvalId,
+      callId,
+      note,
+      ...(key ? { canRemember: true } : {}),
+    });
     this.notify({ kind: "approval", threadId, title: run.stored.thread.title, note });
     return new Promise<boolean>((resolve) => {
       this.approvals.set(approvalId, {
         threadId,
         callId,
+        key,
         resolve: (approved) => {
           emit({ type: "approval_resolved", approvalId, callId, approved });
           resolve(approved);
@@ -606,7 +648,7 @@ export class RunManager {
       kind: "approval",
       threadId,
       title: run.stored.thread.title,
-      note: questions[0]?.question ?? "The agent has a question",
+      note: questions[0]?.question ?? tm("agentHasQuestion"),
     });
     return new Promise<string[][] | null>((resolve) => {
       this.questions.set(questionsId, {

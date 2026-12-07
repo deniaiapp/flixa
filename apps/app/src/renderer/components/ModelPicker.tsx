@@ -16,11 +16,16 @@ import type {
 } from "../../shared/types";
 import { api } from "../lib/api";
 import { formatTokens, formatUsageTier, PLAN_LABELS, planIncludes } from "../lib/format";
+import { useMessages, type Translator } from "../lib/i18n";
 import { ALL_GROUP, filterModels, groupModels } from "../lib/model-groups";
+import { isTouchScreen } from "../lib/platform";
 import { usePresence } from "../lib/use-presence";
 import { useModels } from "../lib/use-models";
+import { modelsMessages } from "../messages/models";
 import { CheckIcon, ChevronDownIcon, SearchIcon } from "./Icons";
 import { hasProviderLogo, ProviderLogo } from "./ProviderLogo";
+
+type ModelsKey = keyof typeof modelsMessages.en;
 
 /** One entry of the menu's side column. */
 interface SideItem {
@@ -103,10 +108,10 @@ function placeMenu(button: DOMRect, size: { width: number; height: number }): Pl
 }
 
 /** Context window and reply limit, e.g. `400k context · 128k output`. */
-function modelFacts(model: ModelOption): string | null {
+function modelFacts(model: ModelOption, t: Translator<ModelsKey>): string | null {
   const facts = [
-    model.contextWindow ? `${formatTokens(model.contextWindow)} context` : null,
-    model.maxOutputTokens ? `${formatTokens(model.maxOutputTokens)} output` : null,
+    model.contextWindow ? t("contextSize", { tokens: formatTokens(model.contextWindow) }) : null,
+    model.maxOutputTokens ? t("outputSize", { tokens: formatTokens(model.maxOutputTokens) }) : null,
   ].filter((fact) => fact !== null);
   return facts.length > 0 ? facts.join(" · ") : null;
 }
@@ -117,6 +122,7 @@ function modelFacts(model: ModelOption): string | null {
  */
 export function ModelPicker(props: ModelPickerProps) {
   const { models, value, providerSide } = props;
+  const t = useMessages(modelsMessages);
   const [open, setOpen] = useState(false);
   const { mounted, closing } = usePresence(open);
   const [query, setQuery] = useState("");
@@ -223,7 +229,8 @@ export function ModelPicker(props: ModelPickerProps) {
   }, [open]);
 
   useEffect(() => {
-    if (open) {
+    // Not on a touch screen: the keyboard would cover the list before anything is typed.
+    if (open && !isTouchScreen()) {
       menuRef.current?.querySelector<HTMLElement>("input")?.focus({ preventScroll: true });
     }
   }, [open]);
@@ -303,14 +310,14 @@ export function ModelPicker(props: ModelPickerProps) {
   const chip =
     selected?.usageTier !== undefined
       ? selected.usageTier > 1
-        ? `Tier ${selected.usageTier}`
+        ? t("tier", { tier: selected.usageTier })
         : null
       : multiplier !== undefined && multiplier !== 1
-        ? `${multiplier}x`
+        ? t("multiplier", { multiplier })
         : null;
   const display =
     providerSide?.display ??
-    (props.loading ? "Loading models…" : (selected?.label ?? (value || "No models")));
+    (props.loading ? t("loadingModels") : (selected?.label ?? (value || t("noModels"))));
   const showChip = chip !== null && (providerSide ? true : !props.loading);
 
   let rowIndex = -1;
@@ -319,15 +326,15 @@ export function ModelPicker(props: ModelPickerProps) {
       <button
         ref={buttonRef}
         type="button"
-        aria-label="Model"
+        aria-label={t("model")}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
-        data-tooltip={providerSide?.title ?? "Model"}
+        data-tooltip={providerSide?.title ?? t("model")}
         // With providers down the side, the menu is also how to leave a provider without models.
         disabled={!providerSide && (props.loading || models.length === 0)}
         onClick={() => (open ? close(false) : openMenu())}
-        className={`flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-[12px] hover:bg-hover hover:text-fg disabled:opacity-50 ${
+        className={`flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-ui-12 hover:bg-hover hover:text-fg disabled:opacity-50 ${
           open ? "bg-hover text-fg" : "text-dim"
         }`}
       >
@@ -336,12 +343,13 @@ export function ModelPicker(props: ModelPickerProps) {
         <span className="flex min-w-0 items-baseline gap-1.5">
           <span className="max-w-64 truncate">{display}</span>
           {showChip ? (
+            // Not on a phone, where the model's name needs the room; the menu shows the tier.
             <span
-              className="shrink-0 rounded border border-line-strong px-1 text-[10.5px] leading-[14px] font-medium tabular-nums"
+              className="shrink-0 rounded border border-line-strong px-1 text-ui-10.5 leading-[14px] font-medium tabular-nums max-sm:hidden"
               data-tooltip={
-                multiplier === undefined
+                multiplier === undefined || chip === null
                   ? undefined
-                  : `${chip}: each token counts ${multiplier}x toward your usage`
+                  : t("multiplierHint", { chip, multiplier })
               }
             >
               {chip}
@@ -377,16 +385,16 @@ export function ModelPicker(props: ModelPickerProps) {
                 setQuery(event.target.value);
                 setActive(0);
               }}
-              placeholder="Search models…"
-              aria-label="Search models"
-              className="h-10 min-w-0 flex-1 bg-transparent text-[13px] text-fg placeholder:text-faint"
+              placeholder={t("searchModelsPlaceholder")}
+              aria-label={t("searchModels")}
+              className="h-10 min-w-0 flex-1 bg-transparent text-ui-13 text-fg placeholder:text-faint"
             />
           </div>
           <div className="flex min-h-0 flex-1">
             {hasSide ? (
               <div
                 role="group"
-                aria-label={providerSide ? "Providers" : "Vendors"}
+                aria-label={providerSide ? t("providers") : t("vendors")}
                 className="flex w-40 shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-line bg-sidebar p-1.5"
               >
                 {sideItems.map((item, index) => {
@@ -398,7 +406,7 @@ export function ModelPicker(props: ModelPickerProps) {
                   return (
                     <div key={item.id} className="shrink-0">
                       {heading ? (
-                        <div className="px-2.5 pt-2 pb-1 text-[11px] font-medium text-faint">
+                        <div className="px-2.5 pt-2 pb-1 text-ui-11 font-medium text-faint">
                           {heading}
                         </div>
                       ) : null}
@@ -410,7 +418,7 @@ export function ModelPicker(props: ModelPickerProps) {
                         // The search box keeps the focus, so typing and the arrow keys go on working.
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={() => selectSide(item.id)}
-                        className={`flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-left text-[12.5px] ${
+                        className={`flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-left text-ui-12.5 ${
                           current
                             ? "bg-canvas font-medium text-fg shadow-sm"
                             : disabled
@@ -421,7 +429,7 @@ export function ModelPicker(props: ModelPickerProps) {
                         {item.icon}
                         <span className="min-w-0 flex-1 truncate">{item.label}</span>
                         {item.count === undefined ? null : (
-                          <span className="shrink-0 text-[11px] text-faint tabular-nums">
+                          <span className="shrink-0 text-ui-11 text-faint tabular-nums">
                             {item.count}
                           </span>
                         )}
@@ -434,16 +442,20 @@ export function ModelPicker(props: ModelPickerProps) {
             <div
               id={listId}
               role="listbox"
-              aria-label="Model"
+              aria-label={t("model")}
               className="flex min-h-0 min-w-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain p-1.5"
             >
               {list.length > 0 ? null : props.loading ? (
-                <p className="px-2.5 py-6 text-center text-[12px] text-faint">Loading models…</p>
+                <p className="px-2.5 py-6 text-center text-ui-12 text-faint">
+                  {t("loadingModels")}
+                </p>
               ) : query.trim() || !providerSide ? (
-                <p className="px-2.5 py-6 text-center text-[12px] text-faint">No models match.</p>
+                <p className="px-2.5 py-6 text-center text-ui-12 text-faint">
+                  {t("noModelsMatch")}
+                </p>
               ) : (
-                <div className="flex flex-col items-center gap-2.5 px-2.5 py-6 text-center text-[12px] text-faint">
-                  <p>No models to list. The provider may need setting up.</p>
+                <div className="flex flex-col items-center gap-2.5 px-2.5 py-6 text-center text-ui-12 text-faint">
+                  <p>{t("noModelsToList")}</p>
                   <button
                     type="button"
                     onClick={() => {
@@ -452,14 +464,14 @@ export function ModelPicker(props: ModelPickerProps) {
                     }}
                     className="h-7 rounded-md border border-line-strong px-2.5 text-fg hover:bg-hover"
                   >
-                    Use this provider
+                    {t("useThisProvider")}
                   </button>
                 </div>
               )}
               {sections.map((section) => (
                 <div key={section.label ?? ""} className="flex shrink-0 flex-col gap-0.5">
                   {section.label ? (
-                    <div className="px-2.5 pt-2 pb-0.5 text-[11px] font-medium text-faint">
+                    <div className="px-2.5 pt-2 pb-0.5 text-ui-11 font-medium text-faint">
                       {section.label}
                     </div>
                   ) : null}
@@ -469,7 +481,7 @@ export function ModelPicker(props: ModelPickerProps) {
                     const isSelected = model.id === value;
                     const locked = isLocked(model);
                     const tier = formatUsageTier(model);
-                    const facts = modelFacts(model);
+                    const facts = modelFacts(model, t);
                     return (
                       <div
                         key={model.id}
@@ -486,29 +498,34 @@ export function ModelPicker(props: ModelPickerProps) {
                           isSelected ? "bg-hover" : index === active ? "bg-hover/60" : ""
                         } ${locked && !isSelected ? "opacity-50" : ""}`}
                       >
-                        <span className="flex items-center gap-1.5 text-[13px] leading-tight">
-                          <span className="min-w-0 truncate font-medium">{model.label}</span>
-                          {tier ? (
-                            <span className="shrink-0 rounded-md border border-line-strong px-1.5 py-px text-[10.5px] font-medium text-dim tabular-nums">
-                              {tier}
+                        <span className="flex items-start gap-2 text-ui-13 leading-tight">
+                          {/* The name in full: the tier and plan go to the next line when
+                              the menu is too narrow for both (a phone). */}
+                          <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1">
+                            <span className="min-w-0 font-medium [overflow-wrap:anywhere]">
+                              {model.label}
                             </span>
-                          ) : null}
-                          {locked && model.plan && model.plan !== "free" ? (
-                            <span
-                              className="shrink-0 rounded-md bg-accent/12 px-1.5 py-px text-[10.5px] font-medium text-accent"
-                              data-tooltip={`Needs the ${PLAN_LABELS[model.plan]} plan`}
-                            >
-                              {PLAN_LABELS[model.plan]}
-                            </span>
-                          ) : null}
-                          <span className="flex-1" />
+                            {tier ? (
+                              <span className="rounded-md border border-line-strong px-1.5 py-px text-ui-10.5 font-medium whitespace-nowrap text-dim tabular-nums">
+                                {tier}
+                              </span>
+                            ) : null}
+                            {locked && model.plan && model.plan !== "free" ? (
+                              <span
+                                className="rounded-md bg-accent/12 px-1.5 py-px text-ui-10.5 font-medium whitespace-nowrap text-accent"
+                                data-tooltip={t("needsPlan", { plan: PLAN_LABELS[model.plan] })}
+                              >
+                                {PLAN_LABELS[model.plan]}
+                              </span>
+                            ) : null}
+                          </span>
                           {isSelected ? (
                             <CheckIcon className="h-3.5 w-3.5 shrink-0 text-accent" />
                           ) : null}
                         </span>
                         {model.description ? (
                           // One line; the row's tooltip has the whole text and the limits.
-                          <span className="truncate text-[11.5px] leading-snug text-dim">
+                          <span className="truncate text-ui-11.5 leading-snug text-dim">
                             {model.description}
                           </span>
                         ) : null}
@@ -525,10 +542,11 @@ export function ModelPicker(props: ModelPickerProps) {
   );
 }
 
-const KIND_GROUPS: Array<{ kind: ProviderInfo["kind"]; label: string }> = [
-  { kind: "flixa", label: "Deni AI" },
-  { kind: "agent", label: "Agents" },
-  { kind: "api", label: "API keys" },
+/** The kinds of provider in the side column's order, each with the message key of its heading. */
+const KIND_GROUPS: Array<{ kind: ProviderInfo["kind"]; label: ModelsKey }> = [
+  { kind: "flixa", label: "groupDeniAi" },
+  { kind: "agent", label: "groupAgents" },
+  { kind: "api", label: "groupApiKeys" },
 ];
 
 /**
@@ -556,6 +574,7 @@ export function ProviderModelPicker(props: {
   /** `model` is null when the provider was picked without one (it lists no models). */
   onPick: (provider: ProviderId, model: string | null) => void;
 }) {
+  const t = useMessages(modelsMessages);
   // The provider whose models the open menu lists; the one in use until another is clicked.
   const [picked, setBrowsed] = useState<ProviderId | null>(null);
   const browsed = picked ?? props.provider;
@@ -592,11 +611,11 @@ export function ProviderModelPicker(props: {
         return {
           id: provider.id,
           label: provider.label,
-          group: group.label,
+          group: t(group.label),
           icon: <ProviderLogo id={provider.id} />,
           disabledReason:
             status && status.state !== "ready"
-              ? (status.detail ?? `${provider.label} is not set up. Set it up in Settings.`)
+              ? (status.detail ?? t("providerNotSetUp", { provider: provider.label }))
               : undefined,
         };
       }),
@@ -605,8 +624,8 @@ export function ProviderModelPicker(props: {
     props.providers.find((provider) => provider.id === props.provider)?.label ?? props.provider;
   const selected = props.models.find((model) => model.id === props.model);
   const modelLabel = props.loading
-    ? "Loading models…"
-    : (selected?.label ?? (props.model || "No models"));
+    ? t("loadingModels")
+    : (selected?.label ?? (props.model || t("noModels")));
 
   return (
     <ModelPicker

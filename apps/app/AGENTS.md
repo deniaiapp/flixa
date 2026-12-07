@@ -41,6 +41,13 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
   `contextCompaction` item, Claude Code's from `status: compacting` and `compact_boundary`,
   an ACP agent's from `compaction_update` (the app advertises `session.compaction`). The
   API-key providers do not compact.
+- "Always allow" in a thread: a provider passes `RunContext.requestApproval` a key
+  (`providers/approval-key.ts`: the exact shell command, or the tool for anything else);
+  `runs.ts` keeps the keys the user allowed per thread, in memory only, and resolves a
+  later request with one of them without asking. `approval_requested` says whether the
+  call offers it (`ToolPart.canRemember`). A provider that cannot tell one call from the
+  next passes no key. Never widen a key (a command prefix, "every command") without the
+  user choosing that in so many words.
 - `src/main/runs.ts` — one run per thread, approvals, throttled saves, the in-memory queue
   of follow-ups (`queue_changed` events; `Thread.queued` is filled in by `ipc.ts` and never
   saved; a completed run sends the whole queue as one message, `sendQueue`), and the notices `index.ts` turns into system notifications.
@@ -66,6 +73,35 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
   `writableRoots` (Codex), the file guard's roots (ACP). `path` stays the working directory.
   `setProjectFolders` reorders them; a new main folder goes through `moveStoredThread`
   (agents' threads restart there, snapshots of the old folder are dropped).
+- Languages: English and Japanese (`src/shared/i18n.ts`: `Locale`, `Settings.language`,
+  `resolveLocale`). Every text a person reads goes through a message set, never a string
+  in a component:
+  - A set is `defineMessages({ en: {…}, ja: {…} })` in `src/renderer/messages/<area>.ts`
+    (one file per view or area; `src/main/messages.ts` for the main process). Its type
+    makes both languages carry every key. Keys are camelCase names of what the text is
+    (`commitAll`, `noUncommitted`), not of where it is.
+  - In a component: `const t = useMessages(diffMessages)`, then `t("key")`,
+    `t("turn", { number })` for `{number}` placeholders, `t.plural("files", count)` for
+    the pair `files_one` / `files_other` (Japanese gives both alike), and
+    `t.rich("pushes", { branch: <span>…</span> })` when a placeholder is an element.
+    Never build a sentence by joining translated pieces or with `count === 1 ? … : …`:
+    word order differs, so the whole sentence is one message.
+  - Outside of a component (a `lib/` function that formats text): `messagesFor(set)`.
+    A table of labels at module level holds keys, not texts, and is translated where it
+    is shown. A helper that needs a component's translator takes it as an argument
+    (`Translator<keyof typeof set.en>`).
+  - Not translated: product and provider names (Deni AI Flixa, Codex, Claude Code),
+    names of tools and commands (`Bash`, `/compact`), branch names, paths, key names
+    (`Ctrl`), what an agent or the main process writes itself (tool output, an error's
+    own text), and `keywords` of palette items (add Japanese ones beside the English).
+  - Dates and numbers: `toLocaleDateString(t.locale, …)`, never `undefined` (the
+    system's language can differ from the app's).
+  - Japanese: plain polite form (です・ます) for sentences, noun phrases for buttons and
+    labels (「スレッドを削除」), no space between Japanese and a placeholder unless the
+    value is Latin text or a number, full-width punctuation in sentences, `…` kept as is.
+    The terms: thread スレッド, project プロジェクト, provider プロバイダー, approval 承認,
+    worktree ワークツリー, pull request プルリクエスト, run 実行, turn ターン, rewind 巻き戻し,
+    settings 設定, sign in サインイン, queue キュー, steer (send now) 今すぐ送信.
 - Tooltips: give a DOM element `data-tooltip="…"`, never `title` (the system's tooltip).
   `TooltipLayer` (`components/Tooltip.tsx`, rendered once in `main.tsx`) shows it on hover
   and on keyboard focus; `\n` starts a new line. An icon-only button still needs its
@@ -94,16 +130,30 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
   and sends `title_changed`. ACP agents call `RunContext.suggestTitle` with their session's
   title instead. Flixa's light models (`FLIXA_LIGHT_MODELS` in `providers/flixa.ts`) also
   run its safety review.
-- `src/main/git.ts` — everything that runs `git` (no shell, no network commands): status,
-  branches, checkout, commit, and `snapshotTree`, which writes the working folder as a tree
+- `src/main/git.ts` — everything that runs `git` (no shell; the one network command is
+  `gitPushBranch`, for a pull request the user creates): status, branches, checkout,
+  commit, worktrees, and `snapshotTree`, which writes the working folder as a tree
   through a temporary index. `runs.ts` takes one snapshot before and after each turn
   (`checkpoint` events → `AssistantMessage.checkpoint`). The renderer parses diffs in
   `src/renderer/lib/diff.ts` and shows them in `components/DiffPanel.tsx`; git state reaches
   components through `GitContext` (`components/GitControls.tsx`).
-- `src/main/github.ts` — pull requests, read through the user's GitHub CLI (`gh pr list |
-  view | diff`, no shell, no token of the app's own; `gh`'s update check is turned off).
-  It runs only when the user opens the pull requests: `DiffPanel` shows the list or one
-  pull request (`components/PullRequests.tsx`, `DiffSource` kind `pr`). Keep it read-only.
+- `src/main/github.ts` — pull requests, through the user's GitHub CLI (`gh pr list |
+  view | diff | create`, no shell, no token of the app's own; `gh`'s update check is turned
+  off). It runs only when the user opens the pull requests or creates one: `DiffPanel`
+  shows the list or one pull request (`components/PullRequests.tsx`, `DiffSource` kind
+  `pr`) and has the form behind `createPullRequest` (IPC: `gitPushBranch`, then `gh pr
+  create`). Everything else there only reads; keep it so.
+- Worktrees of threads: `Thread.worktree` (`ThreadWorktree`), made by `createThread` with
+  `CreateThreadInput.worktree` (`src/main/worktrees.ts`: a `git worktree` under
+  `<app data>/worktrees` on a branch `flixa/…`) and deleted with the thread or its project.
+  A thread with one works there: `runs.ts` gives the provider `projectForRun` (the project
+  with the worktree as its `path`; the snapshots follow), and the IPC methods that take a
+  `threadId` after a `projectId` (`gitStatus`, `gitDiff`, `gitCommit`, `searchFiles`, …)
+  resolve the folder through `workFolder` in `ipc.ts`. A new method about "the project's
+  folder" on behalf of a thread must do the same. In the renderer, `GitUi.threadId` is the
+  thread in view when it has a worktree, and `threadProject` (`src/shared/types.ts`) gives
+  the project with that folder for the terminal and **Open in**; `openProjectIn` and
+  `openTerminal` accept a worktree of one of the project's threads as `folder`.
 - `src/main/rewind.ts` — rewinding a thread to a user message: cuts the transcript and the
   provider state (`TurnCheckpoint.stateMark` for Flixa items and API messages; agents drop
   their session and get `ProviderState.carryOver`, which `runs.ts` sends ahead of the next
@@ -225,15 +275,63 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
   installation with it.
 - `src/main/store.ts` / `secrets.ts` — JSON files and `safeStorage`-encrypted keys in the
   app data folder.
+- Remote access (`Settings.remoteAccess`, off by default): a browser on a paired device
+  uses the app over HTTPS, or over HTTP where the network encrypts.
+  - `src/shared/remote.ts` — its settings and state, and the two lists every method of
+    `INVOKE_METHODS` must be in: `REMOTE_METHODS` (what a device may call) or
+    `LOCAL_ONLY_METHODS`. `remote.test.ts` fails for a method in neither. **A new IPC
+    method goes into `LOCAL_ONLY_METHODS`** unless a phone needs it and it is safe to call
+    from the network; never add keys, sign-ins, settings, files, terminals or anything
+    that opens something on the computer. `settingsForRemote` is what a device gets of the
+    settings: blank a new setting there when it names a path, a command or an address.
+  - `src/main/remote/` — `server.ts` (`node:http` only: the page from `dist/renderer`,
+    `POST /api/pair`, `POST /api/invoke/<method>`, events as server-sent events on
+    `GET /api/events`; the `Host`, `Origin`, header and size checks), `auth.ts` (the
+    pairing secret and the sessions, saved as the secret `remoteAccess`), `policy.ts`
+    (`cleanRemoteSettings`, the addresses to pick from, and `remoteCall`, the rules of one
+    call: the approval cap, no pull requests), `service.ts` (`RemoteAccess`: follows the
+    settings, gives Settings its state). `registerIpc` returns the function that runs a
+    handler for it, so a device's call goes through the same input checks as the window's.
+    `index.ts` passes it the window's push events (`broadcast`); only the channels in
+    `REMOTE_PUSH_CHANNELS` go out.
+  - The page: `src/renderer/remote.html` → `remote.tsx` (a second Vite entry) pairs, then
+    sets `window.flixa` to `createRemoteApi()` (`lib/remote-api.ts`: fetch and
+    `EventSource`) and renders the same `App`. `IS_REMOTE` (`lib/platform.ts`) and the
+    class `remote-hidden` leave out what a device cannot do; the server refuses it in any
+    case, so hiding is for the interface only. `AppApi.onResync` fires when the connection
+    came back, and `App` reads the open threads again. The phone layout is CSS at the end
+    of `styles.css` (`max-width: 640px`; the window is never that narrow).
+    `public/remote-sw.js` only shows notifications: it must never fetch or cache.
+  - Settings UI: `components/RemoteAccessPanel.tsx` (the QR code is drawn by `lib/qr.ts`,
+    no package), `RemoteIndicator.tsx` in the sidebar, and on a device
+    `RemoteDevicePage.tsx` in place of Settings.
 
 ## Rules
 
+- **Remote access stays opt-in and local.** Nothing listens until the user turns it on;
+  it listens on one address the user picked (never `0.0.0.0`), calls no service (no relay,
+  no push service, no tunnel), and a device reaches only `REMOTE_METHODS`.
+- **No plain HTTP on a network that does not encrypt.** `needsCertificate`
+  (`src/shared/remote.ts`) says which kinds of address are served over HTTPS only (a
+  network's own); `RemoteAccess.sync` refuses to listen on one without a certificate.
+  The certificate is in `RemoteSettings.certFile` / `keyFile` (read by
+  `src/main/remote/tls.ts`): Tailscale's (`tailscale cert`, the recommended way), the
+  user's own files, or one the app makes on the user's click (`src/main/remote/local-cert.ts`):
+  self-signed, or signed by the app's own authority. That authority must stay held to its
+  use: name constraints (critical) for the private networks' addresses and no DNS name,
+  extended key usage for TLS servers, path length 0, its key only in the encrypted secret
+  store (`remoteAuthority`). Never widen those, never make one without the user's click,
+  and never serve with a certificate that is expired or does not match its key.
+  The one plain HTTP there is beside it is the authority's setup page
+  (`RemoteServer.setup`, `src/main/remote/setup-page.ts`): the page and the authority,
+  nothing else. Never give it a script, a cookie, the API, or anything of pairing.
 - **No telemetry.** Never add analytics, crash/error reporting, auto-update, or "phone
   home" code or packages; `scripts/check-no-telemetry.mjs` (part of `pnpm test`) enforces
   the obvious cases. New network calls must be ones the user asked for, and must be listed
   in the README privacy table. Agents the app starts get their documented telemetry
   switches turned off (`CODEX_PRIVACY_CONFIG`, `CLAUDE_CODE_PRIVACY_ENV`,
-  `ANTIGRAVITY_ARGS`, `ACP_PRESETS[…].env`). The one
+  `ANTIGRAVITY_ARGS`, `ACP_PRESETS[…].env`), and every one gets `AGENT_PRIVACY_ENV`
+  (`DO_NOT_TRACK=1`, under the user's own variables). The one
   exception is the user's own opt-in to Claude Code's telemetry (`claudeCodeTelemetry`,
   off by default); never turn an agent's telemetry on without such a setting.
 - Agent providers never read, store, or forward the agent's own credentials; sign-in runs

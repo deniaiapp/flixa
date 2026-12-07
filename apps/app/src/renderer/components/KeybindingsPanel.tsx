@@ -1,15 +1,18 @@
 import { useState } from "react";
 import {
   assignBinding,
-  bindingProblem,
+  bindingProblemKind,
   formatBinding,
   KEY_ACTIONS,
   pressBinding,
   resolveKeybindings,
+  type BindingProblem,
   type KeyActionId,
   type KeybindingOverrides,
 } from "../../shared/keybindings";
+import { useMessages } from "../lib/i18n";
 import { IS_MAC } from "../lib/platform";
+import { bindingProblemMessages, keyActionMessages, keyboardMessages } from "../messages/keyboard";
 import { XIcon } from "./Icons";
 
 interface KeybindingsPanelProps {
@@ -22,12 +25,15 @@ interface KeybindingsPanelProps {
  * another action had moves over, and that action is left without one.
  */
 export function KeybindingsPanel({ overrides, onChange }: KeybindingsPanelProps) {
+  const t = useMessages(keyboardMessages);
+  const actionName = useMessages(keyActionMessages);
+  const problemText = useMessages(bindingProblemMessages);
   const bindings = resolveKeybindings(overrides);
   /** The action whose keys are being recorded, and why the last press was refused. */
   const [recording, setRecording] = useState<KeyActionId | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<BindingProblem | null>(null);
   /** What the last change took from another action, so it does not go unnoticed. */
-  const [moved, setMoved] = useState<string | null>(null);
+  const [moved, setMoved] = useState<{ binding: string; from: KeyActionId } | null>(null);
 
   const stop = () => {
     setRecording(null);
@@ -39,11 +45,7 @@ export function KeybindingsPanel({ overrides, onChange }: KeybindingsPanelProps)
       binding === null
         ? undefined
         : KEY_ACTIONS.find((other) => other.id !== action && bindings[other.id] === binding);
-    setMoved(
-      previousOwner && binding
-        ? `${formatBinding(binding, IS_MAC)} was the shortcut of “${previousOwner.label}”, which now has none.`
-        : null,
-    );
+    setMoved(previousOwner && binding ? { binding, from: previousOwner.id } : null);
     onChange(assignBinding(overrides, action, binding));
     stop();
   };
@@ -51,9 +53,9 @@ export function KeybindingsPanel({ overrides, onChange }: KeybindingsPanelProps)
   const changed = Object.keys(overrides).length > 0;
 
   return (
-    <section className="rounded-xl border border-line bg-raised p-5 text-[13px]">
+    <section className="rounded-xl border border-line bg-raised p-5 text-ui-13">
       <div className="mb-1.5 flex items-center justify-between gap-3">
-        <h2 className="text-[14px] font-semibold">Keyboard shortcuts</h2>
+        <h2 className="text-ui-14 font-semibold">{t("title")}</h2>
         <button
           type="button"
           disabled={!changed}
@@ -62,30 +64,28 @@ export function KeybindingsPanel({ overrides, onChange }: KeybindingsPanelProps)
             stop();
             onChange({});
           }}
-          className="h-7 rounded-md border border-line-strong px-2.5 text-[12px] hover:bg-hover disabled:opacity-50"
+          className="h-7 rounded-md border border-line-strong px-2.5 text-ui-12 hover:bg-hover disabled:opacity-50"
         >
-          Reset all
+          {t("resetAll")}
         </button>
       </div>
-      <p className="mb-3 leading-relaxed text-dim">
-        Click a shortcut, then press the keys you want. A shortcut needs{" "}
-        {IS_MAC ? "⌘, ⌃, or ⌥" : "Ctrl or Alt"} (or is a function key). Esc cancels.
-      </p>
+      <p className="mb-3 leading-relaxed text-dim">{t(IS_MAC ? "introMac" : "intro")}</p>
       <ul className="flex flex-col divide-y divide-line">
         {KEY_ACTIONS.map((action) => {
           const binding = bindings[action.id];
           const isRecording = recording === action.id;
           const isDefault = binding === action.default;
+          const name = actionName(action.id);
           return (
             <li key={action.id} className="flex min-h-11 items-center gap-3 py-1.5">
               <span className="min-w-0 flex-1">
-                <span className="block">{action.label}</span>
+                <span className="block">{name}</span>
                 {isRecording && problem ? (
                   <span
                     role="alert"
-                    className="mt-0.5 block text-[12px] text-red-600 dark:text-red-400"
+                    className="mt-0.5 block text-ui-12 text-red-600 dark:text-red-400"
                   >
-                    {problem}
+                    {problemText(problem)}
                   </span>
                 ) : null}
               </span>
@@ -93,18 +93,20 @@ export function KeybindingsPanel({ overrides, onChange }: KeybindingsPanelProps)
                 <button
                   type="button"
                   onClick={() => assign(action.id, action.default)}
-                  data-tooltip={`Back to ${formatBinding(action.default, IS_MAC)}`}
-                  className="h-7 shrink-0 rounded-md px-2 text-[12px] text-dim hover:bg-hover hover:text-fg"
+                  data-tooltip={t("backTo", { keys: formatBinding(action.default, IS_MAC) })}
+                  className="h-7 shrink-0 rounded-md px-2 text-ui-12 text-dim hover:bg-hover hover:text-fg"
                 >
-                  Reset
+                  {t("reset")}
                 </button>
               )}
               <button
                 type="button"
                 aria-label={
                   isRecording
-                    ? `Press the new shortcut for ${action.label}`
-                    : `${action.label}: ${binding ? formatBinding(binding, IS_MAC) : "no shortcut"}. Change`
+                    ? t("pressNewShortcut", { action: name })
+                    : binding
+                      ? t("changeShortcut", { action: name, keys: formatBinding(binding, IS_MAC) })
+                      : t("changeNoShortcut", { action: name })
                 }
                 onClick={() => {
                   setMoved(null);
@@ -130,25 +132,29 @@ export function KeybindingsPanel({ overrides, onChange }: KeybindingsPanelProps)
                   if (!pressed) {
                     return;
                   }
-                  const reason = bindingProblem(pressed);
+                  const reason = bindingProblemKind(pressed);
                   if (reason) {
                     setProblem(reason);
                   } else {
                     assign(action.id, pressed);
                   }
                 }}
-                className={`h-7 min-w-24 shrink-0 rounded-md border px-2.5 text-center text-[12px] ${
+                className={`h-7 min-w-24 shrink-0 rounded-md border px-2.5 text-center text-ui-12 ${
                   isRecording
                     ? "border-accent bg-canvas text-fg"
                     : "border-line-strong hover:bg-hover"
                 } ${binding || isRecording ? "" : "text-faint"}`}
               >
-                {isRecording ? "Press keys…" : binding ? formatBinding(binding, IS_MAC) : "Not set"}
+                {isRecording
+                  ? t("pressKeys")
+                  : binding
+                    ? formatBinding(binding, IS_MAC)
+                    : t("notSet")}
               </button>
               <button
                 type="button"
-                aria-label={`Remove the shortcut of ${action.label}`}
-                data-tooltip="Remove shortcut"
+                aria-label={t("removeShortcutOf", { action: name })}
+                data-tooltip={t("removeShortcut")}
                 disabled={binding === null}
                 onClick={() => {
                   setMoved(null);
@@ -163,8 +169,11 @@ export function KeybindingsPanel({ overrides, onChange }: KeybindingsPanelProps)
         })}
       </ul>
       {moved ? (
-        <p role="status" className="mt-3 text-[12px] text-dim">
-          {moved}
+        <p role="status" className="mt-3 text-ui-12 text-dim">
+          {t("moved", {
+            keys: formatBinding(moved.binding, IS_MAC),
+            action: actionName(moved.from),
+          })}
         </p>
       ) : null}
     </section>

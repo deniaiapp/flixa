@@ -6,8 +6,11 @@ import type {
   PullRequestComment,
   PullRequestSummary,
 } from "../../shared/types";
+import { splitMessage } from "../../shared/i18n";
 import { api, describeError } from "../lib/api";
+import { messagesFor, useMessages, type Translator } from "../lib/i18n";
 import { MARKDOWN_PLUGINS } from "../lib/markdown";
+import { pullRequestMessages } from "../messages/pull-requests";
 import { GitContext } from "./GitControls";
 import {
   AlertIcon,
@@ -19,6 +22,8 @@ import {
   SpinnerIcon,
   XIcon,
 } from "./Icons";
+
+type Messages = Translator<keyof typeof pullRequestMessages.en>;
 
 type Loaded<T> = { key: string; value: T } | { key: string; error: string };
 
@@ -45,7 +50,7 @@ function useGitHub<T>(key: string, version: number, read: () => Promise<T>): Loa
 
 function Loading({ children }: { children: string }) {
   return (
-    <div className="flex items-center gap-2 p-2 text-[13px] text-faint">
+    <div className="flex items-center gap-2 p-2 text-ui-13 text-faint">
       <SpinnerIcon className="h-3.5 w-3.5" /> {children}
     </div>
   );
@@ -53,50 +58,52 @@ function Loading({ children }: { children: string }) {
 
 function Problem({ children }: { children: string }) {
   return (
-    <div className="flex gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/8 px-3 py-2.5 text-[13px]">
+    <div className="flex gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/8 px-3 py-2.5 text-ui-13">
       <AlertIcon className="mt-0.5 h-4 w-4 text-amber-500" />
       <span className="min-w-0 whitespace-pre-wrap">{children}</span>
     </div>
   );
 }
 
-const STATE_STYLE: Record<string, string> = {
-  Open: "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
-  Draft: "border-line-strong bg-raised text-dim",
-  Merged: "border-violet-500/40 bg-violet-500/10 text-violet-600 dark:text-violet-400",
-  Closed: "border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-400",
+type StateKey = "stateOpen" | "stateDraft" | "stateMerged" | "stateClosed";
+
+const STATE_STYLE: Record<StateKey, string> = {
+  stateOpen: "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
+  stateDraft: "border-line-strong bg-raised text-dim",
+  stateMerged: "border-violet-500/40 bg-violet-500/10 text-violet-600 dark:text-violet-400",
+  stateClosed: "border-red-500/40 bg-red-500/10 text-red-600 dark:text-red-400",
 };
 
-function stateLabel(pullRequest: PullRequestSummary): string {
-  if (pullRequest.state === "merged") return "Merged";
-  if (pullRequest.state === "closed") return "Closed";
-  return pullRequest.draft ? "Draft" : "Open";
+function stateKey(pullRequest: PullRequestSummary): StateKey {
+  if (pullRequest.state === "merged") return "stateMerged";
+  if (pullRequest.state === "closed") return "stateClosed";
+  return pullRequest.draft ? "stateDraft" : "stateOpen";
 }
 
 function StateBadge({ pullRequest }: { pullRequest: PullRequestSummary }) {
-  const label = stateLabel(pullRequest);
+  const t = useMessages(pullRequestMessages);
+  const state = stateKey(pullRequest);
   return (
     <span
-      className={`shrink-0 rounded-full border px-2 py-px text-[11px] font-medium ${STATE_STYLE[label] ?? ""}`}
+      className={`shrink-0 rounded-full border px-2 py-px text-ui-11 font-medium ${STATE_STYLE[state]}`}
     >
-      {label}
+      {t(state)}
     </span>
   );
 }
 
 /** `3 hours ago`, `2 days ago`, or the date once it is more than a month back. */
-function timeAgo(iso: string): string {
+function timeAgo(iso: string, t: Messages): string {
   const then = Date.parse(iso);
   if (Number.isNaN(then)) {
     return "";
   }
   const minutes = Math.round((Date.now() - then) / 60_000);
-  const plural = (value: number, unit: string) => `${value} ${unit}${value === 1 ? "" : "s"} ago`;
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return plural(minutes, "minute");
-  if (minutes < 60 * 24) return plural(Math.round(minutes / 60), "hour");
-  if (minutes < 60 * 24 * 30) return plural(Math.round(minutes / (60 * 24)), "day");
-  return new Date(then).toLocaleDateString(undefined, {
+  if (minutes < 1) return t("justNow");
+  if (minutes < 60) return t.plural("minutesAgo", minutes);
+  if (minutes < 60 * 24) return t.plural("hoursAgo", Math.round(minutes / 60));
+  if (minutes < 60 * 24 * 30) return t.plural("daysAgo", Math.round(minutes / (60 * 24)));
+  return new Date(then).toLocaleDateString(t.locale, {
     year: "numeric",
     month: "short",
     day: "numeric",
@@ -113,16 +120,20 @@ export function PullRequestList({
   version: number;
   onPick: (number: number) => void;
 }) {
+  const t = useMessages(pullRequestMessages);
   const git = useContext(GitContext);
-  const loaded = useGitHub(projectId, version, () => api.listPullRequests(projectId));
+  const threadId = git.threadId;
+  const loaded = useGitHub(`${projectId}:${threadId ?? ""}`, version, () =>
+    api.listPullRequests(projectId, threadId),
+  );
   if (loaded === null) {
-    return <Loading>Reading pull requests…</Loading>;
+    return <Loading>{t("readingList")}</Loading>;
   }
   if ("error" in loaded) {
     return <Problem>{loaded.error}</Problem>;
   }
   if (loaded.value.length === 0) {
-    return <p className="p-2 text-[13px] text-faint">No open pull requests.</p>;
+    return <p className="p-2 text-ui-13 text-faint">{t("noneOpen")}</p>;
   }
   const branch = git.status?.branch;
   const ordered = [
@@ -140,11 +151,13 @@ export function PullRequestList({
           >
             <PullRequestIcon className="h-3.5 w-3.5 text-faint" />
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate text-[13px]">{pullRequest.title}</span>
-              <span className="truncate text-[11.5px] text-faint">
-                #{pullRequest.number} · {pullRequest.author} · {pullRequest.branch}
-                {pullRequest.branch === branch ? " (this branch)" : ""} ·{" "}
-                {timeAgo(pullRequest.updatedAt)}
+              <span className="truncate text-ui-13">{pullRequest.title}</span>
+              <span className="truncate text-ui-11.5 text-faint">
+                #{pullRequest.number} · {pullRequest.author} ·{" "}
+                {pullRequest.branch === branch
+                  ? t("thisBranch", { branch: pullRequest.branch })
+                  : pullRequest.branch}{" "}
+                · {timeAgo(pullRequest.updatedAt, t)}
               </span>
             </span>
             {pullRequest.draft ? <StateBadge pullRequest={pullRequest} /> : null}
@@ -164,12 +177,14 @@ const PR_MARKDOWN: Components = {
     </div>
   ),
   // Images are on GitHub; the app loads nothing from there on its own.
-  img: ({ alt }) => <span className="text-faint">[{alt || "image"}]</span>,
+  img: ({ alt }) => (
+    <span className="text-faint">[{alt || messagesFor(pullRequestMessages)("image")}]</span>
+  ),
 };
 
 function Body({ text }: { text: string }) {
   return (
-    <div className="markdown text-[13px]">
+    <div className="markdown text-ui-13">
       <Markdown remarkPlugins={MARKDOWN_PLUGINS} components={PR_MARKDOWN}>
         {text}
       </Markdown>
@@ -185,23 +200,24 @@ function CheckMark({ state }: { state: PullRequestCheck["state"] }) {
 }
 
 function Checks({ checks }: { checks: PullRequestCheck[] }) {
+  const t = useMessages(pullRequestMessages);
   const failed = checks.filter((check) => check.state === "failed").length;
   const pending = checks.filter((check) => check.state === "pending").length;
   // Everything passed: one line is enough until it is asked for.
   const [open, setOpen] = useState(failed > 0 || pending > 0);
   const summary =
     failed > 0
-      ? `${failed} of ${checks.length} checks failed`
+      ? t("checksFailed", { failed, total: checks.length })
       : pending > 0
-        ? `${pending} of ${checks.length} checks running`
-        : `${checks.length} ${checks.length === 1 ? "check" : "checks"} passed`;
+        ? t("checksRunning", { pending, total: checks.length })
+        : t.plural("checksPassed", checks.length);
   return (
     <section className="overflow-hidden rounded-lg border border-line">
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
-        className="flex h-8 w-full items-center gap-2 bg-raised px-2.5 text-left text-[12px] hover:bg-hover"
+        className="flex h-8 w-full items-center gap-2 bg-raised px-2.5 text-left text-ui-12 hover:bg-hover"
       >
         <ChevronRightIcon
           className={`h-3.5 w-3.5 text-faint transition-transform ${open ? "rotate-90" : ""}`}
@@ -210,7 +226,7 @@ function Checks({ checks }: { checks: PullRequestCheck[] }) {
         {summary}
       </button>
       {open ? (
-        <ul className="divide-y divide-line border-t border-line text-[12px]">
+        <ul className="divide-y divide-line border-t border-line text-ui-12">
           {checks.map((check, index) => (
             <li key={`${check.name}:${index}`} className="flex h-8 items-center gap-2 px-2.5">
               <CheckMark state={check.state} />
@@ -220,8 +236,8 @@ function Checks({ checks }: { checks: PullRequestCheck[] }) {
               {check.url ? (
                 <button
                   type="button"
-                  aria-label={`Open ${check.name} in the browser`}
-                  data-tooltip="Open in the browser"
+                  aria-label={t("openCheckInBrowser", { name: check.name })}
+                  data-tooltip={t("openInBrowser")}
                   onClick={() => void api.openExternal(check.url ?? "")}
                   className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-dim hover:bg-hover hover:text-fg"
                 >
@@ -236,31 +252,42 @@ function Checks({ checks }: { checks: PullRequestCheck[] }) {
   );
 }
 
-const REVIEW_LABEL: Record<NonNullable<PullRequestComment["review"]>, string> = {
-  approved: "approved",
-  changes_requested: "requested changes",
-  commented: "reviewed",
-};
+/** Who reviewed and how, as one sentence with the author's name in it. */
+const REVIEW_MESSAGE = {
+  approved: "reviewApproved",
+  changes_requested: "reviewChangesRequested",
+  commented: "reviewCommented",
+} as const satisfies Record<NonNullable<PullRequestComment["review"]>, string>;
 
 function Comment({ comment }: { comment: PullRequestComment }) {
+  const t = useMessages(pullRequestMessages);
+  const author = (
+    <span key="author" className="font-medium">
+      {comment.author || t("someone")}
+    </span>
+  );
+  const reviewClass =
+    comment.review === "approved"
+      ? "text-emerald-600 dark:text-emerald-400"
+      : comment.review === "changes_requested"
+        ? "text-red-600 dark:text-red-400"
+        : "text-dim";
   return (
     <li className="overflow-hidden rounded-lg border border-line">
-      <div className="flex h-8 items-center gap-1.5 bg-raised px-3 text-[12px]">
-        <span className="font-medium">{comment.author || "Someone"}</span>
-        {comment.review ? (
-          <span
-            className={
-              comment.review === "approved"
-                ? "text-emerald-600 dark:text-emerald-400"
-                : comment.review === "changes_requested"
-                  ? "text-red-600 dark:text-red-400"
-                  : "text-dim"
-            }
-          >
-            {REVIEW_LABEL[comment.review]}
-          </span>
-        ) : null}
-        <span className="text-faint">· {timeAgo(comment.createdAt)}</span>
+      <div className="flex h-8 items-center gap-1.5 bg-raised px-3 text-ui-12">
+        {comment.review
+          ? // The sentence's own words take the review's color; the name keeps its own.
+            splitMessage(t(REVIEW_MESSAGE[comment.review]), { author }).map((part, index) =>
+              typeof part === "string" ? (
+                <span key={index} className={reviewClass}>
+                  {part}
+                </span>
+              ) : (
+                part
+              ),
+            )
+          : author}
+        <span className="text-faint">· {timeAgo(comment.createdAt, t)}</span>
       </div>
       {comment.body.trim() ? (
         <div className="border-t border-line px-3 py-2">
@@ -271,11 +298,11 @@ function Comment({ comment }: { comment: PullRequestComment }) {
   );
 }
 
-const DECISION_LABEL: Record<NonNullable<PullRequest["reviewDecision"]>, string> = {
-  approved: "Approved",
-  changes_requested: "Changes requested",
-  review_required: "Review required",
-};
+const DECISION_MESSAGE = {
+  approved: "decisionApproved",
+  changes_requested: "decisionChangesRequested",
+  review_required: "decisionReviewRequired",
+} as const satisfies Record<NonNullable<PullRequest["reviewDecision"]>, string>;
 
 /** One pull request: what it is, its checks, its description, and its conversation. */
 export function PullRequestView({
@@ -287,11 +314,13 @@ export function PullRequestView({
   number: number;
   version: number;
 }) {
-  const loaded = useGitHub(`${projectId}:${number}`, version, () =>
-    api.getPullRequest(projectId, number),
+  const t = useMessages(pullRequestMessages);
+  const { threadId } = useContext(GitContext);
+  const loaded = useGitHub(`${projectId}:${threadId ?? ""}:${number}`, version, () =>
+    api.getPullRequest(projectId, number, threadId),
   );
   if (loaded === null) {
-    return <Loading>Reading the pull request…</Loading>;
+    return <Loading>{t("readingOne")}</Loading>;
   }
   if ("error" in loaded) {
     return <Problem>{loaded.error}</Problem>;
@@ -300,16 +329,18 @@ export function PullRequestView({
   return (
     <div className="flex flex-col gap-3 pr-2.5">
       <div className="flex flex-col gap-1.5">
-        <h2 className="text-[15px] leading-snug font-semibold">
+        <h2 className="text-ui-15 leading-snug font-semibold">
           {pullRequest.title} <span className="font-normal text-faint">#{pullRequest.number}</span>
         </h2>
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-dim">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-ui-12 text-dim">
           <StateBadge pullRequest={pullRequest} />
           <span>{pullRequest.author}</span>
-          <span className="font-mono text-[11.5px]">
+          <span className="font-mono text-ui-11.5">
             {pullRequest.branch} → {pullRequest.baseBranch}
           </span>
-          <span className="text-faint">updated {timeAgo(pullRequest.updatedAt)}</span>
+          <span className="text-faint">
+            {t("updated", { time: timeAgo(pullRequest.updatedAt, t) })}
+          </span>
           {pullRequest.url ? (
             <button
               type="button"
@@ -317,12 +348,12 @@ export function PullRequestView({
               className="flex h-6 items-center gap-1 rounded-md px-1.5 text-dim hover:bg-hover hover:text-fg"
             >
               <OpenIcon className="h-3 w-3" />
-              Open on GitHub
+              {t("openOnGitHub")}
             </button>
           ) : null}
         </div>
         {pullRequest.reviewDecision || pullRequest.conflicts ? (
-          <div className="flex flex-wrap gap-x-3 text-[12px]">
+          <div className="flex flex-wrap gap-x-3 text-ui-12">
             {pullRequest.reviewDecision ? (
               <span
                 className={
@@ -333,12 +364,12 @@ export function PullRequestView({
                       : "text-dim"
                 }
               >
-                {DECISION_LABEL[pullRequest.reviewDecision]}
+                {t(DECISION_MESSAGE[pullRequest.reviewDecision])}
               </span>
             ) : null}
             {pullRequest.conflicts ? (
               <span className="text-amber-600 dark:text-amber-400">
-                Conflicts with {pullRequest.baseBranch}
+                {t("conflictsWith", { branch: pullRequest.baseBranch })}
               </span>
             ) : null}
           </div>
@@ -354,15 +385,15 @@ export function PullRequestView({
       ) : null}
 
       {pullRequest.comments.length > 0 ? (
-        <ul aria-label="Conversation" className="flex flex-col gap-2">
+        <ul aria-label={t("conversation")} className="flex flex-col gap-2">
           {pullRequest.comments.map((comment) => (
             <Comment key={comment.id} comment={comment} />
           ))}
         </ul>
       ) : null}
 
-      <h3 className="pt-1 text-[12px] font-medium text-dim">
-        {pullRequest.changedFiles} {pullRequest.changedFiles === 1 ? "file" : "files"} changed
+      <h3 className="pt-1 text-ui-12 font-medium text-dim">
+        {t.plural("filesChanged", pullRequest.changedFiles)}
       </h3>
     </div>
   );

@@ -4,6 +4,7 @@ import type {
   ExtraProviderId,
   ProviderEnv,
   ApprovalLevel,
+  CreatedPullRequest,
   DiffResult,
   DiffSource,
   EditorInfo,
@@ -18,6 +19,7 @@ import type {
   FlixaUsage,
   ModelOption,
   NewImage,
+  NewPullRequest,
   Project,
   TerminalEvent,
   TerminalInfo,
@@ -30,6 +32,7 @@ import type {
   ThreadSummary,
   UpdateCheck,
 } from "./types";
+import type { MadeCertificateKind, RemoteState } from "./remote";
 
 export interface AppInfo {
   name: string;
@@ -44,6 +47,12 @@ export interface CreateThreadInput {
   model: string;
   approval: ApprovalLevel;
   effort?: string;
+  /**
+   * Give the thread a git worktree of its own, on a new branch from the commit the project
+   * is on. `hint` (the first message) names the branch. Needs a project that is a git
+   * repository with a commit.
+   */
+  worktree?: { hint: string };
 }
 
 export interface UpdateThreadInput {
@@ -96,6 +105,10 @@ export interface AppApi {
    * manager becomes the one opened next time (`Settings.preferredEditor`).
    */
   openProjectIn(projectId: string, editorId: string, folder?: string): Promise<void>;
+  /*
+   * `threadId` below: a thread of the project. When it works in a worktree of its own
+   * (`Thread.worktree`), the call is about that folder instead of the project's.
+   */
 
   getSettings(): Promise<Settings>;
   updateSettings(patch: Partial<Settings>): Promise<Settings>;
@@ -126,14 +139,14 @@ export interface AppApi {
   /** An attached image as a data URL; null when its file is gone. */
   readAttachment(threadId: string, imageId: string): Promise<string | null>;
   /** Project files matching what was typed after `@`, best first. */
-  searchFiles(projectId: string, query: string): Promise<string[]>;
+  searchFiles(projectId: string, query: string, threadId?: string): Promise<string[]>;
   /**
    * Remove a user message and everything after it. With `restoreFiles`, the project folder
    * goes back to how it was before that message. Refused while the thread is running.
    */
   rewindThread(threadId: string, messageId: string, restoreFiles: boolean): Promise<RewindOutcome>;
   /** Make the project folder match a snapshot (used to undo a rewind's restore). */
-  restoreFiles(projectId: string, tree: string): Promise<number>;
+  restoreFiles(projectId: string, tree: string, threadId?: string): Promise<number>;
   removeQueuedMessage(threadId: string, messageId: string): Promise<void>;
   /**
    * Send a queued message now. An idle thread starts a run with it; a running one gets it
@@ -143,7 +156,12 @@ export interface AppApi {
   /** Stop one of the thread's background tasks (`Thread.backgroundTasks`). */
   stopBackgroundTask(threadId: string, taskId: string): Promise<void>;
   stopRun(threadId: string): Promise<void>;
-  respondApproval(approvalId: string, approved: boolean): Promise<void>;
+  /**
+   * Answer an approval. With `remember` (and `approved`), calls like this one run without
+   * asking for the rest of the thread, until the app is closed: the same shell command, or
+   * the same tool for anything else. Only where the call offers it (`ToolPart.canRemember`).
+   */
+  respondApproval(approvalId: string, approved: boolean, remember?: boolean): Promise<void>;
   /**
    * Answer the agent's questions (`ToolPart.questions`): for each question the labels
    * chosen, or what the user wrote instead. `null` dismisses them without an answer.
@@ -151,19 +169,29 @@ export interface AppApi {
   respondQuestions(questionsId: string, answers: string[][] | null): Promise<void>;
 
   /** Branch and changed files of the project folder. */
-  gitStatus(projectId: string): Promise<GitStatus>;
-  gitBranches(projectId: string): Promise<string[]>;
+  gitStatus(projectId: string, threadId?: string): Promise<GitStatus>;
+  gitBranches(projectId: string, threadId?: string): Promise<string[]>;
   /** Switch branches, or create one from the current commit. Refused while a run is in progress. */
-  gitCheckout(projectId: string, branch: string, create: boolean): Promise<void>;
-  gitDiff(projectId: string, source: DiffSource): Promise<DiffResult>;
+  gitCheckout(projectId: string, branch: string, create: boolean, threadId?: string): Promise<void>;
+  gitDiff(projectId: string, source: DiffSource, threadId?: string): Promise<DiffResult>;
   /**
    * The open pull requests of the project's GitHub repository, through the user's GitHub
    * CLI. Called only when the user opens them.
    */
-  listPullRequests(projectId: string): Promise<PullRequestSummary[]>;
-  getPullRequest(projectId: string, number: number): Promise<PullRequest>;
+  listPullRequests(projectId: string, threadId?: string): Promise<PullRequestSummary[]>;
+  getPullRequest(projectId: string, number: number, threadId?: string): Promise<PullRequest>;
   /** Stage everything and commit. Resolves to the new commit's short id and subject. */
-  gitCommit(projectId: string, message: string): Promise<string>;
+  gitCommit(projectId: string, message: string, threadId?: string): Promise<string>;
+  /**
+   * Push the branch the folder is on and open a pull request for it, through the user's
+   * git and GitHub CLI. Only on the user's click: it is the one thing here that sends the
+   * repository's commits anywhere.
+   */
+  createPullRequest(
+    projectId: string,
+    input: NewPullRequest,
+    threadId?: string,
+  ): Promise<CreatedPullRequest>;
 
   /** The terminal panel's shells that are running, of every project. */
   listTerminals(): Promise<TerminalInfo[]>;
@@ -234,6 +262,33 @@ export interface AppApi {
   /** Replace an agent's environment variables. Its running processes are ended. */
   setProviderEnv(provider: ProviderId, env: ProviderEnv): Promise<void>;
 
+  /** Remote access: whether it listens, the pairing link, and the paired devices. */
+  remoteState(): Promise<RemoteState>;
+  /** Replace the pairing link with a new one; the old one stops working. */
+  remoteNewPairingLink(): Promise<RemoteState>;
+  /** Unpair one device, or with null all of them. */
+  remoteRevoke(sessionId: string | null): Promise<RemoteState>;
+  /**
+   * Have Tailscale get an HTTPS certificate for this computer's `ts.net` name and use it
+   * for remote access, on its Tailscale address. Only on the user's click: Tailscale
+   * contacts its own service and Let's Encrypt for it.
+   */
+  remoteTailscaleCertificate(): Promise<RemoteState>;
+  /**
+   * Make a certificate for this computer's private network addresses and use it: signed by
+   * the app's own authority (made the first time; each device installs it once), or
+   * self-signed (browsers warn on every visit). Nothing goes to the network.
+   */
+  remoteMakeCertificate(kind: MadeCertificateKind): Promise<RemoteState>;
+  /** Delete the app's own authority, its key, and the certificate it signed. */
+  remoteDeleteAuthority(): Promise<RemoteState>;
+  /** True in a browser on a paired device, where the API goes over the network. */
+  readonly remote?: boolean;
+  /** Remote only: the connection came back, and what is shown may have missed events. */
+  onResync?(listener: () => void): () => void;
+  /** Remote access started or stopped, or a device paired, connected or left. */
+  onRemoteChanged(listener: () => void): () => void;
+
   onThreadEvent(listener: (event: ThreadEvent) => void): () => void;
   onThreadsChanged(listener: () => void): () => void;
   onFlixaLogin(listener: (event: FlixaLoginEvent) => void): () => void;
@@ -252,6 +307,7 @@ export const PUSH_CHANNELS = {
   providersChanged: "flixa:providers-changed",
   settingsChanged: "flixa:settings-changed",
   terminalEvent: "flixa:terminal-event",
+  remoteChanged: "flixa:remote-changed",
 } as const;
 
 /** Request/response methods; each is invoked on the channel `flixa:<method>`. */
@@ -296,6 +352,7 @@ export const INVOKE_METHODS = [
   "listPullRequests",
   "getPullRequest",
   "gitCommit",
+  "createPullRequest",
   "listTerminals",
   "openTerminal",
   "readTerminal",
@@ -322,6 +379,12 @@ export const INVOKE_METHODS = [
   "clearApiKey",
   "getProviderEnv",
   "setProviderEnv",
+  "remoteState",
+  "remoteNewPairingLink",
+  "remoteRevoke",
+  "remoteMakeCertificate",
+  "remoteDeleteAuthority",
+  "remoteTailscaleCertificate",
 ] as const satisfies readonly (keyof AppApi)[];
 
 export type InvokeMethod = (typeof INVOKE_METHODS)[number];

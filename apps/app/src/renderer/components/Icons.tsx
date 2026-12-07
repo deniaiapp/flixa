@@ -310,6 +310,17 @@ export function ScaleIcon(props: IconProps) {
   );
 }
 
+/** A phone beside a screen: remote access. */
+export function DevicesIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <rect x="2.5" y="4" width="13" height="10" rx="1.5" />
+      <path d="M6 18h5M9 14v4" />
+      <rect x="15.5" y="9" width="6" height="11" rx="1.5" />
+    </Icon>
+  );
+}
+
 export function InfoIcon(props: IconProps) {
   return (
     <Icon {...props}>

@@ -1,3 +1,4 @@
+import { tm } from "../messages";
 import type { ProviderId } from "../../shared/types";
 import { describeLaunch, mergeEnv } from "../executables";
 import { AcpProvider, launchCommand } from "./acp";
@@ -42,13 +43,13 @@ export function createAntigravityProvider(options: {
           ANTIGRAVITY_ARGS,
           mergeEnv(process.env, [await env()]),
         ),
-      found: (launch) => `Using ${describeLaunch(launch)}.`,
-      notFound: () =>
-        "The Antigravity CLI (agy) was not found. Install it from antigravity.google, or set its path below.",
+      found: (launch) => tm("usingProgram", { program: describeLaunch(launch) }),
+      notFound: () => tm("antigravityNotFound"),
       probe: true,
       authMethod: GOOGLE_SIGN_IN,
-      signInHint:
-        'Sign in under Settings → Providers → Antigravity, or run "agy acp --login" in a terminal.',
+      get signInHint() {
+        return tm("antigravitySignIn");
+      },
       onChanged: options.onChanged,
     },
     env,

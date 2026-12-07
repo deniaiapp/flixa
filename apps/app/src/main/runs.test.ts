@@ -422,3 +422,59 @@ describe("RunManager titles", () => {
     expect(count).toBe(1);
   });
 });
+
+describe("RunManager approvals", () => {
+  const approvalIds = (events: ThreadEvent[]) =>
+    events.flatMap(({ event }) => (event.type === "approval_requested" ? [event] : []));
+
+  it("asks once for what the user allowed for the rest of the thread", async () => {
+    const { runs, pending, events } = setup();
+    await runs.submit("t", "first");
+    const context = pending[0]!.context;
+    context.emit({ type: "tool_started", callId: "c1", name: "Bash", title: "$ pnpm test" });
+
+    const first = context.requestApproval("c1", "Run the tests", "shell:pnpm test");
+    const asked = approvalIds(events);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.canRemember).toBe(true);
+    runs.respondApproval(asked[0]!.approvalId, true, true);
+    expect(await first).toBe(true);
+
+    // The same command runs without a question; another command still asks.
+    expect(await context.requestApproval("c2", "Run the tests", "shell:pnpm test")).toBe(true);
+    expect(approvalIds(events)).toHaveLength(1);
+    const other = context.requestApproval("c3", "Remove files", "shell:rm -rf dist");
+    expect(approvalIds(events)).toHaveLength(2);
+    runs.respondApproval(approvalIds(events)[1]!.approvalId, false, true);
+    expect(await other).toBe(false);
+    // A denial is never remembered.
+    void context.requestApproval("c4", "Remove files", "shell:rm -rf dist");
+    expect(approvalIds(events)).toHaveLength(3);
+  });
+
+  it("answers the calls of the same kind that were waiting, and forgets on request", async () => {
+    const { runs, pending, events } = setup();
+    await runs.submit("t", "first");
+    const context = pending[0]!.context;
+    const one = context.requestApproval("c1", "Edit a.ts", "tool:Edit");
+    const two = context.requestApproval("c2", "Edit b.ts", "tool:Edit");
+    runs.respondApproval(approvalIds(events)[0]!.approvalId, true, true);
+    expect(await Promise.all([one, two])).toEqual([true, true]);
+
+    runs.forgetApprovals("t");
+    void context.requestApproval("c3", "Edit c.ts", "tool:Edit");
+    expect(approvalIds(events)).toHaveLength(3);
+  });
+
+  it("offers no remembering for a call without a key, and remembers nothing for one", async () => {
+    const { runs, pending, events } = setup();
+    await runs.submit("t", "first");
+    const context = pending[0]!.context;
+    const first = context.requestApproval("c1", "Something");
+    expect(approvalIds(events)[0]!.canRemember).toBeUndefined();
+    runs.respondApproval(approvalIds(events)[0]!.approvalId, true, true);
+    expect(await first).toBe(true);
+    void context.requestApproval("c2", "Something");
+    expect(approvalIds(events)).toHaveLength(2);
+  });
+});

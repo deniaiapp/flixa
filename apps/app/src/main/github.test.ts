@@ -1,5 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { parsePullRequest, parsePullRequestList } from "./github";
+import { parseCreatedPullRequest, parsePullRequest, parsePullRequestList } from "./github";
+
+describe("parseCreatedPullRequest", () => {
+  it("reads the address `gh pr create` ends with", () => {
+    expect(
+      parseCreatedPullRequest(
+        "Creating pull request for flixa/x into main in deniaiapp/flixa\n\nhttps://github.com/deniaiapp/flixa/pull/351\n",
+      ),
+    ).toEqual({ number: 351, url: "https://github.com/deniaiapp/flixa/pull/351" });
+  });
+
+  it("says so when there is none", () => {
+    expect(() => parseCreatedPullRequest("")).toThrow(/did not say where/);
+  });
+});
 
 describe("parsePullRequestList", () => {
   it("reads what `gh pr list --json` prints", () => {

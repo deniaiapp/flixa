@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useMessages } from "../lib/i18n";
 import { exitDelay } from "../lib/use-presence";
+import { dialogMessages } from "../messages/dialogs";
 
 export interface ConfirmDialogProps {
   title: string;
@@ -21,6 +23,7 @@ export interface ConfirmDialogProps {
  * out before `onClose`, so the parent removes it only then.
  */
 export function ConfirmDialog(props: ConfirmDialogProps) {
+  const t = useMessages(dialogMessages);
   const [busy, setBusy] = useState(false);
   const [closing, setClosing] = useState(false);
   const [dontAskAgain, setDontAskAgain] = useState(false);
@@ -98,9 +101,9 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
         aria-labelledby={titleId}
         aria-describedby={textId}
         onKeyDown={onKeyDown}
-        className={`${closing ? "pop-out" : "pop-in"} shadow-pop flex w-full max-w-sm flex-col gap-2.5 rounded-2xl border border-line bg-canvas p-5 text-[13px]`}
+        className={`${closing ? "pop-out" : "pop-in"} shadow-pop flex w-full max-w-sm flex-col gap-2.5 rounded-2xl border border-line bg-canvas p-5 text-ui-13`}
       >
-        <h2 id={titleId} className="text-[15px] font-semibold break-words">
+        <h2 id={titleId} className="text-ui-15 font-semibold break-words">
           {props.title}
         </h2>
         <div id={textId} className="leading-relaxed text-dim">
@@ -123,15 +126,15 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
             autoFocus
             disabled={!idle}
             onClick={close}
-            className="h-8 rounded-lg border border-line-strong px-3.5 text-[13px] hover:bg-hover disabled:opacity-50"
+            className="h-8 rounded-lg border border-line-strong px-3.5 text-ui-13 hover:bg-hover disabled:opacity-50"
           >
-            Cancel
+            {t("cancel")}
           </button>
           <button
             type="button"
             disabled={!idle}
             onClick={() => void confirm()}
-            className="h-8 rounded-lg bg-red-600 px-3.5 text-[13px] font-medium text-white hover:bg-red-700 disabled:opacity-50"
+            className="h-8 rounded-lg bg-red-600 px-3.5 text-ui-13 font-medium text-white hover:bg-red-700 disabled:opacity-50"
           >
             {props.confirmLabel}
           </button>

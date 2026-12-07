@@ -2,12 +2,14 @@ import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNod
 import type { NewImage } from "../../shared/types";
 import { api } from "../lib/api";
 import { IMAGE_TYPES, MAX_IMAGES, readImages, type PendingImage } from "../lib/images";
+import { useMessages } from "../lib/i18n";
 import { applyMention, findMention } from "../lib/mentions";
 import { applySlash, findSlash, matchCommands, slashName, type SlashCommand } from "../lib/slash";
 import { useLastValue, usePresence } from "../lib/use-presence";
 import { IS_MAC, MOD_KEY } from "../lib/platform";
 import { NO_HISTORY, stepHistory } from "../lib/prompt-history";
 import { SettingsContext } from "../lib/settings";
+import { composerMessages } from "../messages/composer";
 import { ArrowUpIcon, FileIcon, PaperclipIcon, StopIcon, XIcon } from "./Icons";
 
 interface ComposerProps {
@@ -25,6 +27,8 @@ interface ComposerProps {
   queueWhileRunning?: boolean;
   /** The project whose files `@` searches. Without it, `@` is plain text. */
   projectId?: string;
+  /** The thread whose worktree `@` searches instead of the project's folder. */
+  worktreeThreadId?: string;
   /** What a `/` at the start of the message offers. Without them, it is plain text. */
   commands?: readonly SlashCommand[];
   /** Shown above the text box (queued follow-ups). */
@@ -56,7 +60,11 @@ function saveDraft(key: string | undefined, text: string): void {
 }
 
 /** Files matching the `@query` being typed; null while there is no mention. */
-function useFileMatches(projectId: string | undefined, query: string | null): string[] | null {
+function useFileMatches(
+  projectId: string | undefined,
+  query: string | null,
+  threadId: string | undefined,
+): string[] | null {
   const [matches, setMatches] = useState<string[]>([]);
   useEffect(() => {
     if (!projectId || query === null) {
@@ -64,7 +72,7 @@ function useFileMatches(projectId: string | undefined, query: string | null): st
     }
     let cancelled = false;
     const timer = setTimeout(() => {
-      api.searchFiles(projectId, query).then(
+      api.searchFiles(projectId, query, threadId).then(
         (files) => {
           if (!cancelled) setMatches(files);
         },
@@ -77,12 +85,13 @@ function useFileMatches(projectId: string | undefined, query: string | null): st
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [projectId, query]);
+  }, [projectId, query, threadId]);
   // The previous list stays up while the next one loads, so the menu does not flicker.
   return !projectId || query === null ? null : matches;
 }
 
 export function Composer(props: ComposerProps) {
+  const t = useMessages(composerMessages);
   const [text, setText] = useState(() => loadDraft(props.draftKey));
   const [caret, setCaret] = useState(text.length);
   const [sending, setSending] = useState(false);
@@ -109,7 +118,11 @@ export function Composer(props: ComposerProps) {
 
   const found = props.projectId ? findMention(text, caret) : null;
   const mention = found && found.start !== dismissed ? found : null;
-  const matches = useFileMatches(props.projectId, mention ? mention.query : null);
+  const matches = useFileMatches(
+    props.projectId,
+    mention ? mention.query : null,
+    props.worktreeThreadId,
+  );
   const menuOpen = mention !== null && matches !== null && matches.length > 0;
   const menu = usePresence(menuOpen);
   // The list as it was, while it plays its way out.
@@ -265,7 +278,7 @@ export function Composer(props: ComposerProps) {
           <div
             ref={menuRef}
             role="listbox"
-            aria-label="Files"
+            aria-label={t("files")}
             inert={menu.closing}
             className={`${menu.closing ? "pop-out" : "pop-in"} shadow-pop absolute bottom-full left-2 z-40 mb-1.5 max-h-64 w-[min(34rem,calc(100%-1rem))] origin-bottom-left overflow-y-auto rounded-xl border border-line bg-canvas p-1`}
           >
@@ -281,13 +294,13 @@ export function Composer(props: ComposerProps) {
                   // Keep the caret in the text box while picking with the mouse.
                   onPointerDown={(event) => event.preventDefault()}
                   onClick={() => pickMention(path)}
-                  className={`flex h-8 items-center gap-2 rounded-lg px-2.5 text-[13px] ${
+                  className={`flex h-8 items-center gap-2 rounded-lg px-2.5 text-ui-13 ${
                     index === activeIndex ? "bg-hover" : ""
                   }`}
                 >
                   <FileIcon className="h-3.5 w-3.5 text-faint" />
                   <span className="shrink-0 truncate">{path.slice(slash + 1)}</span>
-                  <span className="min-w-0 flex-1 truncate text-[11.5px] text-faint">
+                  <span className="min-w-0 flex-1 truncate text-ui-11.5 text-faint">
                     {slash === -1 ? "" : path.slice(0, slash)}
                   </span>
                 </div>
@@ -300,7 +313,7 @@ export function Composer(props: ComposerProps) {
           <div
             ref={menuRef}
             role="listbox"
-            aria-label="Commands"
+            aria-label={t("commands")}
             inert={slashMenu.closing}
             className={`${slashMenu.closing ? "pop-out" : "pop-in"} shadow-pop absolute bottom-full left-2 z-40 mb-1.5 max-h-64 w-[min(34rem,calc(100%-1rem))] origin-bottom-left overflow-y-auto rounded-xl border border-line bg-canvas p-1`}
           >
@@ -314,23 +327,21 @@ export function Composer(props: ComposerProps) {
                 // Keep the caret in the text box while picking with the mouse.
                 onPointerDown={(event) => event.preventDefault()}
                 onClick={() => pickCommand(command)}
-                className={`flex h-8 items-center gap-2 rounded-lg px-2.5 text-[13px] ${
+                className={`flex h-8 items-center gap-2 rounded-lg px-2.5 text-ui-13 ${
                   index === activeIndex ? "bg-hover" : ""
                 }`}
               >
-                <span className="shrink-0 font-mono text-[12px]">/{command.name}</span>
+                <span className="shrink-0 font-mono text-ui-12">/{command.name}</span>
                 {command.argumentHint ? (
-                  <span className="max-w-40 shrink-0 truncate font-mono text-[11.5px] text-faint">
+                  <span className="max-w-40 shrink-0 truncate font-mono text-ui-11.5 text-faint">
                     {command.argumentHint}
                   </span>
                 ) : null}
-                <span className="min-w-0 flex-1 truncate text-[12px] text-dim">
+                <span className="min-w-0 flex-1 truncate text-ui-12 text-dim">
                   {command.description}
                 </span>
                 {command.shortcut ? (
-                  <kbd className="shrink-0 font-sans text-[11px] text-faint">
-                    {command.shortcut}
-                  </kbd>
+                  <kbd className="shrink-0 font-sans text-ui-11 text-faint">{command.shortcut}</kbd>
                 ) : null}
               </div>
             ))}
@@ -338,7 +349,7 @@ export function Composer(props: ComposerProps) {
         ) : null}
 
         {images.length > 0 ? (
-          <ul aria-label="Attached images" className="flex flex-wrap gap-2 px-3 pt-3">
+          <ul aria-label={t("attachedImages")} className="flex flex-wrap gap-2 px-3 pt-3">
             {images.map((image) => (
               <li key={image.id} className="group/image relative">
                 <img
@@ -349,8 +360,8 @@ export function Composer(props: ComposerProps) {
                 />
                 <button
                   type="button"
-                  aria-label={`Remove ${image.name}`}
-                  data-tooltip="Remove"
+                  aria-label={t("removeImage", { name: image.name })}
+                  data-tooltip={t("remove")}
                   onClick={() =>
                     setImages((current) => current.filter(({ id }) => id !== image.id))
                   }
@@ -362,7 +373,7 @@ export function Composer(props: ComposerProps) {
             ))}
           </ul>
         ) : null}
-        {imageNote ? <p className="px-4 pt-2 text-[12px] text-amber-500">{imageNote}</p> : null}
+        {imageNote ? <p className="px-4 pt-2 text-ui-12 text-amber-500">{imageNote}</p> : null}
 
         <textarea
           ref={textRef}
@@ -445,8 +456,8 @@ export function Composer(props: ComposerProps) {
             }
           }}
           rows={2}
-          placeholder={props.placeholder ?? "Ask Flixa to change, explain, or fix something…"}
-          className="block w-full resize-none bg-transparent px-4 pt-3.5 pb-2 leading-relaxed placeholder:text-faint"
+          placeholder={props.placeholder ?? t("placeholder")}
+          className="chat-text block w-full resize-none bg-transparent px-4 pt-3.5 pb-2 leading-relaxed placeholder:text-faint"
         />
         <div className="flex items-end gap-2 px-2 pb-2">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-0.5">
@@ -463,8 +474,8 @@ export function Composer(props: ComposerProps) {
             />
             <button
               type="button"
-              aria-label="Attach images"
-              data-tooltip="Attach images (or paste, or drop them here)"
+              aria-label={t("attachImages")}
+              data-tooltip={t("attachImagesHint")}
               disabled={images.length >= MAX_IMAGES}
               onClick={() => fileRef.current?.click()}
               className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-dim hover:bg-hover hover:text-fg disabled:opacity-40"
@@ -477,8 +488,8 @@ export function Composer(props: ComposerProps) {
             <button
               type="button"
               onClick={props.onStop}
-              aria-label="Stop"
-              data-tooltip="Stop"
+              aria-label={t("stop")}
+              data-tooltip={t("stop")}
               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-fg text-canvas hover:opacity-85"
             >
               <StopIcon className="h-3.5 w-3.5" />
@@ -489,9 +500,9 @@ export function Composer(props: ComposerProps) {
               type="button"
               onClick={() => void send()}
               disabled={!canSend}
-              aria-label={queueing ? "Queue message" : "Send"}
+              aria-label={queueing ? t("queueMessage") : t("send")}
               data-tooltip={
-                queueing ? `Queue for after this run (${sendKeys})` : `Send (${sendKeys})`
+                queueing ? t("queueHint", { keys: sendKeys }) : t("sendHint", { keys: sendKeys })
               }
               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-white hover:bg-accent-strong disabled:bg-hover disabled:text-faint"
             >

@@ -1,4 +1,6 @@
+import type { Language } from "./i18n";
 import type { KeybindingOverrides } from "./keybindings";
+import { DEFAULT_REMOTE_SETTINGS, type RemoteSettings } from "./remote";
 /** Providers built into the app. ACP agents the user adds get `acp:<id>`. */
 export type BuiltinProviderId =
   | "flixa"
@@ -409,6 +411,8 @@ export interface ToolPart {
   note?: string;
   /** Set while the call waits for the user. */
   approvalId?: string;
+  /** The user can allow calls like this one for the rest of the thread (`respondApproval`). */
+  canRemember?: boolean;
   /** The agent's questions, while the call waits for the user's answers to them. */
   questions?: { id: string; items: ToolQuestion[] };
   /** The model is still writing the call; its name and title may yet change. */
@@ -606,6 +610,26 @@ export interface PullRequest extends PullRequestSummary {
   comments: PullRequestComment[];
 }
 
+/** A pull request to open for the branch a folder is on. */
+export interface NewPullRequest {
+  title: string;
+  /** Markdown; may be empty. */
+  body: string;
+  draft: boolean;
+  /** The branch it merges into; without one, the repository's default branch. */
+  base?: string;
+}
+
+export const MAX_PULL_REQUEST_TITLE = 256;
+export const MAX_PULL_REQUEST_BODY = 60_000;
+
+/** A pull request the app just opened. */
+export interface CreatedPullRequest {
+  number: number;
+  /** Its page on GitHub. */
+  url: string;
+}
+
 export interface DiffResult {
   /** Unified diff text (`git diff`). */
   diff: string;
@@ -649,6 +673,35 @@ export interface ThreadSummary {
   pinned: boolean;
   /** Hidden from the project's list; shown under "Archived". */
   archived: boolean;
+  /** The thread works in a git worktree of its own (`Thread.worktree`). */
+  worktree?: boolean;
+}
+
+/**
+ * A thread's own working folder: a git worktree of the project's repository on a branch
+ * made for the thread, so its agent's changes stay apart from the project folder and from
+ * other threads until they are merged.
+ */
+export interface ThreadWorktree {
+  /** The worktree's top folder, in the app data folder. */
+  root: string;
+  /**
+   * Where the thread works: `root`, or the folder in it that matches the project's when
+   * the project is a folder inside its repository.
+   */
+  path: string;
+  /** The branch made for it. The thread may have switched to another since. */
+  branch: string;
+  /** The branch the project was on when the thread began; null when it was on none. */
+  baseBranch: string | null;
+}
+
+/**
+ * The project as a thread works in it: the project itself, or with the thread's worktree
+ * as its main folder. The additional folders stay the project's.
+ */
+export function threadProject(project: Project, thread: Pick<Thread, "worktree">): Project {
+  return thread.worktree ? { ...project, path: thread.worktree.path } : project;
 }
 
 /** A follow-up typed while the thread was running; sent when the run completes. */
@@ -688,6 +741,8 @@ export interface Thread {
   updatedAt: number;
   pinned?: boolean;
   archived?: boolean;
+  /** The thread's own working folder, when it was started with one. */
+  worktree?: ThreadWorktree;
   messages: ChatMessage[];
   /** Follow-ups waiting for the run to finish. Lives in memory only; never saved. */
   queued?: QueuedMessage[];
@@ -711,7 +766,14 @@ export type RunEvent =
    */
   | { type: "tool_started"; callId: string; name: string; title: string; writing?: boolean }
   | { type: "tool_output"; callId: string; output: string }
-  | { type: "approval_requested"; approvalId: string; callId: string; note: string }
+  | {
+      type: "approval_requested";
+      approvalId: string;
+      callId: string;
+      note: string;
+      /** "Always allow in this thread" is offered for this call. */
+      canRemember?: boolean;
+    }
   | { type: "approval_resolved"; approvalId: string; callId: string; approved: boolean }
   /** The agent asks the user, in the tool call `callId`; `questions_closed` follows. */
   | { type: "questions_asked"; questionsId: string; callId: string; questions: ToolQuestion[] }
@@ -795,6 +857,8 @@ export interface Settings {
   /** Names the user gave the built-in providers, shown in place of their labels. */
   providerNames: ProviderNames;
   theme: "system" | "light" | "dark";
+  /** The language of the interface: English, Japanese, or the system's when the app has it. */
+  language: Language;
   /** Show a system notification when a run ends or asks while the window is in the background. */
   notifications: boolean;
   /** Editor id used by "Open in editor" (see `EditorInfo`). Empty means the file manager. */
@@ -810,6 +874,19 @@ export interface Settings {
   generateTitles: boolean;
   /** Ask before deleting a thread. */
   confirmDelete: boolean;
+  /**
+   * The fonts of the interface, by family name, first choice first (`isFontList`). Each
+   * draws what the ones before it lack; the app's own fonts come after them. Empty: those alone.
+   */
+  uiFonts: string[];
+  /** The fonts of code, diffs and the terminal, as `uiFonts`. */
+  codeFonts: string[];
+  /** Text size of replies, the user's messages and the message box, in CSS pixels. */
+  chatFontSize: ChatFontSize;
+  /** Text size of code: code blocks, tool output, diffs and the terminal, in CSS pixels. */
+  codeFontSize: CodeFontSize;
+  /** Size of all the interface's text, in percent; spacing and boxes stay as they are. */
+  textScale: TextScale;
   /** Zoom of the whole window, in percent. */
   uiScale: UiScale;
   /** Width of the message column and the message box. */
@@ -829,6 +906,8 @@ export interface Settings {
    * most of the model's context window, when that is smaller).
    */
   flixaCompactAt: CompactSize;
+  /** Remote access from a browser on another device; off unless the user turns it on. */
+  remoteAccess: RemoteSettings;
   /** The version of the app's settings these were last saved by (`SETTINGS_VERSION`). */
   settingsVersion: number;
 }
@@ -858,11 +937,44 @@ export const SEND_SHORTCUTS: readonly SendShortcut[] = ["enter", "mod-enter"];
 export type ClaudeCodeHarness = "claude-code" | "flixa";
 export const CLAUDE_CODE_HARNESSES: readonly ClaudeCodeHarness[] = ["claude-code", "flixa"];
 
+/** The longest font family name a setting takes. */
+export const MAX_FONT_NAME = 100;
+/** How many fonts one font setting lists at most. */
+export const MAX_FONTS = 8;
+
+/**
+ * Whether a font setting can be put in CSS as it is: empty (the app's own font), or a family
+ * name of letters, digits, spaces and `- _ . + & '`. Quotes, backslashes, semicolons and
+ * brackets are refused, so the name can never end the quoted string it is written in.
+ */
+export function isFontName(value: string): boolean {
+  return value.length <= MAX_FONT_NAME && /^[\p{L}\p{M}\p{N} ._+&'-]*$/u.test(value);
+}
+
+/** Whether a value is a font setting: up to `MAX_FONTS` different family names. */
+export function isFontList(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= MAX_FONTS &&
+    new Set(value).size === value.length &&
+    value.every((name) => typeof name === "string" && name !== "" && isFontName(name))
+  );
+}
+
+export type TextScale = 90 | 100 | 110 | 120 | 130;
+export const TEXT_SCALES: readonly TextScale[] = [90, 100, 110, 120, 130];
+
 export type UiScale = 90 | 100 | 110 | 125;
 export const UI_SCALES: readonly UiScale[] = [90, 100, 110, 125];
 
 export type ChatWidth = "narrow" | "normal" | "wide";
 export const CHAT_WIDTHS: readonly ChatWidth[] = ["narrow", "normal", "wide"];
+
+export type ChatFontSize = 12 | 13 | 14 | 15 | 16 | 17 | 18;
+export const CHAT_FONT_SIZES: readonly ChatFontSize[] = [12, 13, 14, 15, 16, 17, 18];
+
+export type CodeFontSize = 11 | 12 | 12.5 | 13 | 14 | 15 | 16;
+export const CODE_FONT_SIZES: readonly CodeFontSize[] = [11, 12, 12.5, 13, 14, 15, 16];
 
 /** A place a project folder can be opened in: the file manager or an editor found on PATH. */
 /** The ids of the two "Open in" targets that are not editors. */
@@ -928,12 +1040,18 @@ export const DEFAULT_SETTINGS: Settings = {
   extraProviders: [],
   providerNames: {},
   theme: "system",
+  language: "system",
   notifications: true,
   preferredEditor: "",
   sendShortcut: "enter",
   keybindings: {},
   generateTitles: true,
   confirmDelete: true,
+  uiFonts: [],
+  codeFonts: [],
+  chatFontSize: 14,
+  codeFontSize: 12.5,
+  textScale: 100,
   uiScale: 100,
   chatWidth: "normal",
   collapseToolCalls: false,
@@ -942,6 +1060,7 @@ export const DEFAULT_SETTINGS: Settings = {
   turnSnapshots: true,
   diffIgnoreWhitespace: false,
   flixaCompactAt: 200_000,
+  remoteAccess: DEFAULT_REMOTE_SETTINGS,
   settingsVersion: SETTINGS_VERSION,
 };
 
@@ -952,7 +1071,13 @@ export const DEFAULT_SETTINGS: Settings = {
  * (the default one, or one a model was picked for).
  */
 export function migrateSettings(saved: Partial<Settings>): Settings {
-  const settings: Settings = { ...DEFAULT_SETTINGS, ...saved, settingsVersion: SETTINGS_VERSION };
+  const settings: Settings = {
+    ...DEFAULT_SETTINGS,
+    ...saved,
+    // Saved before a part of it existed (the certificate): that part gets its default.
+    remoteAccess: { ...DEFAULT_REMOTE_SETTINGS, ...saved.remoteAccess },
+    settingsVersion: SETTINGS_VERSION,
+  };
   if ((saved.settingsVersion ?? 1) < 2) {
     const inUse =
       settings.defaultProvider === "openai-compatible" ||

@@ -1,3 +1,5 @@
+import { tm } from "../messages";
+import { approvalKey } from "./approval-key";
 import { homedir } from "node:os";
 import {
   createClientHeaders,
@@ -111,7 +113,7 @@ export class FlixaProvider implements Provider {
   async status(): Promise<ProviderStatus> {
     return (await this.apiKey())
       ? { state: "ready" }
-      : { state: "signed_out", detail: "Sign in with your Deni AI account." };
+      : { state: "signed_out", detail: tm("flixaSignIn") };
   }
 
   async listModels(): Promise<ModelOption[]> {
@@ -344,7 +346,11 @@ export class FlixaProvider implements Provider {
         // A thread with a conversation is one taken up again (after a restart of the app).
         resumed: history.length > 0,
         requestApproval: (request) =>
-          context.requestApproval(request.call.callId, request.modelReason ?? request.reason),
+          context.requestApproval(
+            request.call.callId,
+            request.modelReason ?? request.reason,
+            approvalKey(request.call.name, request.call.input),
+          ),
       }),
       project.path,
       { signal },

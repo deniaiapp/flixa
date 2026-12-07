@@ -1,19 +1,18 @@
 import type { ApprovalLevel } from "../../shared/types";
 import { APPROVAL_LEVELS } from "../../shared/types";
+import { useMessages } from "../lib/i18n";
+import { modelsMessages } from "../messages/models";
 import { ShieldIcon } from "./Icons";
 import { Picker, type PickerOption } from "./Picker";
 
-const APPROVAL_OPTIONS: Record<ApprovalLevel, { label: string; description: string }> = {
-  manual: { label: "Ask every time", description: "Every tool call waits for you." },
-  safe: {
-    label: "Ask for commands",
-    description: "Reads and edits run; commands and network calls ask.",
-  },
-  auto: {
-    label: "Auto (AI review)",
-    description: "Everything runs; commands get a safety review first.",
-  },
-  full: { label: "Full access", description: "Everything runs without asking." },
+type ModelsKey = keyof typeof modelsMessages.en;
+
+/** Message keys of each approval mode's name and what it does. */
+const APPROVAL_OPTIONS: Record<ApprovalLevel, { label: ModelsKey; description: ModelsKey }> = {
+  manual: { label: "approvalManual", description: "approvalManualDescription" },
+  safe: { label: "approvalSafe", description: "approvalSafeDescription" },
+  auto: { label: "approvalAuto", description: "approvalAutoDescription" },
+  full: { label: "approvalFull", description: "approvalFullDescription" },
 };
 
 export { useModels } from "../lib/use-models";
@@ -25,13 +24,15 @@ export function ApprovalSelect(props: {
   value: ApprovalLevel;
   onChange: (value: ApprovalLevel) => void;
 }) {
+  const t = useMessages(modelsMessages);
   const options: PickerOption<ApprovalLevel>[] = APPROVAL_LEVELS.map((level) => ({
     value: level,
-    ...APPROVAL_OPTIONS[level],
+    label: t(APPROVAL_OPTIONS[level].label),
+    description: t(APPROVAL_OPTIONS[level].description),
   }));
   return (
     <Picker
-      label="Approval mode"
+      label={t("approvalMode")}
       value={props.value}
       options={options}
       onChange={props.onChange}

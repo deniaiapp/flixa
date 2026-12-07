@@ -204,7 +204,8 @@ describe("renderCarryOver", () => {
   });
 });
 
-describe("restoreSnapshot", () => {
+// Real git repositories: many git processes per test, slow on a busy machine or a CI runner.
+describe("restoreSnapshot", { timeout: 30_000 }, () => {
   let repo = "";
   const run = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" });
   const read = (path: string) => readFileSync(join(repo, path), "utf8");

@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { TooltipLayer } from "./components/Tooltip";
+import "./lib/font-faces";
 import "./styles.css";
 
 /** How much room a scrollbar takes here (0 where scrollbars overlay the content). */

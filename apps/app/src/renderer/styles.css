@@ -2,11 +2,56 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/*
+ * The app's own fonts. The font settings put a family in front of them on the root element
+ * (`--app-font-sans`, `--app-font-mono`, see `lib/fonts.ts`); Tailwind's `font-sans` and
+ * `font-mono` read those, so every use follows the setting.
+ */
+:root {
+  /* Inter, JetBrains Mono and Gen Interface JP come with the app (`lib/font-faces.ts`). */
+  --default-font-sans:
+    "Inter Variable", "Gen Interface JP", "Segoe UI Variable Text", "Segoe UI", system-ui,
+    -apple-system, "Hiragino Sans", "Yu Gothic UI", sans-serif;
+  --default-font-mono:
+    "JetBrains Mono Variable", "Cascadia Code", ui-monospace, "SFMono-Regular", Menlo,
+    "Gen Interface JP", monospace;
+  --app-font-sans: var(--default-font-sans);
+  --app-font-mono: var(--default-font-mono);
+  /* The text size settings (`useTextSizes`). */
+  --chat-font-size: 14px;
+  --code-font-size: 12.5px;
+  /* "Text size": every size of the interface's text is multiplied by it, nothing else is. */
+  --text-scale: 1;
+}
+
+/*
+ * The interface's text sizes, in CSS pixels at a text size of 100%: `text-ui-13` is 13px
+ * there, 14.3px at 110%. Spacing and boxes stay as they are (the zoom setting scales those).
+ */
+@utility text-ui-* {
+  font-size: calc(--value(number) * 1px * var(--text-scale));
+}
+
+/* Replies, the user's messages and the message box. */
+.chat-text {
+  font-size: var(--chat-font-size);
+}
+
+/* Code: code blocks, tool output and diffs (the terminal reads the size itself). */
+.code-text {
+  font-size: var(--code-font-size);
+}
+
+/* In Japanese, Gen Interface JP first: its Latin letters are Inter's, set to sit with kana. */
+:root:lang(ja) {
+  --default-font-sans:
+    "Gen Interface JP", "Inter Variable", "Segoe UI Variable Text", "Segoe UI", system-ui,
+    -apple-system, "Hiragino Sans", "Yu Gothic UI", sans-serif;
+}
+
 @theme inline {
-  --font-sans:
-    "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Hiragino Sans",
-    "Yu Gothic UI", sans-serif;
-  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --font-sans: var(--app-font-sans);
+  --font-mono: var(--app-font-mono);
   --color-accent: #ff6a3d;
   --color-accent-strong: #f04d1a;
   --color-canvas: var(--bg);
@@ -64,8 +109,8 @@ body {
   overflow: hidden;
   background: var(--bg);
   color: var(--fg);
-  font-family: var(--font-sans);
-  font-size: 14px;
+  font-family: var(--app-font-sans);
+  font-size: calc(14px * var(--text-scale));
   -webkit-font-smoothing: antialiased;
 }
 
@@ -306,7 +351,7 @@ input:focus-visible,
 }
 
 .markdown code {
-  font-family: var(--font-mono);
+  font-family: var(--app-font-mono);
   font-size: 0.88em;
   background: var(--bg-hover);
   border-radius: 5px;
@@ -325,7 +370,7 @@ input:focus-visible,
 .markdown pre code {
   background: transparent;
   padding: 0;
-  font-size: 12.5px;
+  font-size: var(--code-font-size);
 }
 
 .markdown blockquote {
@@ -365,4 +410,122 @@ input:focus-visible,
 .markdown td {
   border: 1px solid var(--border);
   padding: 0.35em 0.7em;
+}
+
+/*
+ * Remote access: the same app in a browser on a paired device (`html.remote`, set by
+ * remote.tsx), and the layout of a phone-sized window.
+ */
+.sidebar-backdrop {
+  display: none;
+}
+
+/* What acts on the computer itself (folders, branches, commits) is not offered to a device. */
+html.remote .remote-hidden {
+  display: none !important;
+}
+
+@supports (height: 100dvh) {
+  /* A phone's address bar comes and goes; `dvh` is what is visible now. */
+  html.remote,
+  html.remote body,
+  html.remote #root {
+    height: 100dvh;
+  }
+}
+
+html.remote #root {
+  box-sizing: border-box;
+  /* The notch and the home indicator (`viewport-fit=cover` in remote.html). */
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+}
+
+html.remote body {
+  /* No pull-to-refresh or rubber-banding of the whole page under the app. */
+  overscroll-behavior: none;
+  -webkit-text-size-adjust: 100%;
+}
+
+/* The line shown while the computer cannot be heard, and the room the app leaves for it. */
+html.remote .remote-banner {
+  box-sizing: content-box;
+  height: 1.75rem;
+  padding-top: env(safe-area-inset-top);
+  line-height: 1.75rem;
+}
+
+html.remote.remote-offline #root {
+  padding-top: calc(1.75rem + env(safe-area-inset-top));
+}
+
+@media (max-width: 640px) {
+  html.remote.remote-offline .app-sidebar,
+  html.remote.remote-offline .diff-panel {
+    top: 1.75rem;
+  }
+}
+
+@media (max-width: 640px) {
+  /* The sidebar is a drawer over the view, closed by the backdrop behind it. */
+  .app-sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 45;
+    width: min(86vw, 320px);
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+    box-shadow: var(--shadow-pop);
+  }
+
+  .sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 44;
+    background: rgb(0 0 0 / 0.4);
+  }
+
+  /* The changes take the whole screen. */
+  .diff-panel {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+      env(safe-area-inset-left);
+  }
+
+  /* iOS zooms into a text box whose text is smaller than 16px. */
+  textarea,
+  input,
+  select,
+  textarea.chat-text {
+    font-size: max(16px, var(--chat-font-size));
+  }
+
+  /* Allow, Deny and Answer: wide and tall enough for a thumb. */
+  .touch-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .touch-actions button {
+    height: 2.5rem;
+    min-width: 5.5rem;
+    font-size: calc(14px * var(--text-scale));
+  }
+
+  .centered-column {
+    padding-inline: 0.75rem;
+  }
+}
+
+/* Without a pointer that hovers, a project's "new thread" button cannot wait for one. */
+@media (hover: none) {
+  html.remote .group\/project > div {
+    opacity: 1;
+  }
 }

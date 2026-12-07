@@ -6,6 +6,7 @@ import {
   type ProviderId,
   type Settings,
 } from "../../shared/types";
+import type { SettingsMessageKey } from "../messages/settings";
 
 /** The app's settings, for components that only read them. */
 export const SettingsContext = createContext<Settings>(DEFAULT_SETTINGS);
@@ -26,15 +27,17 @@ export const CHAT_WIDTH_VALUES: Readonly<Record<ChatWidth, string>> = {
   wide: "64rem",
 };
 
+/** The tabs of Settings in order; `label` is a key of `settingsMessages`. */
 export const SETTINGS_TABS = [
-  { id: "general", label: "General" },
-  { id: "chat", label: "Chat" },
-  { id: "keyboard", label: "Keyboard" },
-  { id: "git", label: "Git" },
-  { id: "providers", label: "Providers" },
-  { id: "licenses", label: "Licenses" },
-  { id: "about", label: "About" },
-] as const;
+  { id: "general", label: "tabGeneral" },
+  { id: "chat", label: "tabChat" },
+  { id: "keyboard", label: "tabKeyboard" },
+  { id: "git", label: "tabGit" },
+  { id: "providers", label: "tabProviders" },
+  { id: "remote", label: "tabRemote" },
+  { id: "licenses", label: "tabLicenses" },
+  { id: "about", label: "tabAbout" },
+] as const satisfies ReadonlyArray<{ id: string; label: SettingsMessageKey }>;
 
 export type SettingsTabId = (typeof SETTINGS_TABS)[number]["id"];
 

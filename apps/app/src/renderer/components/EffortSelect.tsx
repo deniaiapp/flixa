@@ -1,22 +1,21 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { ModelOption } from "../../shared/types";
 import { sortEfforts } from "../lib/efforts";
+import { useMessages } from "../lib/i18n";
 import { usePresence } from "../lib/use-presence";
+import { modelsMessages } from "../messages/models";
 import { ChevronDownIcon } from "./Icons";
 
-const EFFORT_LABELS: Record<string, string> = {
-  none: "None",
-  minimal: "Minimal",
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  xhigh: "Extra high",
-  max: "Max",
+/** Message keys of the levels the app has names for. */
+const EFFORT_LABELS: Record<string, keyof typeof modelsMessages.en> = {
+  none: "effortNone",
+  minimal: "effortMinimal",
+  low: "effortLow",
+  medium: "effortMedium",
+  high: "effortHigh",
+  xhigh: "effortExtraHigh",
+  max: "effortMax",
 };
-
-function effortLabel(effort: string): string {
-  return EFFORT_LABELS[effort] ?? effort.charAt(0).toUpperCase() + effort.slice(1);
-}
 
 /** The panel's width, its height at its tallest, and the space kept to the window's edges. */
 const PANEL_WIDTH = 256;
@@ -42,6 +41,7 @@ export function EffortSelect(props: {
   value: string | undefined;
   onChange: (value: string | undefined) => void;
 }) {
+  const t = useMessages(modelsMessages);
   const [open, setOpen] = useState(false);
   const { mounted, closing } = usePresence(open);
   const [placement, setPlacement] = useState<{ left: number; top?: number; bottom?: number }>({
@@ -79,7 +79,11 @@ export function EffortSelect(props: {
   const efforts = names
     ? [...new Set(props.model?.efforts ?? [])]
     : sortEfforts(props.model?.efforts ?? []);
-  const nameOf = (effort: string) => names?.[effort] ?? effortLabel(effort);
+  // A level the app has no name for is shown as the provider wrote it.
+  const nameOf = (effort: string) => {
+    const key = EFFORT_LABELS[effort];
+    return names?.[effort] ?? (key ? t(key) : effort.charAt(0).toUpperCase() + effort.slice(1));
+  };
   if (efforts.length === 0) {
     return null;
   }
@@ -88,7 +92,7 @@ export function EffortSelect(props: {
   // -1 while the level in use is unknown (no setting, and the provider names no default).
   const index = current === undefined ? -1 : efforts.indexOf(current);
   // No level set and no default known: the provider or model decides, and does not say which.
-  const label = current ? nameOf(current) : "Model default";
+  const label = current ? nameOf(current) : t("modelDefault");
 
   const pick = (position: number) => {
     const effort = efforts[position];
@@ -124,12 +128,12 @@ export function EffortSelect(props: {
       <button
         ref={buttonRef}
         type="button"
-        aria-label={`Reasoning effort: ${label}`}
+        aria-label={t("reasoningEffortLevel", { level: label })}
         aria-haspopup="dialog"
         aria-expanded={open}
-        data-tooltip="Reasoning effort"
+        data-tooltip={t("reasoningEffort")}
         onClick={toggle}
-        className={`flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-[12px] hover:bg-hover hover:text-fg ${
+        className={`flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-ui-12 hover:bg-hover hover:text-fg ${
           open ? "bg-hover text-fg" : "text-dim"
         }`}
       >
@@ -157,20 +161,22 @@ export function EffortSelect(props: {
           }`}
         >
           <div className="flex items-center justify-between">
-            <p id={titleId} className="text-[14px] text-dim">
-              Effort <span className="font-semibold text-fg">{label}</span>
+            <p id={titleId} className="text-ui-14 text-dim">
+              {t.rich("effortLevel", {
+                level: <span className="font-semibold text-fg">{label}</span>,
+              })}
             </p>
             <span
-              data-tooltip="Higher effort lets the model think longer: slower, and better on hard tasks."
-              className="flex h-4 w-4 items-center justify-center rounded-full border border-line-strong text-[10px] leading-none text-faint"
+              data-tooltip={t("effortHint")}
+              className="flex h-4 w-4 items-center justify-center rounded-full border border-line-strong text-ui-10 leading-none text-faint"
             >
               ?
             </span>
           </div>
 
-          <div className="mt-3 flex justify-between text-[12px] text-faint">
-            <span>Faster</span>
-            <span>Smarter</span>
+          <div className="mt-3 flex justify-between text-ui-12 text-faint">
+            <span>{t("faster")}</span>
+            <span>{t("smarter")}</span>
           </div>
 
           <div className="relative mt-1.5 h-9 rounded-xl bg-hover has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent/70">
@@ -203,7 +209,7 @@ export function EffortSelect(props: {
               step={1}
               value={Math.max(0, index)}
               disabled={efforts.length < 2}
-              aria-label="Reasoning effort"
+              aria-label={t("reasoningEffort")}
               aria-valuetext={label}
               onChange={(event) => pick(Number(event.target.value))}
               // With no level in use the slider rests at 0, so a click there changes nothing.
@@ -217,15 +223,15 @@ export function EffortSelect(props: {
           {defaultEffort === undefined ? (
             // The provider names no default: the level is sent only once picked, and can
             // be handed back to the model.
-            <div className="mt-2.5 flex items-center justify-between gap-3 text-[11.5px] leading-snug text-faint">
-              <span>Some models have no reasoning control and may reject a level.</span>
+            <div className="mt-2.5 flex items-center justify-between gap-3 text-ui-11.5 leading-snug text-faint">
+              <span>{t("effortMayBeRejected")}</span>
               <button
                 type="button"
                 disabled={props.value === undefined}
                 onClick={() => props.onChange(undefined)}
                 className="shrink-0 rounded-md border border-line-strong px-2 py-1 text-dim hover:bg-hover hover:text-fg disabled:opacity-40"
               >
-                Model default
+                {t("modelDefault")}
               </button>
             </div>
           ) : null}

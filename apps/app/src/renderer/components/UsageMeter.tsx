@@ -10,6 +10,10 @@ import {
 } from "../../shared/types";
 import { api } from "../lib/api";
 import { formatUsd, PLAN_LABELS } from "../lib/format";
+import { messagesFor, useMessages, type Translator } from "../lib/i18n";
+import { usageMessages } from "../messages/usage";
+
+type UsageTranslator = Translator<keyof typeof usageMessages.en>;
 
 /** The usage last loaded, shown until a fresh read arrives so the meter does not pop in. */
 let lastUsage: FlixaUsage | null = null;
@@ -43,16 +47,17 @@ export function useFlixaUsage(enabled: boolean, refreshKey: unknown): FlixaUsage
   return enabled ? usage : null;
 }
 
-function formatResetDate(periodEnd: string | null): string | null {
+function formatResetDate(periodEnd: string | null, t: UsageTranslator): string | null {
   if (!periodEnd) {
     return null;
   }
   const date = new Date(periodEnd);
   return Number.isNaN(date.getTime())
     ? null
-    : date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    : date.toLocaleDateString(t.locale, { month: "short", day: "numeric" });
 }
 
+/** The products' names, which are the same in every language. */
 export const PRODUCT_LABELS: Readonly<Record<UsageProduct, string>> = {
   flixa: "Flixa",
   chat: "Chat",
@@ -79,12 +84,13 @@ export function UsageBar({
   tone?: string;
   className: string;
 }) {
+  const t = useMessages(usageMessages);
   const percent = usage.usedPercent ?? 0;
   const { products, usedUsd } = usage;
   return (
     <span
       role="progressbar"
-      aria-label="Usage this period"
+      aria-label={t("usageThisPeriod")}
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={Math.round(percent)}
@@ -112,7 +118,7 @@ export function UsageLegend({ usage }: { usage: FlixaUsage }) {
     return null;
   }
   return (
-    <span className="flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-dim">
+    <span className="flex flex-wrap gap-x-4 gap-y-1 text-ui-12 text-dim">
       {USAGE_PRODUCTS.map((product) => (
         <span key={product} className="flex items-center gap-1.5">
           <span className={`h-2 w-2 rounded-full ${PRODUCT_TONES[product]}`} />
@@ -135,14 +141,17 @@ export function describeProducts(usage: FlixaUsage): string | null {
 }
 
 /** One sentence for tooltips and Settings: plan, spend, and when the pool resets. */
-export function describeUsage(usage: FlixaUsage): string {
-  const plan = `${PLAN_LABELS[usage.plan]}${usage.isTeam ? " (team)" : ""} plan`;
+export function describeUsage(
+  usage: FlixaUsage,
+  t: UsageTranslator = messagesFor(usageMessages),
+): string {
+  const plan = t(usage.isTeam ? "teamPlanName" : "planName", { plan: PLAN_LABELS[usage.plan] });
   const spend =
     usage.limitUsd === null
-      ? `${formatUsd(usage.usedUsd)} used`
-      : `${formatUsd(usage.usedUsd)} of ${formatUsd(usage.limitUsd)} used`;
-  const reset = formatResetDate(usage.periodEnd);
-  return `${plan} · ${spend}${reset ? ` · resets ${reset}` : ""}`;
+      ? t("used", { amount: formatUsd(usage.usedUsd) })
+      : t("usedOf", { amount: formatUsd(usage.usedUsd), limit: formatUsd(usage.limitUsd) });
+  const reset = formatResetDate(usage.periodEnd, t);
+  return [plan, spend, ...(reset ? [t("resets", { date: reset })] : [])].join(" · ");
 }
 
 /** Usage last loaded for each agent, shown until a fresh read arrives. */
@@ -184,44 +193,67 @@ export function useAgentUsage(provider: ProviderId, refreshKey: unknown): AgentU
 }
 
 /** `5h`, `7d`, `90m`: how long a limit's window is. */
-export function formatWindow(minutes: number | null): string {
+export function formatWindow(
+  minutes: number | null,
+  t: UsageTranslator = messagesFor(usageMessages),
+): string {
   if (minutes === null) {
-    return "Limit";
+    return t("windowLimit");
   }
   if (minutes % 1440 === 0) {
-    return `${minutes / 1440}d`;
+    return t("windowDays", { count: minutes / 1440 });
   }
-  return minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`;
+  return minutes % 60 === 0
+    ? t("windowHours", { count: minutes / 60 })
+    : t("windowMinutes", { count: minutes });
 }
 
 /** When a window ends: the time of day when that is within a day, else the date. */
-function formatReset(resetsAt: string | null, now: number): string | null {
+function formatReset(resetsAt: string | null, now: number, t: UsageTranslator): string | null {
   const time = resetsAt ? Date.parse(resetsAt) : Number.NaN;
   if (Number.isNaN(time)) {
     return null;
   }
   const date = new Date(time);
   return time - now < 24 * 60 * 60 * 1000
-    ? date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
-    : date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    ? date.toLocaleTimeString(t.locale, { hour: "numeric", minute: "2-digit" })
+    : date.toLocaleDateString(t.locale, { month: "short", day: "numeric" });
 }
 
 /** What a limit is called in the top bar: its length, or the model it is for (`Fable`). */
-export function windowName(window: Pick<UsageWindow, "minutes" | "label">): string {
-  return window.label ?? formatWindow(window.minutes);
+export function windowName(
+  window: Pick<UsageWindow, "minutes" | "label">,
+  t: UsageTranslator = messagesFor(usageMessages),
+): string {
+  return window.label ?? formatWindow(window.minutes, t);
 }
 
 /**
  * One line per limit for the tooltip: `5h limit: 23% used · resets 2:10 PM`, and
  * `Fable 7d limit: …` for a model's own.
  */
-export function describeAgentUsage(usage: AgentUsage, now: number = Date.now()): string {
+export function describeAgentUsage(
+  usage: AgentUsage,
+  now: number = Date.now(),
+  t: UsageTranslator = messagesFor(usageMessages),
+): string {
   const lines = usage.windows.map((window) => {
-    const reset = formatReset(window.resetsAt, now);
-    const name = `${window.label ? `${window.label} ` : ""}${formatWindow(window.minutes)}`;
-    return `${name} limit: ${Math.round(window.usedPercent)}% used${reset ? ` · resets ${reset}` : ""}`;
+    const reset = formatReset(window.resetsAt, now, t);
+    const percent = Math.round(window.usedPercent);
+    // A limit without a length is a whole sentence of its own: "the limit of the limit"
+    // reads wrong in a language that does not write it the way English does.
+    const used =
+      window.minutes === null
+        ? window.label
+          ? t("modelLimitUsed", { label: window.label, percent })
+          : t("unnamedLimitUsed", { percent })
+        : t("limitUsed", {
+            name: `${window.label ? `${window.label} ` : ""}${formatWindow(window.minutes, t)}`,
+            percent,
+          });
+    return [used, ...(reset ? [t("resets", { date: reset })] : [])].join(" · ");
   });
-  return [...(usage.plan ? [`${usage.plan} plan`] : []), ...lines].join("\n");
+  return [...(usage.plan ? [t("planName", { plan: usage.plan })] : []), ...lines].join("\n");
 }
 
 /** How many limits the top bar has room for; the tooltip lists them all. */
@@ -233,13 +265,14 @@ const MAX_SHOWN_WINDOWS = 3;
  * `label`: the provider's name, for the tooltip.
  */
 export function AgentUsageMeter({ usage, label }: { usage: AgentUsage | null; label: string }) {
+  const t = useMessages(usageMessages);
   if (!usage || usage.windows.length === 0) {
     return null;
   }
   return (
     <div
-      className="no-drag flex h-7 shrink-0 items-center gap-2.5 rounded-md px-2 text-[12px] text-dim @max-[26rem]/topbar:hidden"
-      data-tooltip={`${label}\n${describeAgentUsage(usage)}`}
+      className="no-drag flex h-7 shrink-0 items-center gap-2.5 rounded-md px-2 text-ui-12 text-dim @max-[26rem]/topbar:hidden"
+      data-tooltip={`${label}\n${describeAgentUsage(usage, Date.now(), t)}`}
     >
       {usage.windows.slice(0, MAX_SHOWN_WINDOWS).map((window) => {
         const percent = window.usedPercent;
@@ -249,10 +282,10 @@ export function AgentUsageMeter({ usage, label }: { usage: AgentUsage | null; la
             key={`${window.minutes ?? "limit"}:${window.label ?? ""}`}
             className="flex items-center gap-1.5"
           >
-            <span className="font-medium">{windowName(window)}</span>
+            <span className="font-medium">{windowName(window, t)}</span>
             <span
               role="progressbar"
-              aria-label={`${windowName(window)} limit used`}
+              aria-label={t("limitUsedLabel", { name: windowName(window, t) })}
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={Math.round(percent)}
@@ -273,6 +306,7 @@ export function AgentUsageMeter({ usage, label }: { usage: AgentUsage | null; la
 
 /** Compact usage readout for the top bar: plan, a bar, and the share of the pool used. */
 export function UsageMeter({ usage }: { usage: FlixaUsage | null }) {
+  const t = useMessages(usageMessages);
   if (!usage) {
     return null;
   }
@@ -281,12 +315,12 @@ export function UsageMeter({ usage }: { usage: FlixaUsage | null }) {
     percent === null || percent < 75 ? "bg-accent" : percent < 95 ? "bg-amber-500" : "bg-red-500";
   return (
     <div
-      className="no-drag flex h-7 shrink-0 items-center gap-2 rounded-md px-2 text-[12px] text-dim @max-[26rem]/topbar:hidden"
-      data-tooltip={`${describeUsage(usage)}\n${describeProducts(usage) ?? "Shared with Deni AI chat and Deni Run."}`}
+      className="no-drag flex h-7 shrink-0 items-center gap-2 rounded-md px-2 text-ui-12 text-dim @max-[26rem]/topbar:hidden"
+      data-tooltip={`${describeUsage(usage, t)}\n${describeProducts(usage) ?? t("sharedPool")}`}
     >
       <span className="font-medium">{PLAN_LABELS[usage.plan]}</span>
       {percent === null ? (
-        <span className="tabular-nums">{formatUsd(usage.usedUsd)} used</span>
+        <span className="tabular-nums">{t("used", { amount: formatUsd(usage.usedUsd) })}</span>
       ) : (
         <>
           <UsageBar usage={usage} tone={tone} className="h-1.5 w-16 @max-[40rem]/topbar:hidden" />

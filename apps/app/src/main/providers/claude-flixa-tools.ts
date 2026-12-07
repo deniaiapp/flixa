@@ -1,3 +1,4 @@
+import { approvalKey } from "./approval-key";
 import { randomUUID } from "node:crypto";
 import type { McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
 import {
@@ -35,7 +36,7 @@ const TOOL_USE_ID_META = "claudecode/toolUseId";
 export interface FlixaToolTurn {
   signal: AbortSignal;
   emit(event: RunEvent): void;
-  requestApproval(callId: string, note: string): Promise<boolean>;
+  requestApproval(callId: string, note: string, key?: string | null): Promise<boolean>;
   /** The call was refused, by the rules or by the user: the transcript says denied, not failed. */
   denied(callId: string): void;
 }
@@ -81,7 +82,9 @@ export async function callFlixaTool(
   }
   if (decision.action === "ask" || decision.action === "review") {
     const reason = typeof input["reason"] === "string" ? input["reason"] : undefined;
-    if (!(await turn.requestApproval(callId, reason ?? decision.reason))) {
+    if (
+      !(await turn.requestApproval(callId, reason ?? decision.reason, approvalKey(name, input)))
+    ) {
       return refuse("The user denied this tool call.");
     }
   }

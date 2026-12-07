@@ -166,7 +166,7 @@ export function TooltipLayer() {
       role="tooltip"
       // Measured first, then shown where it fits.
       style={position ?? { left: 0, top: 0, visibility: "hidden" }}
-      className={`${position ? "fade-in" : ""} shadow-pop pointer-events-none fixed z-[100] max-w-80 rounded-md border border-line bg-raised px-2 py-1 text-[12px] leading-snug break-words whitespace-pre-line text-fg`}
+      className={`${position ? "fade-in" : ""} shadow-pop pointer-events-none fixed z-[100] max-w-80 rounded-md border border-line bg-raised px-2 py-1 text-ui-12 leading-snug break-words whitespace-pre-line text-fg`}
     >
       {tip.text}
     </div>

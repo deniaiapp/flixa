@@ -173,6 +173,15 @@ export class TerminalManager {
     }
   }
 
+  /** End the shells that were started in a folder (a worktree about to be deleted). */
+  closeFolder(folder: string): void {
+    for (const session of this.sessions.values()) {
+      if (session.info.folder === folder) {
+        this.close(session.info.id);
+      }
+    }
+  }
+
   dispose(): void {
     for (const id of this.sessions.keys()) {
       this.close(id);

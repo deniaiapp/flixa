@@ -1,5 +1,7 @@
 import { useState } from "react";
 import type { ProviderKind } from "../../shared/types";
+import { useMessages } from "../lib/i18n";
+import { dialogMessages } from "../messages/dialogs";
 
 interface RewindDialogProps {
   /** The message being rewound to, shortened for the dialog. */
@@ -20,6 +22,7 @@ interface RewindDialogProps {
 
 /** Asks before removing messages, and whether the project's files go back too. */
 export function RewindDialog(props: RewindDialogProps) {
+  const t = useMessages(dialogMessages);
   const [restoreFiles, setRestoreFiles] = useState(props.canRestoreFiles);
   const [busy, setBusy] = useState(false);
 
@@ -50,25 +53,25 @@ export function RewindDialog(props: RewindDialogProps) {
             props.onCancel();
           }
         }}
-        className={`${props.closing ? "pop-out" : "pop-in"} shadow-pop flex w-full max-w-md flex-col gap-3 rounded-2xl border border-line bg-canvas p-5 text-[13px]`}
+        className={`${props.closing ? "pop-out" : "pop-in"} shadow-pop flex w-full max-w-md flex-col gap-3 rounded-2xl border border-line bg-canvas p-5 text-ui-13`}
       >
-        <h2 id="rewind-title" className="text-[15px] font-semibold">
-          Rewind to this message?
+        <h2 id="rewind-title" className="text-ui-15 font-semibold">
+          {t("rewindTitle")}
         </h2>
         <p className="line-clamp-3 rounded-lg border border-line bg-raised px-3 py-2 whitespace-pre-wrap text-dim">
-          {props.preview || "(Images only)"}
+          {props.preview || t("imagesOnly")}
         </p>
         <p id="rewind-text" className="leading-relaxed text-dim">
-          This message and everything after it ({props.removedCount}{" "}
-          {props.removedCount === 1 ? "message" : "messages"}) are removed from the thread. This
-          cannot be undone. The message's text goes back into the box, so you can change it and send
-          it again.
+          {t.plural("rewindRemoves", props.removedCount)}
         </p>
         {props.providerKind === "agent" ? (
           <p className="leading-relaxed text-dim">
-            {props.carriesConversation
-              ? `${props.providerLabel} cannot go back inside its own session, so the next message starts a new one and brings the remaining conversation along as text. Its earlier tool calls and their results are not carried over.`
-              : `${props.providerLabel} cannot go back inside its own session, so the next message starts a new one that knows nothing of this thread. The remaining messages stay here for you to read; say what it needs to know in your next message.`}
+            {t(
+              props.carriesConversation
+                ? "newSessionWithConversation"
+                : "newSessionWithoutConversation",
+              { provider: props.providerLabel },
+            )}
           </p>
         ) : null}
         {props.canRestoreFiles ? (
@@ -80,17 +83,14 @@ export function RewindDialog(props: RewindDialogProps) {
               className="mt-0.5 h-4 w-4 accent-(--color-accent)"
             />
             <span>
-              Also put the project's files back to how they were before this message
-              <span className="mt-0.5 block text-[12px] leading-snug text-dim">
-                Every change since then is reverted, your own edits included; files ignored by git
-                are left alone. You can undo this part afterwards.
+              {t("restoreFiles")}
+              <span className="mt-0.5 block text-ui-12 leading-snug text-dim">
+                {t("restoreFilesDetail")}
               </span>
             </span>
           </label>
         ) : (
-          <p className="text-[12px] leading-snug text-faint">
-            The project's files are left as they are: there is no snapshot from before this message.
-          </p>
+          <p className="text-ui-12 leading-snug text-faint">{t("noSnapshot")}</p>
         )}
         <div className="mt-1 flex justify-end gap-2">
           <button
@@ -98,17 +98,17 @@ export function RewindDialog(props: RewindDialogProps) {
             autoFocus
             disabled={busy}
             onClick={props.onCancel}
-            className="h-8 rounded-lg border border-line-strong px-3.5 text-[13px] hover:bg-hover disabled:opacity-50"
+            className="h-8 rounded-lg border border-line-strong px-3.5 text-ui-13 hover:bg-hover disabled:opacity-50"
           >
-            Cancel
+            {t("cancel")}
           </button>
           <button
             type="button"
             disabled={busy}
             onClick={() => void confirm()}
-            className="h-8 rounded-lg bg-accent px-3.5 text-[13px] font-medium text-white hover:bg-accent-strong disabled:opacity-50"
+            className="h-8 rounded-lg bg-accent px-3.5 text-ui-13 font-medium text-white hover:bg-accent-strong disabled:opacity-50"
           >
-            {restoreFiles ? "Rewind and restore files" : "Rewind"}
+            {t(restoreFiles ? "rewindAndRestore" : "rewind")}
           </button>
         </div>
       </div>

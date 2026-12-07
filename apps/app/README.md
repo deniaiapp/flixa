@@ -34,15 +34,19 @@ and links to the release page when there is a newer version.
 
 Network traffic is limited to what you ask for:
 
-| When                                 | Goes to                                                                                                                            |
-| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
-| Flixa sign-in, models, usage, runs   | `deniai.app` (device login), `flixa-api.deniai.app`                                                                                |
-| API-key threads and models           | That provider only (`api.anthropic.com`, `api.openai.com`, `generativelanguage.googleapis.com`, `openrouter.ai`, or your server)   |
-| Codex, Claude Code, Antigravity, ACP | Whatever that agent itself calls (OpenCode, Grok Build and Pi are such agents)                                                     |
-| You open the pull requests           | GitHub, through your own GitHub CLI (`gh`) and its sign-in; the app holds no GitHub token                                          |
-| You click **Install Claude Code**    | `claude.ai` and `downloads.claude.ai`: Anthropic's own installer, which downloads Claude Code and checks it; the app sends nothing |
-| You click **Check for updates**      | `api.github.com`: one anonymous read of the repository's public release list; no version, identifier, or token is sent             |
-| You click a link                     | Your default browser                                                                                                               |
+| When                                      | Goes to                                                                                                                            |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Flixa sign-in, models, usage, runs        | `deniai.app` (device login), `flixa-api.deniai.app`                                                                                |
+| API-key threads and models                | That provider only (`api.anthropic.com`, `api.openai.com`, `generativelanguage.googleapis.com`, `openrouter.ai`, or your server)   |
+| Codex, Claude Code, Antigravity, ACP      | Whatever that agent itself calls (OpenCode, Grok Build and Pi are such agents)                                                     |
+| You open the pull requests                | GitHub, through your own GitHub CLI (`gh`) and its sign-in; the app holds no GitHub token                                          |
+| You click **Push and create**             | The repository's remote, through your own `git` (`git push` of that one branch), then GitHub through `gh` (`gh pr create`)         |
+| You click **Install Claude Code**         | `claude.ai` and `downloads.claude.ai`: Anthropic's own installer, which downloads Claude Code and checks it; the app sends nothing |
+| You click **Check for updates**           | `api.github.com`: one anonymous read of the repository's public release list; no version, identifier, or token is sent             |
+| You click a link                          | Your default browser                                                                                                               |
+| You turn on **Remote access**             | Nothing: the app then listens on the one address you pick, and the devices you paired connect to it. It calls no service for this  |
+| You click **Get a Tailscale certificate** | Whatever your own Tailscale calls for `tailscale cert`: its service and Let's Encrypt. The app itself sends nothing                |
+| You click **Create and use** (HTTPS)      | Nothing: the app makes the certificate (and its own authority) on this computer                                                    |
 
 Details:
 
@@ -70,10 +74,15 @@ Details:
   and its look for a newer version). OpenCode collects no usage data to turn off. Like
   Antigravity, each of the three is started once without a message, to list its models and
   see whether it is signed in.
-- ACP agents are separate programs; check their own telemetry settings.
+- Every agent program the app starts also gets `DO_NOT_TRACK=1`, which many command-line
+  tools take as "send no usage data". A variable you set for the agent in Settings wins
+  over it; for Claude Code it is one of the app's own switches, which only "Allow Claude
+  Code telemetry" leaves out.
+- ACP agents are separate programs; check their own telemetry settings. `DO_NOT_TRACK=1`
+  is all the app can set for one it does not know.
 - Chromium spellcheck is off, because it downloads dictionaries from Google.
-- The renderer is sandboxed (context isolation, no Node.js), gets no browser permissions,
-  and cannot navigate away from the app.
+- The renderer is sandboxed (context isolation, no Node.js), gets no browser permissions
+  but listing the installed fonts (for the font settings), and cannot navigate away from the app.
 - A project can have more than one folder. Pick several in the folder dialog, or use **Add
   folder** on a project's new-thread screen. Agents start in the main folder and may read
   and change the others as well; git, `@` mentions, and snapshots use the main folder only.
@@ -235,11 +244,110 @@ Details:
   while the window is in the background (Settings → Notifications). It is shown locally;
   nothing is sent anywhere.
 
+## Remote access
+
+**Settings → Remote access** lets a browser on another device, such as your phone, follow
+this app while it runs on your computer: read replies as they are written, answer approvals
+and the agent's questions, send and queue messages, stop a run, start threads, change a
+thread's model, and read the uncommitted and per-turn changes. It is **off by default**;
+until you turn it on the app listens on nothing.
+
+- **What it is**: a small HTTP server inside the app, which serves the same interface to
+  the browser. Devices connect straight to your computer. There is no account, no relay,
+  and no push service, and the app contacts nothing for it. The computer must be on with
+  the app running: the device is only a window onto it.
+- **Where it listens**: on one address of the computer that you pick, never on all of them.
+  A Tailscale address (`100.x.y.z`) is listed first; "this computer only" (`127.0.0.1`) is
+  for an HTTPS proxy in front, such as `tailscale serve`. The port is 47821 unless you
+  change it. A port that is taken, or an address the computer no longer has, is reported
+  in Settings.
+- **HTTPS.** With a certificate the server speaks HTTPS and nothing else. Under **HTTPS**
+  there are three ways to get one, and your own files:
+  - **Tailscale** (recommended): **Get a Tailscale certificate** does it in one click where Tailscale is installed: it
+    runs `tailscale status --json` and `tailscale cert` for this computer's `….ts.net`
+    name, keeps the two files in the app data folder (`remote-tls/`), and listens on the
+    Tailscale address. The tailnet needs MagicDNS and HTTPS certificates turned on (admin
+    console → DNS). Tailscale gets the certificate from Let's Encrypt, so the name appears
+    in public certificate logs. It lasts 90 days; click again to renew (Settings says
+    when it expires, and a start with an expired one says so instead of listening).
+  - **This app's own authority**, for a Wi-Fi or wired address: the app makes a
+    certificate authority once and, with it, a certificate for this computer's private
+    network addresses, and listens on the first of them. Each device installs the
+    authority once: **Pair a device** then shows two steps. The first is a setup page over
+    plain HTTP, on a free port of its own beside the app's, with the steps for iOS and
+    Android and the authority to download (`/flixa-local-authority.crt`); compare its
+    SHA-256 fingerprint with the one Settings shows. That page serves the page and the
+    authority and nothing else (no script, no cookie, no API, no pairing): what it carries
+    is public. The second is the pairing link, over HTTPS, which the device now trusts. The
+    authority is held to that use: its name constraints (critical) let it vouch for private
+    addresses only (10/8, 172.16/12, 192.168/16, 169.254/16) and for no DNS name, its
+    extended key usage for TLS servers only, and it can make no authority under it. Its
+    private key is kept like the API keys (encrypted with the system keychain), its
+    certificate in `remote-tls/`. The server certificate lasts 397 days and is made again
+    by itself when the computer's address changes or a month before it runs out. **Delete
+    the authority** removes its key and what it signed; remove it from the devices too.
+    ECDSA P-256 keys; the certificates are written by the app (`local-cert.ts`) with
+    `node:crypto`, no library.
+  - **Self-signed**, for a Wi-Fi or wired address with nothing to install: encrypted all
+    the same, but the browser warns on every visit and notifications do not work.
+  - **Your own files**: the paths of a certificate (PEM, with its chain) and its private
+    key (PEM, no password) that the device's browser accepts for the name it is for, such
+    as one from [mkcert](https://github.com/FiloSottile/mkcert) with its authority
+    installed on the device.
+  - The pairing link uses the certificate's own name (`https://my-pc.example.ts.net:47821`),
+    which is also accepted as a name of this computer without being typed in, or its
+    address for the app's own certificates.
+- **Without a certificate it is plain HTTP**, which anyone on the same network could read
+  and change unless the network itself encrypts. So plain HTTP is served only where that
+  cannot happen: on a Tailscale address (Tailscale encrypts what it carries) and on "this
+  computer only" (for a proxy that adds HTTPS: `tailscale serve --bg 47821`, then add the
+  computer's `….ts.net` name under **Other names of this computer**). An address of your
+  Wi-Fi or wired network cannot be picked until a certificate is set.
+- **A paired device can make agents run commands on your computer**, with the approval
+  mode of the thread it writes to. Pair only your own devices.
+- **Pairing**: Settings shows a link and its QR code. Opening it on the device pairs it:
+  the link's secret (256 random bits, in the part after `#`, which browsers send to no
+  server by themselves) is exchanged for a session cookie and taken out of the address
+  bar. A link pairs one device and is replaced when it is used. After five wrong secrets
+  in a row pairing stops until you make a **New pairing link**, so guessing gets nowhere
+  (someone on your network can use this to make you create a new link, nothing more). Up
+  to ten devices; each is listed with its browser and when it was last seen, and
+  **Remove** ends its session at once. A device not used for 30 days is unpaired, and
+  **This device → Sign out** on the device unpairs it from there.
+- **What a device cannot do**, whatever it sends: read or change settings (it gets the
+  ones needed to draw the interface, without the paths, commands and server addresses in
+  them), API keys, sign-ins, agents' environment variables, the terminal, the installer,
+  "Use Flixa in other tools", projects and their folders, deleting or rewinding a thread,
+  restoring files, switching branches, committing, and pull requests. Unless you turn on
+  **Remote devices may change approval modes**, it also cannot change a thread's approval
+  mode, and a thread it starts asks at least as often as your default mode. It can still
+  pick the provider of a thread, and Pi never asks (see below).
+- **Checks on every request**: the session cookie (`HttpOnly`, `SameSite=Strict`); the
+  `Host` header must be the address and port the app listens on or a name you listed
+  (this stops DNS rebinding); a request that changes something must come from the app's
+  own page (`Origin`, a custom header, JSON), so another site open in the same browser
+  cannot send it; no CORS headers; the same content security policy as the app's window.
+  Sessions and the pairing secret are kept with the API keys (encrypted with the OS
+  keychain), the sessions as hashes.
+- **On a phone** the sidebar is a drawer, the changes open full-screen, and the approval
+  buttons are sized for a thumb. Pinning and archiving a thread are behind the row's hover
+  buttons and its right-click menu, which a touch screen may not offer.
+- **Notifications on the device**: **This device → Turn notifications on** shows a
+  notification when a run finishes or needs you while the page is in the background.
+  Browsers allow this only over HTTPS (with a certificate, or behind `tailscale serve`;
+  not on the plain `http://100.x.y.z` address), and a phone that puts the page to sleep shows none until
+  you come back to it; nothing is sent through any push service to wake it.
+- While remote access listens, the sidebar's foot shows it, with the number of devices
+  that have the app open.
+
 ## Settings
 
-Settings (`Ctrl/Cmd+,`) has eight tabs:
+Settings (`Ctrl/Cmd+,`) has nine tabs:
 
-- **General**: theme, interface scale, the approval mode for new threads, whether deleting
+- **General**: theme, language (English or Japanese; **System** follows the system's
+  language where the app has it), the fonts of the interface and of code (one or more installed fonts,
+  first choice first; by default the app's own Inter, or Gen Interface JP in Japanese, and
+  JetBrains Mono, which come with it), the size of all the text (without zooming the rest), and of the chat and of code, interface scale, the approval mode for new threads, whether deleting
   a thread asks first, where projects open, and notifications.
 - **Chat**: the key that sends a message (Enter or `Ctrl/Cmd+Enter`), the width of the
   transcript, folding finished tool calls into one line, and whether reasoning and token
@@ -255,6 +363,7 @@ Settings (`Ctrl/Cmd+,`) has eight tabs:
   nothing else and ends nothing the provider has running; **Reset** brings a built-in
   provider's own name back.
 - **API keys**: Anthropic, OpenAI, Google Gemini, OpenRouter, and OpenAI-compatible servers.
+- **Remote access**: off by default; see [Remote access](#remote-access).
 - **Licenses**: the app's MIT license, and every open-source package shipped with it with
   its license text. The list is written when the app is built (`dist/licenses.json`), from
   what the bundlers actually included. Chromium's notices open from Electron's own file.
@@ -271,7 +380,30 @@ button (`Ctrl/Cmd+D`) that opens a side panel:
   **Changes** under a reply (or the panel's menu) shows what that turn changed.
 - **Commit all** stages every change and commits it with your message. The `+` button
   creates a branch from the current commit; the branch menu in the top bar switches
-  branches (not while a run is in progress in that project).
+  branches (not while a run is in progress in that folder).
+
+### A worktree per thread
+
+On a new thread's screen, the menu beside the approval mode says where the thread works:
+**Project folder** (the default) or **New worktree**. The choice is remembered per
+project. A thread started in a new worktree gets a folder of its own, a
+[git worktree](https://git-scm.com/docs/git-worktree) of the project's repository in the
+app data folder (`worktrees/`), on a new branch that starts at the commit the project is
+on: `flixa/` and the first words of your message (`flixa/fix-the-login-redirect-1a2b`).
+Its agent works there and nowhere else, so several threads can change the same repository
+at once without their changes meeting, and your own checkout stays as you left it.
+
+- With such a thread in view, the branch, the changes panel, **Commit all**, per-turn
+  changes, rewinding, `@` mentions, the terminal and **Open in** are all about its
+  worktree. The top bar and the sidebar mark the thread with a branch icon.
+- Files git ignores are not in a worktree: installed packages, build output, `.env` files.
+  Ask the agent to install what it needs, or copy the files in.
+- The work comes back as a branch: merge it, or open a pull request (below).
+- Deleting the thread (or removing its project) deletes the worktree folder, with every
+  change in it that is not committed; the app always asks first. The branch and its
+  commits stay in the repository. A folder deleted by hand is made again from the branch
+  when the thread next runs.
+- A project's additional folders are not copied: the thread reaches them where they are.
 
 ### Pull requests
 
@@ -282,10 +414,19 @@ comments and reviews, and its diff. **Open on GitHub** and the check links open 
 browser.
 
 This needs the [GitHub CLI](https://cli.github.com) signed in (`gh auth login`); the app
-runs `gh pr list`, `gh pr view`, and `gh pr diff` for you and only reads. GitHub is
+runs `gh pr list`, `gh pr view`, and `gh pr diff` for you. GitHub is
 contacted when you open the list or a pull request, or refresh the panel while one is
 shown, never in the background. Comments on lines of the diff and images in descriptions
 are not shown.
+
+**Creating one**: the pull-request button beside **Commit all** opens a form: a title (the
+thread's, to begin with), a description, the branch to merge into (a thread's worktree
+starts with the branch it came from; empty means the repository's default branch), and
+**Draft**. **Push and create** pushes the branch the folder is on to its remote (the one
+it already follows, else `origin`) with your own `git` and its credentials, runs
+`gh pr create`, and shows the new pull request in the panel. Changes that are not
+committed are not part of it; the form says how many there are. This is the only time the
+app pushes, and it pushes that one branch.
 
 ### Rewinding
 
@@ -304,7 +445,8 @@ undone.
   and carries the remaining conversation as text, without earlier tool calls and results.
   Antigravity starts a new session too, but gets no such text (see below).
 
-Everything runs through your local `git`; the app never fetches, pulls, or pushes. Snapshots
+Everything runs through your local `git`; the app never fetches or pulls, and pushes only
+when you create a pull request. Snapshots
 are tree objects written to the repository without touching its index, branches, or files.
 Nothing refers to them, so `git gc` removes old ones after its grace period (two weeks by
 default) and that turn's changes can then no longer be shown.
@@ -330,6 +472,15 @@ as they are.
 | Ask for commands | Reads and edits run; shell and network ask                         | `untrusted`, workspace-write   | `acceptEdits`                                         | Read/search/edit allowed; others ask |
 | Auto (AI review) | Shell commands get Flixa's AI safety review (API keys ask instead) | `on-request`, workspace-write  | `auto` (Claude Code's classifier)                     | Same as "Ask for commands"           |
 | Full access      | Everything runs                                                    | `never`, full access           | `bypassPermissions`                                   | Everything allowed                   |
+
+A question about a tool call has three answers: **Deny**, **Allow**, and **Always allow**,
+which also stops the thread from asking about the same thing again: that exact shell
+command (another command still asks), or that tool for anything that is not a command
+(every edit, every call of one MCP tool, every web search). It holds for that thread until
+the app is closed or the thread's approval mode is changed, and is written nowhere; for a
+rule that stays, use an allow rule in `settings.json` (see **Your agent setup**). Commands
+of Antigravity and ACP agents cannot be remembered (the agent does not say what it runs),
+so theirs offer it for the other kinds of tool only.
 
 Flixa's blocked-command rules apply in every mode for the Flixa and API-key providers.
 Flixa's AI safety review runs on GPT-6 Luna, then Claude Haiku 5.5, then the thread's own
@@ -418,7 +569,7 @@ Requires Node.js 26+ and pnpm (run commands from the repository root or with
 
 ```sh
 pnpm install
-pnpm --filter @deniai/flixa-app dev        # Vite + Electron with reload
+pnpm --filter @deniai/flixa-app dev        # Vite + Electron with reload; the remote page is rebuilt and devices reload
 pnpm --filter @deniai/flixa-app build      # dist/ (renderer, main, preload)
 pnpm --filter @deniai/flixa-app start      # run the built app
 pnpm --filter @deniai/flixa-app package    # installers in release/ (not signed)

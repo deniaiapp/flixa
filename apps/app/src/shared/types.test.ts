@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   flixaCompactThreshold,
+  isFontList,
+  isFontName,
   migrateSettings,
   NO_PROJECT,
   pickProjectFolder,
@@ -79,5 +81,57 @@ describe("pickProjectFolder", () => {
   it("takes the empty path the window has for threads without a project as none named", () => {
     const scratch = { ...NO_PROJECT, path: "/data/scratch" };
     expect(pickProjectFolder(scratch, NO_PROJECT.path)).toBe("/data/scratch");
+  });
+});
+
+describe("migrateSettings and remote access", () => {
+  it("gives remote access settings saved by an older version what they lack", () => {
+    const saved = { remoteAccess: { enabled: true, address: "127.0.0.1", port: 50000 } };
+    expect(migrateSettings(saved as never).remoteAccess).toEqual({
+      enabled: true,
+      address: "127.0.0.1",
+      port: 50000,
+      hosts: [],
+      allowApprovalChanges: false,
+      certFile: "",
+      keyFile: "",
+    });
+  });
+});
+
+describe("isFontName", () => {
+  it("takes family names, in any script, and empty", () => {
+    for (const name of [
+      "",
+      "Noto Sans JP",
+      "M PLUS 1p",
+      "游ゴシック",
+      "Fira Code",
+      "IBM Plex Mono",
+    ]) {
+      expect(isFontName(name)).toBe(true);
+    }
+  });
+
+  it("refuses what could leave the quoted CSS string", () => {
+    for (const name of ['Inter", serif', "a\\b", "x; color: red", "a{b}", "<b>", "a".repeat(101)]) {
+      expect(isFontName(name)).toBe(false);
+    }
+  });
+});
+
+describe("isFontList", () => {
+  it("takes up to eight different family names", () => {
+    expect(isFontList([])).toBe(true);
+    expect(isFontList(["Inter", "Noto Sans JP"])).toBe(true);
+    expect(isFontList(Array.from({ length: 8 }, (_, index) => `Font ${index}`))).toBe(true);
+  });
+
+  it("refuses anything else", () => {
+    expect(isFontList("Inter")).toBe(false);
+    expect(isFontList([""])).toBe(false);
+    expect(isFontList(["Inter", "Inter"])).toBe(false);
+    expect(isFontList(['Inter", serif'])).toBe(false);
+    expect(isFontList(Array.from({ length: 9 }, (_, index) => `Font ${index}`))).toBe(false);
   });
 });

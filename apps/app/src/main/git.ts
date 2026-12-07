@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { copyFile, mkdtemp, rm, rmdir } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, rm, rmdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve as resolvePath } from "node:path";
 import type { DiffResult, GitFileChange, GitStatus } from "../shared/types";
@@ -16,12 +16,16 @@ interface GitResult {
   stderr: string;
 }
 
+/** How long a push may take before it is given up (a sign-in that waits for nobody). */
+const PUSH_TIMEOUT_MS = 120_000;
+
 /** Run git without a shell. Never prompts, and never takes the repository's optional locks. */
 function git(
   cwd: string,
   args: string[],
   env: Record<string, string> = {},
   input?: string,
+  timeout?: number,
 ): Promise<GitResult> {
   return new Promise((resolve, reject) => {
     const child = execFile(
@@ -33,8 +37,13 @@ function git(
         maxBuffer: MAX_OUTPUT_BYTES,
         windowsHide: true,
         encoding: "utf8",
+        ...(timeout ? { timeout } : {}),
       },
       (error, stdout, stderr) => {
+        if (error?.killed) {
+          reject(new Error("git took too long and was stopped."));
+          return;
+        }
         if (error && typeof error.code !== "number") {
           // git is not installed, or the output was too large.
           reject(error);
@@ -403,4 +412,166 @@ export async function gitCommitAll(cwd: string, message: string): Promise<string
   }
   const head = await git(cwd, ["log", "-1", "--format=%h %s"]);
   return head.stdout.trim();
+}
+
+/** The branch `cwd` is on; null on a detached HEAD or outside a repository. */
+async function currentBranch(cwd: string): Promise<string | null> {
+  const head = await git(cwd, ["symbolic-ref", "--quiet", "--short", "HEAD"]).catch(() => null);
+  const name = head?.code === 0 ? head.stdout.trim() : "";
+  return name || null;
+}
+
+/**
+ * A branch name for a thread's worktree: `flixa/` and a few words of what the thread is
+ * about (its first message), with part of the thread's id so two threads do not meet.
+ * Text without Latin letters or digits gives the id alone.
+ */
+export function worktreeBranchName(hint: string, threadId: string): string {
+  const id = threadId.replace(/[^A-Za-z0-9]/g, "").toLowerCase();
+  const words = hint
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .split(" ")
+    .filter(Boolean);
+  let slug = "";
+  for (const word of words.slice(0, 6)) {
+    if (slug.length + word.length + 1 > 36) {
+      break;
+    }
+    slug = slug ? `${slug}-${word}` : word;
+  }
+  return slug ? `flixa/${slug}-${id.slice(0, 4)}` : `flixa/${id.slice(0, 8)}`;
+}
+
+export interface AddedWorktree {
+  /** The branch made for it. */
+  branch: string;
+  /** The branch the repository was on, which the new one starts from; null when detached. */
+  baseBranch: string | null;
+  /** `cwd`'s place inside its repository (empty at its top), with forward slashes. */
+  prefix: string;
+}
+
+/**
+ * Add a working folder of `cwd`'s repository at `root`, on a new branch that starts at the
+ * commit `cwd` is on. The repository's own folder, index and branch are not touched. Files
+ * git ignores are not in the new folder.
+ */
+export async function gitWorktreeAdd(
+  cwd: string,
+  root: string,
+  branch: string,
+): Promise<AddedWorktree> {
+  const prefix = await git(cwd, ["rev-parse", "--show-prefix"]).catch(() => null);
+  if (!prefix || prefix.code !== 0) {
+    throw new Error("This folder is not a git repository.");
+  }
+  const head = await git(cwd, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+  if (head.code !== 0) {
+    throw new Error("A worktree starts from a commit, and this repository has none yet.");
+  }
+  let name = branch;
+  // A branch of that name from before (a thread deleted with its branch kept) stays as it is.
+  for (let attempt = 2; attempt < 50; attempt += 1) {
+    const taken = await git(cwd, ["show-ref", "--verify", "--quiet", `refs/heads/${name}`]);
+    if (taken.code !== 0) {
+      break;
+    }
+    name = `${branch}-${attempt}`;
+  }
+  const valid = await git(cwd, ["check-ref-format", "--branch", name]);
+  if (valid.code !== 0) {
+    throw new Error("That is not a valid branch name.");
+  }
+  const baseBranch = await currentBranch(cwd);
+  const added = await git(cwd, ["worktree", "add", "-b", name, root, head.stdout.trim()]);
+  if (added.code !== 0) {
+    fail(added, "Could not add the worktree.");
+  }
+  return { branch: name, baseBranch, prefix: prefix.stdout.trim().replace(/\/$/, "") };
+}
+
+/**
+ * Put a worktree's folder back when it is gone (deleted by hand), on the branch it had.
+ * Does nothing while the folder exists.
+ */
+export async function gitWorktreeRestore(cwd: string, root: string, branch: string): Promise<void> {
+  const exists = await stat(root).then(
+    (entry) => entry.isDirectory(),
+    () => false,
+  );
+  if (exists) {
+    return;
+  }
+  await mkdir(dirname(root), { recursive: true });
+  // The repository still lists the folder that is gone.
+  await git(cwd, ["worktree", "prune"]).catch(() => undefined);
+  const added = await git(cwd, ["worktree", "add", root, branch]).catch(() => null);
+  if (!added || added.code !== 0) {
+    const reason = added?.stderr.trim();
+    throw new Error(
+      `This thread's worktree folder is gone and could not be made again from the branch ${branch}.${
+        reason ? `\n${reason}` : ""
+      }`,
+    );
+  }
+}
+
+/**
+ * Remove a worktree's folder, with whatever in it is not committed. Its branch and commits
+ * stay in the repository. A folder some program still holds open (on Windows, an agent that
+ * is only now ending) is tried a few times.
+ */
+export async function gitWorktreeRemove(cwd: string, root: string): Promise<void> {
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const removed = await git(cwd, ["worktree", "remove", "--force", root]).catch(() => null);
+    if (removed?.code === 0) {
+      return;
+    }
+    if (removed && /is not a working tree|not a git repository/i.test(removed.stderr)) {
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
+  }
+  // The repository is gone or does not know the folder: delete it, and let git forget it.
+  await rm(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 250 });
+  await git(cwd, ["worktree", "prune"]).catch(() => undefined);
+}
+
+/**
+ * Push the branch `cwd` is on to its remote, and make that its upstream: the remote the
+ * branch already follows, else `origin`, else the repository's only one. The one command
+ * here that reaches the network; it runs only when the user creates a pull request.
+ * Returns the branch.
+ */
+export async function gitPushBranch(cwd: string): Promise<string> {
+  const branch = await currentBranch(cwd);
+  if (!branch) {
+    throw new Error("Check out a branch first: a detached HEAD cannot be pushed.");
+  }
+  const configured = await git(cwd, ["config", "--get", `branch.${branch}.remote`]);
+  let remote = configured.code === 0 ? configured.stdout.trim() : "";
+  if (!remote || remote === ".") {
+    const remotes = (await git(cwd, ["remote"])).stdout.split(/\r?\n/).filter(Boolean);
+    remote = remotes.includes("origin") ? "origin" : remotes.length === 1 ? (remotes[0] ?? "") : "";
+    if (!remote) {
+      throw new Error(
+        remotes.length === 0
+          ? "This repository has no remote to push to."
+          : "This repository has several remotes and none is named origin. Push the branch once from a terminal to choose one.",
+      );
+    }
+  }
+  const pushed = await git(
+    cwd,
+    ["push", "--set-upstream", remote, `refs/heads/${branch}:refs/heads/${branch}`],
+    {},
+    undefined,
+    PUSH_TIMEOUT_MS,
+  );
+  if (pushed.code !== 0) {
+    fail(pushed, "Could not push the branch.");
+  }
+  return branch;
 }

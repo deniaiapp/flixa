@@ -2,7 +2,9 @@ import { createContext, useContext, useEffect, useState } from "react";
 import type { KeyActionId } from "../../shared/keybindings";
 import type { AgentCommand, ProviderId } from "../../shared/types";
 import { GitContext } from "../components/GitControls";
+import { chromeMessages } from "../messages/chrome";
 import { api } from "./api";
+import { useMessages } from "./i18n";
 import { useShortcut } from "./keybindings";
 import { mergeCommands, type SlashCommand } from "./slash";
 
@@ -12,14 +14,21 @@ import { mergeCommands, type SlashCommand } from "./slash";
  */
 export const ActionContext = createContext<(action: KeyActionId) => boolean>(() => false);
 
-/** The app's own slash commands: a name, and the action it runs. */
-const APP_COMMANDS: ReadonlyArray<{ name: string; description: string; action: KeyActionId }> = [
-  { name: "new", description: "Start a new thread", action: "newThread" },
-  { name: "terminal", description: "Show or hide the terminal", action: "toggleTerminal" },
-  { name: "diff", description: "Show or hide the changes", action: "toggleDiff" },
-  { name: "open", description: "Open the project in the editor", action: "openProject" },
-  { name: "search", description: "Search threads and commands", action: "commandPalette" },
-  { name: "settings", description: "Open Settings", action: "openSettings" },
+/**
+ * The app's own slash commands: a name, the message that says what it does, and the action
+ * it runs.
+ */
+const APP_COMMANDS: ReadonlyArray<{
+  name: string;
+  description: keyof typeof chromeMessages.en;
+  action: KeyActionId;
+}> = [
+  { name: "new", description: "slashNew", action: "newThread" },
+  { name: "terminal", description: "slashTerminal", action: "toggleTerminal" },
+  { name: "diff", description: "slashDiff", action: "toggleDiff" },
+  { name: "open", description: "slashOpen", action: "openProject" },
+  { name: "search", description: "slashSearch", action: "commandPalette" },
+  { name: "settings", description: "slashSettings", action: "openSettings" },
 ];
 
 /** What the agent's commands were last time, so the menu has them at once. */
@@ -58,6 +67,7 @@ export function useSlashCommands(
   projectId: string | undefined,
   version: unknown = 0,
 ): SlashCommand[] {
+  const t = useMessages(chromeMessages);
   const runAction = useContext(ActionContext);
   const isRepo = useContext(GitContext).status?.isRepo === true;
   const shortcuts: Partial<Record<KeyActionId, string | undefined>> = {
@@ -74,7 +84,7 @@ export function useSlashCommands(
     .filter((command) => command.action !== "toggleDiff" || isRepo)
     .map((command) => ({
       name: command.name,
-      description: command.description,
+      description: t(command.description),
       shortcut: shortcuts[command.action],
       run: () => void runAction(command.action),
     }));

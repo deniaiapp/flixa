@@ -1,5 +1,17 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
+import { useMessages } from "../lib/i18n";
+import { scrollParent } from "../lib/scroll-parent";
+import { isTouchScreen } from "../lib/platform";
 import { usePresence } from "../lib/use-presence";
+import { modelsMessages } from "../messages/models";
 import { CheckIcon, ChevronDownIcon, SearchIcon } from "./Icons";
 
 export interface PickerOption<T extends string> {
@@ -42,11 +54,17 @@ const MAX_MENU_HEIGHT = 340;
 /** A compact menu button: the app's replacement for a native `<select>`. */
 export function Picker<T extends string>(props: PickerProps<T>) {
   const { options, value } = props;
+  const t = useMessages(modelsMessages);
+  // English writes the name in lower case inside the sentence; Japanese keeps it as it is.
+  const searchLabel = t.locale === "en" ? props.label.toLowerCase() : props.label;
   const [open, setOpen] = useState(false);
   const { mounted, closing } = usePresence(open);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const [placement, setPlacement] = useState({ up: true, maxHeight: MAX_MENU_HEIGHT });
+  // Opens to the right of the button's left edge, or, where that would cross the right edge
+  // of the page or window (a button at the end of a settings row), to the left of its right.
+  const [alignRight, setAlignRight] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -74,14 +92,17 @@ export function Picker<T extends string>(props: PickerProps<T>) {
   const openMenu = () => {
     const rect = buttonRef.current?.getBoundingClientRect();
     if (rect) {
-      const above = rect.top;
-      const below = window.innerHeight - rect.bottom;
+      // Inside the page that scrolls around the button, which cuts off what is drawn past it.
+      const page = scrollParent(rootRef.current);
+      const above = rect.top - Math.max(0, page?.top ?? 0);
+      const below = Math.min(window.innerHeight, page?.bottom ?? window.innerHeight) - rect.bottom;
       const up = above >= below;
       setPlacement({
         up,
         maxHeight: Math.max(140, Math.min(MAX_MENU_HEIGHT, (up ? above : below) - 20)),
       });
     }
+    setAlignRight(false);
     setQuery("");
     setActive(
       Math.max(
@@ -105,9 +126,29 @@ export function Picker<T extends string>(props: PickerProps<T>) {
     return () => document.removeEventListener("pointerdown", onPointerDown);
   }, [open]);
 
+  // The menu's width is known once it is drawn: before it shows, flip it if it does not fit.
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    const menu = menuRef.current;
+    if (!open || !root || !menu) {
+      return;
+    }
+    const page = scrollParent(root);
+    const right = Math.min(window.innerWidth, page?.right ?? window.innerWidth) - 8;
+    // `offsetWidth`: the width without the opening animation's scale.
+    setAlignRight(root.getBoundingClientRect().left + menu.offsetWidth > right);
+  }, [open]);
+
   useEffect(() => {
     if (open) {
-      menuRef.current?.querySelector<HTMLElement>("[data-focus]")?.focus({ preventScroll: true });
+      const target = menuRef.current?.querySelector<HTMLElement>("[data-focus]");
+      // A search box only where typing is at hand: on a touch screen the keyboard would cover
+      // the list. The list itself takes the focus there.
+      const focus =
+        target instanceof HTMLInputElement && isTouchScreen()
+          ? menuRef.current?.querySelector<HTMLElement>('[role="listbox"]')
+          : target;
+      focus?.focus({ preventScroll: true });
     }
   }, [open]);
 
@@ -177,7 +218,7 @@ export function Picker<T extends string>(props: PickerProps<T>) {
         data-tooltip={props.label}
         disabled={props.disabled}
         onClick={() => (open ? close(false) : openMenu())}
-        className={`flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-[12px] hover:bg-hover hover:text-fg disabled:opacity-50 ${
+        className={`flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-ui-12 hover:bg-hover hover:text-fg disabled:opacity-50 ${
           open ? "bg-hover text-fg" : "text-dim"
         }`}
       >
@@ -196,10 +237,12 @@ export function Picker<T extends string>(props: PickerProps<T>) {
           onKeyDown={onKeyDown}
           inert={closing}
           style={{ maxHeight: placement.maxHeight }}
-          className={`${closing ? "pop-out" : "pop-in"} shadow-pop absolute left-0 z-50 flex flex-col overflow-hidden rounded-xl border border-line bg-canvas ${hasDetails ? "w-80" : "w-max max-w-96 min-w-56"} ${
-            placement.up
-              ? "bottom-full mb-1.5 origin-bottom-left"
-              : "top-full mt-1.5 origin-top-left"
+          className={`${closing ? "pop-out" : "pop-in"} shadow-pop absolute z-50 flex flex-col overflow-hidden rounded-xl border border-line bg-canvas ${hasDetails ? "w-80" : "w-max max-w-96 min-w-56"} ${
+            placement.up ? "bottom-full mb-1.5" : "top-full mt-1.5"
+          } ${
+            alignRight
+              ? `right-0 ${placement.up ? "origin-bottom-right" : "origin-top-right"}`
+              : `left-0 ${placement.up ? "origin-bottom-left" : "origin-top-left"}`
           }`}
         >
           {searchable ? (
@@ -212,9 +255,9 @@ export function Picker<T extends string>(props: PickerProps<T>) {
                   setQuery(event.target.value);
                   setActive(0);
                 }}
-                placeholder={`Search ${props.label.toLowerCase()}…`}
-                aria-label={`Search ${props.label.toLowerCase()}`}
-                className="h-9 min-w-0 flex-1 bg-transparent text-[13px] text-fg placeholder:text-faint"
+                placeholder={t("searchPlaceholder", { label: searchLabel })}
+                aria-label={t("search", { label: searchLabel })}
+                className="h-9 min-w-0 flex-1 bg-transparent text-ui-13 text-fg placeholder:text-faint"
               />
             </div>
           ) : null}
@@ -227,7 +270,7 @@ export function Picker<T extends string>(props: PickerProps<T>) {
             className="min-h-0 flex-1 overflow-y-auto p-1 outline-none"
           >
             {filtered.length === 0 ? (
-              <p className="px-2.5 py-2 text-[12px] text-faint">No matches.</p>
+              <p className="px-2.5 py-2 text-ui-12 text-faint">{t("noMatches")}</p>
             ) : null}
             {filtered.map((option, index) => {
               const isSelected = option.value === value;
@@ -236,7 +279,7 @@ export function Picker<T extends string>(props: PickerProps<T>) {
               return (
                 <div key={option.value}>
                   {heading ? (
-                    <div className="px-2.5 pt-2 pb-1 text-[11px] font-medium text-faint">
+                    <div className="px-2.5 pt-2 pb-1 text-ui-11 font-medium text-faint">
                       {heading}
                     </div>
                   ) : null}
@@ -247,20 +290,20 @@ export function Picker<T extends string>(props: PickerProps<T>) {
                     data-active={index === active}
                     onPointerMove={() => setActive(index)}
                     onClick={() => choose(option)}
-                    className={`flex items-center gap-3 rounded-lg px-2.5 py-1.5 text-[13px] ${
+                    className={`flex items-center gap-3 rounded-lg px-2.5 py-1.5 text-ui-13 ${
                       index === active ? "bg-hover" : ""
                     } ${option.disabled ? "opacity-50" : ""}`}
                   >
                     <span className="min-w-0 flex-1">
                       <span className="block truncate">{option.label}</span>
                       {option.description ? (
-                        <span className="block text-[11.5px] leading-snug text-dim">
+                        <span className="block text-ui-11.5 leading-snug text-dim">
                           {option.description}
                         </span>
                       ) : null}
                     </span>
                     {option.badge ? (
-                      <span className="mt-px shrink-0 self-start rounded-md border border-line-strong px-1.5 py-px text-[10.5px] font-medium text-dim tabular-nums">
+                      <span className="mt-px shrink-0 self-start rounded-md border border-line-strong px-1.5 py-px text-ui-10.5 font-medium text-dim tabular-nums">
                         {option.badge}
                       </span>
                     ) : null}
@@ -277,7 +320,7 @@ export function Picker<T extends string>(props: PickerProps<T>) {
             // Fixed height, and the menu has a fixed width: no text length resizes the menu.
             <div
               aria-live="polite"
-              className="h-[4.25rem] shrink-0 border-t border-line px-3.5 py-2 text-[11.5px] leading-snug"
+              className="h-[4.25rem] shrink-0 border-t border-line px-3.5 py-2 text-ui-11.5 leading-snug"
             >
               <p className="line-clamp-2 text-dim">{filtered[active]?.hint}</p>
               <p className="mt-0.5 truncate text-faint">{filtered[active]?.meta}</p>

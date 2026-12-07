@@ -4,6 +4,8 @@ import {
   MAX_ENV_VARIABLES,
   type ProviderEnv,
 } from "../../shared/types";
+import { envMessages } from "../messages/env";
+import { messagesFor } from "./i18n";
 
 /** Environment variables as the text box shows them: one `NAME=value` per line. */
 export function formatEnv(env: ProviderEnv): string {
@@ -17,6 +19,7 @@ export function formatEnv(env: ProviderEnv): string {
  * is everything after the first `=`, taken as written (no quotes needed).
  */
 export function parseEnv(text: string): { env: ProviderEnv } | { error: string } {
+  const t = messagesFor(envMessages);
   const env: ProviderEnv = {};
   const lines = text.split(/\r?\n/);
   for (const [index, raw] of lines.entries()) {
@@ -26,26 +29,24 @@ export function parseEnv(text: string): { env: ProviderEnv } | { error: string }
     }
     const equals = line.indexOf("=");
     const name = (equals === -1 ? line : line.slice(0, equals)).trim();
-    const at = `Line ${index + 1}`;
+    const at = { line: index + 1 };
     if (equals === -1) {
-      return { error: `${at}: write it as NAME=value.` };
+      return { error: t("notAssignment", at) };
     }
     if (!isEnvName(name)) {
-      return {
-        error: `${at}: a name has letters, digits, and underscores, and does not start with a digit.`,
-      };
+      return { error: t("badName", at) };
     }
     if (name in env) {
-      return { error: `${at}: ${name} is set twice.` };
+      return { error: t("setTwice", { ...at, name }) };
     }
     const value = line.slice(equals + 1).trim();
     if (value.length > MAX_ENV_VALUE_LENGTH) {
-      return { error: `${at}: the value of ${name} is too long.` };
+      return { error: t("valueTooLong", { ...at, name }) };
     }
     env[name] = value;
   }
   if (Object.keys(env).length > MAX_ENV_VARIABLES) {
-    return { error: `At most ${MAX_ENV_VARIABLES} variables can be set.` };
+    return { error: t("tooMany", { max: MAX_ENV_VARIABLES }) };
   }
   return { env };
 }

@@ -1,5 +1,7 @@
 import { createContext, useContext, type ReactNode } from "react";
+import { useMessages } from "../lib/i18n";
 import { shortcutSuffix, useShortcut } from "../lib/keybindings";
+import { chromeMessages } from "../messages/chrome";
 import { PanelLeftIcon } from "./Icons";
 
 interface Layout {
@@ -40,6 +42,8 @@ export function TopBar({
 }) {
   const { sidebarOpen, toggleSidebar } = useContext(LayoutContext);
   const sidebarKeys = useShortcut("toggleSidebar");
+  const t = useMessages(chromeMessages);
+  const sidebarLabel = t(sidebarOpen ? "hideSidebar" : "showSidebar");
   return (
     <header
       className={`@container/topbar drag-region titlebar-inset flex h-11 shrink-0 items-center gap-2 border-b border-line pl-3 ${
@@ -50,9 +54,9 @@ export function TopBar({
         <button
           type="button"
           onClick={toggleSidebar}
-          aria-label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
+          aria-label={sidebarLabel}
           aria-pressed={sidebarOpen}
-          data-tooltip={`${sidebarOpen ? "Hide" : "Show"} sidebar${shortcutSuffix(sidebarKeys)}`}
+          data-tooltip={`${sidebarLabel}${shortcutSuffix(sidebarKeys)}`}
           className={iconButtonClass}
         >
           <PanelLeftIcon />

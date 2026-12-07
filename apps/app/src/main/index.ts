@@ -1,3 +1,4 @@
+import { mkdirSync, watch } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { endAgentSessions } from "@deniai/flixa-core/node";
@@ -11,11 +12,15 @@ import {
   type ExtraProvider,
   type FlixaLoginEvent,
   type ProviderId,
+  type Settings,
   type TerminalEvent,
   type ThreadEvent,
 } from "../shared/types";
+import { mainLocale, setMainLocale, tm } from "./messages";
 import { snapshotTree } from "./git";
 import { registerIpc } from "./ipc";
+import { readRemoteSettings } from "./remote/policy";
+import { RemoteAccess } from "./remote/service";
 import { Attachments } from "./attachments";
 import { readProviderEnv } from "./provider-settings";
 import type { EnvSource, Provider } from "./providers/types";
@@ -56,8 +61,35 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 let mainWindow: BrowserWindow | null = null;
+/** Remote access, once the app is set up: it gets the events the window gets. */
+let remoteAccess: RemoteAccess | null = null;
+/** `PUSH_CHANNELS` by channel, to name an event for remote devices. */
+const PUSH_NAMES = new Map<string, string>(
+  Object.entries(PUSH_CHANNELS).map(([name, channel]) => [channel, name]),
+);
 /** The "Interface scale" setting, in percent. */
 let uiScale = 100;
+
+/**
+ * Development only: `pnpm dev` builds the page devices open again whenever its source
+ * changes (`scripts/dev.mjs`). Once the build has been quiet for half a second, the
+ * devices are told to load it anew.
+ */
+function followRendererBuilds(dir: string, rebuilt: () => void): void {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const settle = () => {
+    if (timer) {
+      clearTimeout(timer);
+    }
+    timer = setTimeout(rebuilt, 500);
+  };
+  try {
+    mkdirSync(dir, { recursive: true });
+    watch(dir, { recursive: true }, settle).on("error", () => undefined);
+  } catch {
+    // Without a way to watch, the page is reloaded by hand.
+  }
+}
 
 function rendererOrigin(): string {
   return DEV_SERVER_URL ? new URL(DEV_SERVER_URL).origin : "file://";
@@ -74,6 +106,7 @@ function broadcast(channel: string, payload?: unknown): void {
   for (const window of BrowserWindow.getAllWindows()) {
     window.webContents.send(channel, payload);
   }
+  remoteAccess?.push(PUSH_NAMES.get(channel) ?? "", payload);
 }
 
 /**
@@ -173,11 +206,15 @@ function createWindow(): BrowserWindow {
 async function main(): Promise<void> {
   await app.whenReady();
 
-  // The renderer needs no camera, microphone, notifications, or other permissions.
-  session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) =>
-    callback(false),
+  // The renderer needs no camera, microphone, notifications, or other permissions. The
+  // app's own page may list the fonts installed, for the font settings; nothing else may.
+  session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) =>
+    callback(permission === "local-fonts" && isAppUrl(details.requestingUrl)),
   );
-  session.defaultSession.setPermissionCheckHandler(() => false);
+  session.defaultSession.setPermissionCheckHandler(
+    (_contents, permission, _origin, details) =>
+      permission === "local-fonts" && isAppUrl(details.requestingUrl ?? ""),
+  );
 
   const dataDir = app.getPath("userData");
   const store = new Store(dataDir);
@@ -188,6 +225,11 @@ async function main(): Promise<void> {
   // The theme setting drives `prefers-color-scheme` in the renderer and the window chrome.
   const initial = await store.getSettings();
   nativeTheme.themeSource = initial.theme;
+  // What the main process says itself (notifications, dialogs, provider states) follows
+  // the language setting; "system" is the first of the system's languages the app has.
+  const followLanguage = (language: Settings["language"]) =>
+    setMainLocale(language, app.getPreferredSystemLanguages());
+  followLanguage(initial.language);
   uiScale = initial.uiScale;
   nativeTheme.on("updated", () => {
     for (const window of BrowserWindow.getAllWindows()) {
@@ -198,7 +240,46 @@ async function main(): Promise<void> {
   const settings = () => store.getSettings();
   const threadsChanged = () => broadcast(PUSH_CHANNELS.threadsChanged);
   const providersChanged = () => broadcast(PUSH_CHANNELS.providersChanged);
-  store.onSettingsChanged = () => broadcast(PUSH_CHANNELS.settingsChanged);
+  // Remote access is off unless the user turned it on: then, and only then, the app
+  // listens on the address picked in Settings. It follows every saved change of them.
+  let invokeIpc: (method: string, args: unknown[]) => Promise<unknown> = () =>
+    Promise.reject(new Error("The app is still starting."));
+  const rendererDir = join(import.meta.dirname, "../renderer");
+  const remote = new RemoteAccess({
+    secrets: {
+      get: () => secrets.get("remoteAccess"),
+      set: (value) => secrets.set("remoteAccess", value),
+    },
+    rendererDir,
+    getSettings: () => store.getSettings(),
+    invoke: (method, args) => invokeIpc(method, args),
+    changed: () => broadcast(PUSH_CHANNELS.remoteChanged),
+    saveSettings: (patch) =>
+      store.changeSettings((current) => ({
+        remoteAccess: { ...readRemoteSettings(current), ...patch },
+      })),
+    certificateDir: join(dataDir, "remote-tls"),
+    authoritySecrets: {
+      get: () => secrets.get("remoteAuthority"),
+      set: (value) => secrets.set("remoteAuthority", value),
+    },
+  });
+  remoteAccess = remote;
+  if (DEV_SERVER_URL) {
+    followRendererBuilds(rendererDir, () => remote.devReload());
+  }
+  store.onSettingsChanged = () => {
+    broadcast(PUSH_CHANNELS.settingsChanged);
+    void remote.apply();
+    void store.getSettings().then((current) => {
+      const before = mainLocale();
+      followLanguage(current.language);
+      if (mainLocale() !== before) {
+        // The states of providers were written in the other language.
+        broadcast(PUSH_CHANNELS.providersChanged);
+      }
+    });
+  };
 
   /** The environment variables the user set for an agent, read each time it starts a process. */
   const envOf =
@@ -314,10 +395,10 @@ async function main(): Promise<void> {
       }
       const body =
         notice.kind === "approval"
-          ? `Needs approval: ${notice.note}`
+          ? tm("notifyApproval", { note: notice.note })
           : notice.status === "completed"
-            ? "The run finished."
-            : "The run failed.";
+            ? tm("notifyFinished")
+            : tm("notifyFailed");
       const notification = new Notification({ title: notice.title, body: body.slice(0, 200) });
       notification.on("click", () => {
         if (mainWindow?.isMinimized()) {
@@ -355,9 +436,11 @@ async function main(): Promise<void> {
     (event: TerminalEvent) => broadcast(PUSH_CHANNELS.terminalEvent, event),
   );
 
-  registerIpc({
+  invokeIpc = registerIpc({
     store,
     terminals,
+    worktreesDir: join(dataDir, "worktrees"),
+    remote,
     secrets,
     runs,
     attachments,
@@ -382,6 +465,7 @@ async function main(): Promise<void> {
   });
 
   mainWindow = createWindow();
+  void remote.apply();
 
   app.on("second-instance", () => {
     if (mainWindow) {
@@ -402,6 +486,7 @@ async function main(): Promise<void> {
     runs.stopAll();
     providers.dispose();
     terminals.dispose();
+    remote.dispose();
   });
   app.on("window-all-closed", () => {
     if (process.platform !== "darwin") {

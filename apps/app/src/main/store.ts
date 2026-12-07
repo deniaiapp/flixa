@@ -188,6 +188,7 @@ export class Store {
         running: running.has(thread.id),
         pinned: thread.pinned === true,
         archived: thread.archived === true,
+        ...(thread.worktree ? { worktree: true } : {}),
       }))
       .toSorted((a, b) => b.updatedAt - a.updatedAt);
   }

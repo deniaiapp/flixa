@@ -55,6 +55,14 @@ export function expandEnvValue(
 }
 
 /**
+ * Set for every agent program the app starts, under the variables the user gives the
+ * agent: `DO_NOT_TRACK=1`, which many command-line tools take as "send no usage data"
+ * (consoledonottrack.com). It is beside each agent's own documented switches, not in
+ * their place, and reaches the agents the app knows no switch for (the user's ACP agents).
+ */
+export const AGENT_PRIVACY_ENV: Readonly<Record<string, string>> = { DO_NOT_TRACK: "1" };
+
+/**
  * `base` with each of `layers` set over it, the last one winning. Windows takes variable
  * names in any case, so there a name replaces the one spelled differently (`PATH` over
  * `Path`) instead of standing beside it. Values are expanded (`expandEnvValue`) against

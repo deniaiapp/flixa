@@ -10,6 +10,7 @@ import {
   DEFAULT_SETTINGS,
   NO_PROJECT,
   providerLabelOf,
+  threadProject,
   type DiffSource,
   type GitStatus,
   type Project,
@@ -23,6 +24,7 @@ import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ContextMenuProvider } from "./components/ContextMenu";
 import { DiffPanel } from "./components/DiffPanel";
 import { DraftView } from "./components/DraftView";
+import { RemoteDevicePage } from "./components/RemoteDevicePage";
 import { GitContext, type GitUi } from "./components/GitControls";
 import { AlertIcon, FolderIcon, XIcon } from "./components/Icons";
 import { openFolderOf, openProjectInPreferred, openProjectTerminal } from "./components/OpenInMenu";
@@ -35,7 +37,15 @@ import { clampSplitShare, DEFAULT_SPLIT_SHARE, SplitHandle } from "./components/
 import { ThreadView } from "./components/ThreadView";
 import { LayoutContext, TopBar } from "./components/TopBar";
 import { api, describeError } from "./lib/api";
-import { IS_MAC } from "./lib/platform";
+import { useFonts, useTextSizes } from "./lib/fonts";
+import { useAppLocale, useMessages } from "./lib/i18n";
+import { appMessages } from "./messages/app";
+import { chromeMessages } from "./messages/chrome";
+import { gitMessages } from "./messages/git";
+import { keyActionMessages } from "./messages/keyboard";
+import { sidebarMessages } from "./messages/sidebar";
+import { terminalMessages } from "./messages/terminal";
+import { IS_MAC, IS_REMOTE, isNarrowScreen } from "./lib/platform";
 import { CHAT_WIDTH_VALUES, SettingsContext } from "./lib/settings";
 import { neighborThread, sidebarProjects, sidebarThreads } from "./lib/thread-order";
 import { useLastValue, usePresence } from "./lib/use-presence";
@@ -45,6 +55,17 @@ const SIDEBAR_KEY = "flixa.sidebar.open";
 const DIFF_KEY = "flixa.diff.open";
 const SPLIT_SHARE_KEY = "flixa.split.share";
 const UNCOMMITTED: DiffSource = { kind: "uncommitted" };
+/** What a paired device (remote access) has no use for: these act on the computer itself. */
+const LOCAL_ACTIONS: readonly KeyActionId[] = ["openProject", "toggleTerminal", "openTerminal"];
+const LOCAL_PALETTE_ITEMS = new Set([
+  "add",
+  "add-folder",
+  "open",
+  "terminal-panel",
+  "terminal-new",
+  "terminal",
+  "rename-project",
+]);
 
 function useTheme(theme: Settings["theme"] | undefined): void {
   useEffect(() => {
@@ -86,7 +107,12 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const errorNotice = usePresence(error !== null);
   const shownError = useLastValue(error);
-  const [sidebarOpen, setSidebarOpen] = useState(() => localStorage.getItem(SIDEBAR_KEY) !== "0");
+  const [sidebarOpen, setSidebarOpen] = useState(
+    // On a phone the sidebar is a drawer over the view: it starts closed.
+    () => localStorage.getItem(SIDEBAR_KEY) !== "0" && !isNarrowScreen(),
+  );
+  /** Bumped when a remote device's connection came back: the open threads are read again. */
+  const [resync, setResync] = useState(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
   /** The terminal panel is shown. Not kept: a start of the app starts no shell. */
   const [terminalOpen, setTerminalOpen] = useState(false);
@@ -99,10 +125,19 @@ export function App() {
   const [diffSource, setDiffSource] = useState<DiffSource>(UNCOMMITTED);
   /** The panel lists the repository's pull requests instead of showing a diff. */
   const [pullRequestsListed, setPullRequestsListed] = useState(false);
-  const [gitStatus, setGitStatus] = useState<{ projectId: string; status: GitStatus } | null>(null);
+  const [gitStatus, setGitStatus] = useState<{ key: string; status: GitStatus } | null>(null);
   const [gitVersion, setGitVersion] = useState(0);
 
   useTheme(settings?.theme);
+  useAppLocale(settings?.language);
+  useFonts(settings?.uiFonts, settings?.codeFonts);
+  useTextSizes(settings?.chatFontSize, settings?.codeFontSize, settings?.textScale);
+  const t = useMessages(appMessages);
+  const tSidebar = useMessages(sidebarMessages);
+  const tKeys = useMessages(keyActionMessages);
+  const tTerminal = useMessages(terminalMessages);
+  const tChrome = useMessages(chromeMessages);
+  const tGit = useMessages(gitMessages);
 
   const showError = useCallback((value: unknown) => setError(describeError(value)), []);
   const reloadThreads = useCallback(
@@ -117,7 +152,9 @@ export function App() {
     });
   }, []);
   useEffect(() => {
-    document.documentElement.classList.add(`platform-${IS_MAC ? "darwin" : "other"}`);
+    // A browser on a Mac has no traffic lights to leave room for.
+    document.documentElement.classList.add(`platform-${IS_MAC && !IS_REMOTE ? "darwin" : "other"}`);
+    const offResync = api.onResync?.(() => setResync((value) => value + 1));
     api.getSettings().then(setSettings, showError);
     api
       .listProjects()
@@ -153,6 +190,7 @@ export function App() {
       offProviders();
       offSettings();
       offEvents();
+      offResync?.();
     };
   }, [reloadThreads, showError]);
 
@@ -188,7 +226,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [selectedThreadId, showError]);
+  }, [selectedThreadId, showError, resync]);
 
   useEffect(() => {
     if (!splitId) {
@@ -208,7 +246,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [splitId, showError]);
+  }, [splitId, showError, resync]);
 
   // A thread is in one pane at a time: opened in the main one, it leaves the other. One
   // that was deleted (or whose project was removed) leaves it too.
@@ -258,21 +296,29 @@ export function App() {
         ? thread?.projectId
         : undefined;
 
+  /**
+   * The thread in view, when it works in a worktree of its own: git, the changes panel and
+   * the terminal then follow that folder, not the project's.
+   */
+  const worktreeThread = view?.kind === "thread" && thread?.worktree ? thread : null;
+  const gitThreadId = worktreeThread?.id;
+  const gitKey = `${currentProjectId ?? ""}:${gitThreadId ?? ""}`;
+
   useEffect(() => {
     if (!currentProjectId) {
       return;
     }
     let cancelled = false;
-    api.gitStatus(currentProjectId).then(
+    api.gitStatus(currentProjectId, gitThreadId).then(
       (status) => {
-        if (!cancelled) setGitStatus({ projectId: currentProjectId, status });
+        if (!cancelled) setGitStatus({ key: gitKey, status });
       },
       () => undefined,
     );
     return () => {
       cancelled = true;
     };
-  }, [currentProjectId, gitVersion]);
+  }, [currentProjectId, gitThreadId, gitKey, gitVersion]);
 
   // A turn's changes belong to its thread; another thread starts on the project's changes.
   useEffect(() => {
@@ -286,12 +332,12 @@ export function App() {
       return !open;
     });
   }, []);
-  const currentGitStatus =
-    gitStatus && gitStatus.projectId === currentProjectId ? gitStatus.status : null;
+  const currentGitStatus = gitStatus && gitStatus.key === gitKey ? gitStatus.status : null;
   const showDiff = diffOpen && Boolean(currentProjectId) && currentGitStatus?.isRepo === true;
   const gitUi = useMemo(
     (): GitUi => ({
       projectId: currentProjectId,
+      threadId: gitThreadId,
       status: currentGitStatus,
       refresh: () => setGitVersion((value) => value + 1),
       panelOpen: showDiff,
@@ -311,11 +357,27 @@ export function App() {
       },
       onError: showError,
     }),
-    [currentProjectId, currentGitStatus, showDiff, toggleDiff, selectedThreadId, showError],
+    [
+      currentProjectId,
+      gitThreadId,
+      currentGitStatus,
+      showDiff,
+      toggleDiff,
+      selectedThreadId,
+      showError,
+    ],
   );
 
-  /** The project of the thread or draft in view, with its folders. */
-  const currentProject = allProjects.find((project) => project.id === currentProjectId);
+  /**
+   * The project of the thread or draft in view, with its folders: the main one is the
+   * thread's worktree when it has one.
+   */
+  const savedProject = allProjects.find((project) => project.id === currentProjectId);
+  const worktreePath = worktreeThread?.worktree?.path;
+  const currentProject = useMemo(
+    () => (savedProject && worktreePath ? { ...savedProject, path: worktreePath } : savedProject),
+    [savedProject, worktreePath],
+  );
 
   const openCurrentProject = () => {
     if (currentProject) {
@@ -375,6 +437,9 @@ export function App() {
   };
 
   const runAction = (action: KeyActionId): boolean => {
+    if (IS_REMOTE && LOCAL_ACTIONS.includes(action)) {
+      return false;
+    }
     switch (action) {
       case "newThread":
         newThread();
@@ -455,9 +520,12 @@ export function App() {
     }, showError);
   };
 
-  /** Delete now, or ask first where the setting says so. */
+  /**
+   * Delete now, or ask first where the setting says so. A thread with a worktree always
+   * asks: its folder goes with it.
+   */
   const requestDeleteThread = (summary: ThreadSummary) => {
-    if (settings?.confirmDelete === false) {
+    if (settings?.confirmDelete === false && !summary.worktree) {
       void deleteThread(summary);
     } else {
       setConfirming({ kind: "thread", summary });
@@ -485,38 +553,50 @@ export function App() {
     if (!palette.mounted) {
       return [];
     }
-    const projectNames = new Map(allProjects.map((project) => [project.id, project.name]));
+    const projectNames = new Map(
+      allProjects.map((project) => [
+        project.id,
+        project.id === NO_PROJECT.id ? tSidebar("noProject") : project.name,
+      ]),
+    );
     const select = (next: Selection) => () => setSelection(next);
-    return [
+    // The headings are shown; nothing is decided by comparing them.
+    const actions = t("groupActions");
+    const items: PaletteItem[] = [
       {
         id: "new",
-        group: "Actions",
-        label: "New thread",
+        group: actions,
+        label: tKeys("newThread"),
         hint: shortcut("newThread"),
         run: newThread,
       },
       {
         id: `new:${NO_PROJECT.id}`,
-        group: "Actions",
-        label: "New thread without a project",
-        keywords: "chat scratch",
+        group: actions,
+        label: tSidebar("newThreadWithoutProject"),
+        keywords: t("keywordsNoProject"),
         run: select({ kind: "draft", projectId: NO_PROJECT.id }),
       },
       ...projects.map((project) => ({
         id: `new:${project.id}`,
-        group: "Actions",
-        label: `New thread in ${project.name}`,
+        group: actions,
+        label: tSidebar("newThreadIn", { name: project.name }),
         keywords: project.path,
         run: select({ kind: "draft", projectId: project.id }),
       })),
-      { id: "add", group: "Actions", label: "Add a project folder", run: () => void addProject() },
+      {
+        id: "add",
+        group: actions,
+        label: t("addProjectFolder"),
+        run: () => void addProject(),
+      },
       ...(currentProject && currentProject.id !== NO_PROJECT.id
         ? [
             {
               id: "add-folder",
-              group: "Actions",
-              label: `Add folders to ${currentProject.name}`,
-              keywords: "multiple directories workspace",
+              group: actions,
+              label: t("addFoldersTo", { name: currentProject.name }),
+              keywords: t("keywordsAddFolders"),
               run: () =>
                 void api
                   .addProjectFolders(currentProject.id)
@@ -529,33 +609,33 @@ export function App() {
         ? [
             {
               id: "open",
-              group: "Actions",
-              label: "Open project in editor",
+              group: actions,
+              label: t("openProjectInEditor"),
               hint: shortcut("openProject"),
-              keywords: "file manager explorer finder vscode cursor zed",
+              keywords: t("keywordsOpenProject"),
               run: openCurrentProject,
             },
             {
               id: "terminal-panel",
-              group: "Actions",
-              label: terminalOpen ? "Hide terminal" : "Show terminal",
+              group: actions,
+              label: tTerminal(terminalOpen ? "hideTerminal" : "showTerminal"),
               hint: shortcut("toggleTerminal"),
-              keywords: "shell console powershell command prompt bash zsh panel",
+              keywords: t("keywordsTerminalPanel"),
               run: toggleTerminal,
             },
             {
               id: "terminal-new",
-              group: "Actions",
-              label: "New terminal",
-              keywords: "shell console powershell command prompt bash zsh tab",
+              group: actions,
+              label: tTerminal("newTerminal"),
+              keywords: t("keywordsNewTerminal"),
               run: newTerminal,
             },
             {
               id: "terminal",
-              group: "Actions",
-              label: "Open the system's terminal in the project",
+              group: actions,
+              label: tKeys("openTerminal"),
               hint: shortcut("openTerminal"),
-              keywords: "shell console external window",
+              keywords: t("keywordsSystemTerminal"),
               run: openCurrentTerminal,
             },
           ]
@@ -564,9 +644,9 @@ export function App() {
         ? [
             {
               id: "rename-project",
-              group: "Actions",
-              label: `Rename ${currentProject.name}`,
-              keywords: "project name",
+              group: actions,
+              label: t("renameProject", { name: currentProject.name }),
+              keywords: t("keywordsRenameProject"),
               run: () => {
                 // The name is typed in the project's row.
                 setSidebarOpen(true);
@@ -579,51 +659,53 @@ export function App() {
         ? [
             {
               id: "diff",
-              group: "Actions",
-              label: showDiff ? "Hide changes" : "Show changes",
+              group: actions,
+              label: tGit(showDiff ? "hideChanges" : "showChanges"),
               hint: shortcut("toggleDiff"),
-              keywords: "git diff commit branch",
+              keywords: t("keywordsChanges"),
               run: toggleDiff,
             },
           ]
         : []),
       {
         id: "sidebar",
-        group: "Actions",
-        label: sidebarOpen ? "Hide sidebar" : "Show sidebar",
+        group: actions,
+        label: tChrome(sidebarOpen ? "hideSidebar" : "showSidebar"),
         hint: shortcut("toggleSidebar"),
         run: toggleSidebar,
       },
       {
         id: "settings",
-        group: "Actions",
-        label: "Settings",
+        group: actions,
+        label: tSidebar("settings"),
         hint: shortcut("openSettings"),
-        keywords: "preferences providers api keys theme",
+        keywords: t("keywordsSettings"),
         run: select({ kind: "settings" }),
       },
       ...threads
         .filter((summary) => projectNames.has(summary.projectId))
+        // Archived threads after the others, each kind in the order it came.
+        .toSorted((a, b) => Number(a.archived === true) - Number(b.archived === true))
         .map((summary) => ({
           id: `thread:${summary.id}`,
-          group: summary.archived ? "Archived threads" : "Threads",
+          group: t(summary.archived ? "groupArchivedThreads" : "groupThreads"),
           label: summary.title,
           hint: projectNames.get(summary.projectId),
           keywords: `${(settings && providerLabelOf(settings, summary.provider)) ?? summary.providerLabel} ${summary.model}`,
           run: select({ kind: "thread", threadId: summary.id }),
-        }))
-        .toSorted((a, b) => Number(a.group !== "Threads") - Number(b.group !== "Threads")),
+        })),
       ...(splitId
         ? [
             {
               id: "close-split",
-              group: "Actions",
-              label: "Close the pane to the side",
+              group: actions,
+              label: t("closeSplit"),
               run: () => setSplitId(null),
             },
           ]
         : []),
     ];
+    return IS_REMOTE ? items.filter((item) => !LOCAL_PALETTE_ITEMS.has(item.id)) : items;
     // Built when the palette opens; the handlers it calls read current state when run.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -635,10 +717,20 @@ export function App() {
     showDiff,
     terminalOpen,
     bindings,
+    t,
   ]);
 
+  /** A thread's project, with the thread's worktree as its main folder when it has one. */
+  const projectOf = (of: Thread) => {
+    const project = allProjects.find((candidate) => candidate.id === of.projectId);
+    return project && threadProject(project, of);
+  };
+
   let content;
-  if (view?.kind === "settings" && settings) {
+  if (view?.kind === "settings" && settings && IS_REMOTE) {
+    // The app's settings stay on the computer.
+    content = <RemoteDevicePage />;
+  } else if (view?.kind === "settings" && settings) {
     content = (
       <SettingsView
         settings={settings}
@@ -665,7 +757,7 @@ export function App() {
     content = (
       <ThreadView
         thread={thread}
-        project={allProjects.find((project) => project.id === thread.projectId)}
+        project={projectOf(thread)}
         providers={providers}
         providersVersion={providersVersion}
         onThreadChange={setThread}
@@ -687,33 +779,32 @@ export function App() {
           <span className="mb-1 flex h-11 w-11 items-center justify-center rounded-2xl bg-accent/12 text-accent">
             <FolderIcon className="h-5 w-5" />
           </span>
-          <h1 className="text-[26px] leading-tight font-semibold tracking-tight">
-            {projects.length === 0 ? "Welcome to Flixa App" : "Pick up where you left off"}
+          <h1 className="text-ui-26 leading-tight font-semibold tracking-tight">
+            {t(projects.length === 0 ? "welcome" : "pickUp")}
           </h1>
-          <p className="max-w-sm text-[13px] leading-relaxed text-dim">
-            An open-source home for coding agents: Flixa, Codex, Claude Code, ACP agents, and your
-            own API keys. No telemetry.
-          </p>
+          <p className="max-w-sm text-ui-13 leading-relaxed text-dim">{t("tagline")}</p>
           <div className="mt-3 flex gap-2">
             {projects.length > 0 ? (
               <button
                 type="button"
                 onClick={newThread}
-                className="h-9 rounded-lg bg-accent px-4 text-[13px] font-medium text-white hover:bg-accent-strong"
+                className="h-9 rounded-lg bg-accent px-4 text-ui-13 font-medium text-white hover:bg-accent-strong"
               >
-                New thread
+                {tKeys("newThread")}
               </button>
             ) : null}
             <button
               type="button"
               onClick={() => void addProject()}
               className={
-                projects.length === 0
-                  ? "h-9 rounded-lg bg-accent px-4 text-[13px] font-medium text-white hover:bg-accent-strong"
-                  : "h-9 rounded-lg border border-line-strong px-4 text-[13px] hover:bg-hover"
+                IS_REMOTE
+                  ? "hidden"
+                  : projects.length === 0
+                    ? "h-9 rounded-lg bg-accent px-4 text-ui-13 font-medium text-white hover:bg-accent-strong"
+                    : "h-9 rounded-lg border border-line-strong px-4 text-ui-13 hover:bg-hover"
               }
             >
-              {projects.length === 0 ? "Add a project folder" : "Add another project"}
+              {t(projects.length === 0 ? "addProjectFolder" : "addAnotherProject")}
             </button>
           </div>
         </div>
@@ -740,11 +831,21 @@ export function App() {
                 }
               >
                 {sidebarOpen ? (
+                  // Behind the sidebar where it is a drawer (a phone); not shown otherwise.
+                  <div className="sidebar-backdrop" aria-hidden="true" onClick={toggleSidebar} />
+                ) : null}
+                {sidebarOpen ? (
                   <Sidebar
                     projects={projects}
                     threads={threads}
                     selection={selection}
-                    onSelect={setSelection}
+                    onSelect={(next) => {
+                      setSelection(next);
+                      // A drawer closes on the view that was picked.
+                      if (next && isNarrowScreen()) {
+                        toggleSidebar();
+                      }
+                    }}
                     onNewThread={newThread}
                     onAddProject={() => void addProject()}
                     onRemoveProject={(project) => setConfirming({ kind: "project", project })}
@@ -779,7 +880,7 @@ export function App() {
                     {split ? <SplitHandle share={splitShare} onChange={changeSplitShare} /> : null}
                     {split ? (
                       <section
-                        aria-label={`${split.title}, to the side`}
+                        aria-label={t("threadToTheSide", { title: split.title })}
                         className="flex min-w-0 basis-0"
                         style={{ flexGrow: splitShare }}
                       >
@@ -788,6 +889,7 @@ export function App() {
                           value={{
                             ...gitUi,
                             projectId: split.projectId,
+                            threadId: split.worktree ? split.id : undefined,
                             status: null,
                             turnChanges: false,
                           }}
@@ -795,7 +897,7 @@ export function App() {
                           <ThreadView
                             key={split.id}
                             thread={split}
-                            project={allProjects.find((project) => project.id === split.projectId)}
+                            project={projectOf(split)}
                             providers={providers}
                             providersVersion={providersVersion}
                             onThreadChange={setSplitThread}
@@ -817,7 +919,7 @@ export function App() {
                     <div
                       role="alert"
                       inert={errorNotice.closing}
-                      className={`${errorNotice.closing ? "pop-out" : "pop-in"} shadow-pop absolute top-14 right-4 left-4 z-40 mx-auto flex max-w-xl items-start gap-2.5 rounded-xl border border-red-500/30 bg-canvas py-2.5 pr-2 pl-3.5 text-[13px]`}
+                      className={`${errorNotice.closing ? "pop-out" : "pop-in"} shadow-pop absolute top-14 right-4 left-4 z-40 mx-auto flex max-w-xl items-start gap-2.5 rounded-xl border border-red-500/30 bg-canvas py-2.5 pr-2 pl-3.5 text-ui-13`}
                     >
                       <AlertIcon className="mt-0.5 h-4 w-4 text-red-500" />
                       <span className="min-w-0 flex-1 whitespace-pre-wrap text-red-600 dark:text-red-400">
@@ -825,7 +927,7 @@ export function App() {
                       </span>
                       <button
                         type="button"
-                        aria-label="Dismiss"
+                        aria-label={t("dismiss")}
                         onClick={() => setError(null)}
                         className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-dim hover:bg-hover hover:text-fg"
                       >
@@ -855,9 +957,9 @@ export function App() {
                 ) : null}
                 {confirming?.kind === "thread" ? (
                   <ConfirmDialog
-                    title={`Delete “${confirming.summary.title}”?`}
-                    confirmLabel="Delete thread"
-                    dontAskAgainLabel="Don't ask again"
+                    title={t("deleteThreadTitle", { title: confirming.summary.title })}
+                    confirmLabel={tSidebar("deleteThread")}
+                    dontAskAgainLabel={confirming.summary.worktree ? undefined : t("dontAskAgain")}
                     onClose={() => setConfirming(null)}
                     onConfirm={async (dontAskAgain) => {
                       if (dontAskAgain) {
@@ -868,21 +970,25 @@ export function App() {
                       await deleteThread(confirming.summary);
                     }}
                   >
-                    {confirming.summary.running
-                      ? "The thread is still running. It is stopped, and its messages are deleted. "
-                      : "The thread's messages are deleted. "}
-                    This cannot be undone. Files in the project are not touched.
+                    {t(
+                      confirming.summary.worktree
+                        ? confirming.summary.running
+                          ? "deleteRunningWorktreeThreadBody"
+                          : "deleteWorktreeThreadBody"
+                        : confirming.summary.running
+                          ? "deleteRunningThreadBody"
+                          : "deleteThreadBody",
+                    )}
                   </ConfirmDialog>
                 ) : null}
                 {confirming?.kind === "project" ? (
                   <ConfirmDialog
-                    title={`Remove ${confirming.project.name}?`}
-                    confirmLabel="Remove project"
+                    title={t("removeProjectTitle", { name: confirming.project.name })}
+                    confirmLabel={tSidebar("removeProject")}
                     onClose={() => setConfirming(null)}
                     onConfirm={() => removeProject(confirming.project)}
                   >
-                    The project and all of its threads are removed from Flixa App. This cannot be
-                    undone. Files on disk are not touched.
+                    {t("removeProjectBody")}
                   </ConfirmDialog>
                 ) : null}
               </div>

@@ -13,9 +13,13 @@ import {
 import { api } from "../lib/api";
 import { useSlashCommands } from "../lib/slash-commands";
 import { threadContext } from "../lib/context";
+import { useMessages } from "../lib/i18n";
+import { IS_REMOTE } from "../lib/platform";
 import { SettingsContext, useProviderLabel } from "../lib/settings";
 import { useLastValue, usePresence } from "../lib/use-presence";
 import { isThreadRunning } from "../lib/thread-state";
+import { composerMessages } from "../messages/composer";
+import { threadMessages } from "../messages/thread";
 import { Composer } from "./Composer";
 import { ContextMeter } from "./ContextMeter";
 import { useContextMenu } from "./ContextMenu";
@@ -24,6 +28,7 @@ import { EffortSelect } from "./EffortSelect";
 import {
   ChatIcon,
   ArrowUpIcon,
+  BranchIcon,
   ClockIcon,
   FolderIcon,
   SpinnerIcon,
@@ -60,6 +65,8 @@ export function ThreadView({
   onError,
   onCloseSplit,
 }: ThreadViewProps) {
+  const t = useMessages(threadMessages);
+  const tComposer = useMessages(composerMessages);
   const settings = useContext(SettingsContext);
   const providerLabel = useProviderLabel()(thread.provider, thread.providerLabel);
   const openMenu = useContextMenu();
@@ -167,7 +174,7 @@ export function ThreadView({
 
   const undoRestore = async (tree: string) => {
     try {
-      await api.restoreFiles(thread.projectId, tree);
+      await api.restoreFiles(thread.projectId, tree, thread.id);
       setRestored(null);
     } catch (error) {
       onError(error);
@@ -198,13 +205,13 @@ export function ThreadView({
             <AgentUsageMeter usage={agentUsage} label={providerLabel} />
             <GitControls />
             {/* The terminal belongs to the main pane, like the changes panel. */}
-            {project && !onCloseSplit ? <TerminalButton /> : null}
-            {project ? <OpenInMenu project={project} onError={onError} /> : null}
+            {project && !onCloseSplit && !IS_REMOTE ? <TerminalButton /> : null}
+            {project && !IS_REMOTE ? <OpenInMenu project={project} onError={onError} /> : null}
             {onCloseSplit ? (
               <button
                 type="button"
-                aria-label="Close this pane"
-                data-tooltip="Close this pane"
+                aria-label={t("closePane")}
+                data-tooltip={t("closePane")}
                 onClick={onCloseSplit}
                 className={iconButtonClass}
               >
@@ -216,11 +223,11 @@ export function ThreadView({
       >
         {title === null ? (
           <h1
-            className="no-drag min-w-0 truncate text-[13px] font-medium"
-            data-tooltip="Double-click to rename"
+            className="no-drag min-w-0 truncate text-ui-13 font-medium"
+            data-tooltip={t("renameHint")}
             onDoubleClick={() => setTitle(thread.title)}
             onContextMenu={(event) =>
-              openMenu(event, [{ label: "Rename", onSelect: () => setTitle(thread.title) }])
+              openMenu(event, [{ label: t("rename"), onSelect: () => setTitle(thread.title) }])
             }
           >
             {thread.title}
@@ -229,7 +236,7 @@ export function ThreadView({
           <input
             autoFocus
             value={title}
-            aria-label="Thread title"
+            aria-label={t("threadTitle")}
             maxLength={120}
             onFocus={(event) => event.currentTarget.select()}
             onChange={(event) => setTitle(event.target.value)}
@@ -244,11 +251,11 @@ export function ThreadView({
                 setTitle(null);
               }
             }}
-            className="h-6 min-w-0 flex-1 rounded border border-line-strong bg-canvas px-1.5 text-[13px] font-medium"
+            className="h-6 min-w-0 flex-1 rounded border border-line-strong bg-canvas px-1.5 text-ui-13 font-medium"
           />
         )}
         <span
-          className="flex h-5 min-w-0 shrink items-center gap-1 rounded-md bg-hover px-1.5 text-[11px] text-dim @max-[26rem]/topbar:hidden"
+          className="flex h-5 min-w-0 shrink items-center gap-1 rounded-md bg-hover px-1.5 text-ui-11 text-dim @max-[26rem]/topbar:hidden"
           data-tooltip={project && project.path ? projectFolders(project).join("\n") : undefined}
         >
           {project?.id === NO_PROJECT_ID ? (
@@ -256,11 +263,37 @@ export function ThreadView({
           ) : (
             <FolderIcon className="h-3 w-3" />
           )}
-          <span className="truncate">{project?.name ?? "Project removed"}</span>
+          <span className="truncate">
+            {project
+              ? project.id === NO_PROJECT_ID
+                ? t("noProject")
+                : project.name
+              : t("projectRemoved")}
+          </span>
           {project?.extraPaths?.length ? (
             <span className="shrink-0 text-faint">+{project.extraPaths.length}</span>
           ) : null}
         </span>
+        {thread.worktree ? (
+          <span
+            className="flex h-5 shrink-0 items-center gap-1 rounded-md bg-hover px-1.5 text-ui-11 text-dim @max-[34rem]/topbar:hidden"
+            data-tooltip={
+              thread.worktree.baseBranch
+                ? t("worktreeHintFrom", {
+                    branch: thread.worktree.branch,
+                    base: thread.worktree.baseBranch,
+                    path: thread.worktree.path,
+                  })
+                : t("worktreeHint", {
+                    branch: thread.worktree.branch,
+                    path: thread.worktree.path,
+                  })
+            }
+          >
+            <BranchIcon className="h-3 w-3" />
+            {t("worktree")}
+          </span>
+        ) : null}
         <span
           role="img"
           aria-label={providerLabel}
@@ -272,14 +305,15 @@ export function ThreadView({
       </TopBar>
 
       {thread.messages.length === 0 ? (
-        <div className="flex flex-1 items-center justify-center text-[13px] text-faint">
-          Send a message to start.
+        <div className="flex flex-1 items-center justify-center text-ui-13 text-faint">
+          {t("sendToStart")}
         </div>
       ) : (
         <MessageList
           threadId={thread.id}
           messages={thread.messages}
-          onRewind={running ? undefined : setRewindId}
+          // Rewinding changes the project's files: on the computer only.
+          onRewind={running || IS_REMOTE ? undefined : setRewindId}
         />
       )}
 
@@ -295,16 +329,16 @@ export function ThreadView({
             {switchNotice && thread.messages.length > 0 ? (
               <div
                 role="status"
-                className="mb-2 flex items-center gap-2 rounded-xl border border-line bg-raised py-1.5 pr-1.5 pl-3 text-[12px] text-dim"
+                className="mb-2 flex items-center gap-2 rounded-xl border border-line bg-raised py-1.5 pr-1.5 pl-3 text-ui-12 text-dim"
               >
                 <span className="min-w-0 flex-1">
                   {carriesConversation(thread.provider)
-                    ? `Continuing with ${switchNotice.label}. It gets this conversation as text, without the tool calls made so far or attached images.`
-                    : `Continuing with ${switchNotice.label}. It starts a new session and gets none of this conversation: say what it needs to know in your next message.`}
+                    ? t("continuingWithConversation", { provider: switchNotice.label })
+                    : t("continuingNewSession", { provider: switchNotice.label })}
                 </span>
                 <button
                   type="button"
-                  aria-label="Dismiss"
+                  aria-label={t("dismiss")}
                   onClick={() => setSwitched(null)}
                   className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-dim hover:bg-hover hover:text-fg"
                 >
@@ -315,25 +349,25 @@ export function ThreadView({
             {restoreNotice ? (
               <div
                 role="status"
-                className="mb-2 flex items-center gap-2 rounded-xl border border-line bg-raised py-1.5 pr-1.5 pl-3 text-[13px]"
+                className="mb-2 flex items-center gap-2 rounded-xl border border-line bg-raised py-1.5 pr-1.5 pl-3 text-ui-13"
               >
                 <span className="min-w-0 flex-1 text-dim">
                   {restoreNotice.count === 0
-                    ? "The project's files already matched that point."
-                    : `Put ${restoreNotice.count} ${restoreNotice.count === 1 ? "file" : "files"} back to how ${restoreNotice.count === 1 ? "it was" : "they were"} before the message.`}
+                    ? t("filesAlreadyMatched")
+                    : t.plural("filesRestored", restoreNotice.count)}
                 </span>
                 {restoreNotice.undoTree ? (
                   <button
                     type="button"
                     onClick={() => void undoRestore(restoreNotice.undoTree ?? "")}
-                    className="h-7 shrink-0 rounded-md border border-line-strong px-2.5 text-[12px] hover:bg-hover"
+                    className="h-7 shrink-0 rounded-md border border-line-strong px-2.5 text-ui-12 hover:bg-hover"
                   >
-                    Undo
+                    {t("undo")}
                   </button>
                 ) : null}
                 <button
                   type="button"
-                  aria-label="Dismiss"
+                  aria-label={t("dismiss")}
                   onClick={() => setRestored(null)}
                   className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-dim hover:bg-hover hover:text-fg"
                 >
@@ -343,37 +377,37 @@ export function ThreadView({
             ) : null}
             {backgroundTasks.length > 0 ? (
               <ul
-                aria-label="Background tasks"
-                className="mb-2 divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised text-[13px]"
+                aria-label={t("backgroundTasks")}
+                className="mb-2 divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised text-ui-13"
               >
                 {backgroundTasks.map((task) => (
                   <li key={task.id} className="flex h-9 items-center gap-2.5 pr-1.5 pl-3">
                     <SpinnerIcon className="h-3.5 w-3.5 text-faint" />
                     <span
-                      className={`min-w-0 flex-1 truncate ${task.kind === "shell" ? "font-mono text-[12px]" : ""}`}
+                      className={`min-w-0 flex-1 truncate ${task.kind === "shell" ? "font-mono text-ui-12" : ""}`}
                       data-tooltip={task.title}
                     >
                       {task.title}
                     </span>
                     {task.detail ? (
                       <span
-                        className="max-w-[40%] min-w-0 truncate text-[11px] text-faint"
+                        className="max-w-[40%] min-w-0 truncate text-ui-11 text-faint"
                         data-tooltip={task.detail}
                       >
                         {task.detail}
                       </span>
                     ) : null}
-                    <span className="shrink-0 text-[11px] text-faint">
+                    <span className="shrink-0 text-ui-11 text-faint">
                       {task.kind === "shell"
-                        ? "Background command"
+                        ? t("backgroundCommand")
                         : task.kind === "agent"
-                          ? "Background agent"
-                          : "Background task"}
+                          ? t("backgroundAgent")
+                          : t("backgroundTask")}
                     </span>
                     <button
                       type="button"
-                      aria-label="Stop background task"
-                      data-tooltip="Stop"
+                      aria-label={t("stopBackgroundTask")}
+                      data-tooltip={tComposer("stop")}
                       onClick={() => void api.stopBackgroundTask(thread.id, task.id).catch(onError)}
                       className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-dim hover:bg-hover hover:text-fg"
                     >
@@ -385,33 +419,28 @@ export function ThreadView({
             ) : null}
             {queued.length > 0 ? (
               <ul
-                aria-label="Queued messages"
-                className="mb-2 divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised text-[13px]"
+                aria-label={t("queuedMessages")}
+                className="mb-2 divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised text-ui-13"
               >
                 {queued.map((message) => (
                   <li key={message.id} className="flex h-9 items-center gap-2.5 pr-1.5 pl-3">
                     <ClockIcon className="h-3.5 w-3.5 text-faint" />
                     <span className="min-w-0 flex-1 truncate" data-tooltip={message.text}>
-                      {message.text ||
-                        `${message.images?.length ?? 0} image${message.images?.length === 1 ? "" : "s"}`}
+                      {message.text || t.plural("images", message.images?.length ?? 0)}
                     </span>
                     {message.text && message.images?.length ? (
-                      <span className="shrink-0 text-[11px] text-faint">
-                        +{message.images.length} image{message.images.length === 1 ? "" : "s"}
+                      <span className="shrink-0 text-ui-11 text-faint">
+                        {t.plural("moreImages", message.images.length)}
                       </span>
                     ) : null}
-                    <span className="shrink-0 text-[11px] text-faint">
-                      {message.steering ? "Sending…" : running ? "Queued" : "Waiting"}
+                    <span className="shrink-0 text-ui-11 text-faint">
+                      {message.steering ? t("sending") : running ? t("queued") : t("waiting")}
                     </span>
                     {message.steering || (running && !steers) ? null : (
                       <button
                         type="button"
-                        aria-label={running ? "Send now, into this turn" : "Send now"}
-                        data-tooltip={
-                          running
-                            ? "Send now: the agent reads it after its current step"
-                            : "Send now"
-                        }
+                        aria-label={running ? t("sendNowIntoTurn") : t("sendNow")}
+                        data-tooltip={running ? t("sendNowHint") : t("sendNow")}
                         onClick={() =>
                           void api.sendQueuedMessage(thread.id, message.id).catch(onError)
                         }
@@ -423,8 +452,8 @@ export function ThreadView({
                     {message.steering ? null : (
                       <button
                         type="button"
-                        aria-label="Remove from queue"
-                        data-tooltip="Remove from queue"
+                        aria-label={t("removeFromQueue")}
+                        data-tooltip={t("removeFromQueue")}
                         onClick={() =>
                           void api.removeQueuedMessage(thread.id, message.id).catch(onError)
                         }
@@ -439,8 +468,9 @@ export function ThreadView({
             ) : null}
           </>
         }
-        placeholder={running ? "Queue a follow-up…" : "Ask for a follow-up…"}
+        placeholder={running ? t("queueFollowUp") : t("askFollowUp")}
         projectId={thread.projectId}
+        worktreeThreadId={thread.worktree ? thread.id : undefined}
         commands={commands}
         onSend={async (text, images) => {
           try {
@@ -490,7 +520,9 @@ export function ThreadView({
           value={thread.effort}
           onChange={(effort) => update({ effort: effort ?? null })}
         />
-        <ApprovalSelect value={thread.approval} onChange={(approval) => update({ approval })} />
+        {IS_REMOTE && !settings.remoteAccess.allowApprovalChanges ? null : (
+          <ApprovalSelect value={thread.approval} onChange={(approval) => update({ approval })} />
+        )}
         <ContextMeter context={threadContext(thread, modelOption)} providerKind={providerKind} />
       </Composer>
     </div>

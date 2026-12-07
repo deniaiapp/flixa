@@ -9,6 +9,10 @@
  * changes with Shift.
  */
 
+/**
+ * `label` is the action's name in English. Where a person reads it, it is translated by the
+ * action's id (`keyActionMessages` in the renderer's `messages/keyboard.ts`).
+ */
 export const KEY_ACTIONS = [
   { id: "newThread", label: "New thread", default: "Mod+N" },
   { id: "commandPalette", label: "Search threads and commands", default: "Mod+K" },
@@ -113,30 +117,50 @@ export function pressBinding(press: KeyPress, isMac: boolean): string | null {
 }
 
 /**
- * Why a binding cannot be a shortcut, as a sentence; null when it can. A shortcut needs
- * Ctrl/Command or Alt (or is a function key), or it would fire while typing.
+ * The reasons a binding cannot be a shortcut, each with its sentence in English. Where a
+ * person reads one, it is translated by its name (`bindingProblemMessages` in the
+ * renderer's `messages/keyboard.ts`).
  */
-export function bindingProblem(binding: string): string | null {
+const BINDING_PROBLEMS = {
+  notCombination: "That is not a key combination.",
+  editsText: "That combination edits text (copy, paste, undo, select all).",
+  needsModifier: "Add Ctrl, Command, or Alt, so it does not fire while you type.",
+  movesAround: "That key moves around the app.",
+} as const;
+
+export type BindingProblem = keyof typeof BINDING_PROBLEMS;
+
+/**
+ * Why a binding cannot be a shortcut; null when it can. A shortcut needs Ctrl/Command or
+ * Alt (or is a function key), or it would fire while typing.
+ */
+export function bindingProblemKind(binding: string): BindingProblem | null {
   const parts = binding.split("+");
   const key = parts.at(-1) ?? "";
   const modifiers = parts.slice(0, -1);
   if (!key || modifiers.some((modifier) => !MODIFIERS.includes(modifier as never))) {
-    return "That is not a key combination.";
+    return "notCombination";
   }
   if (RESERVED.has(binding)) {
-    return "That combination edits text (copy, paste, undo, select all).";
+    return "editsText";
   }
   const functionKey = /^F\d{1,2}$/.test(key);
   if (!functionKey && !modifiers.some((modifier) => modifier !== "Shift")) {
-    return "Add Ctrl, Command, or Alt, so it does not fire while you type.";
+    return "needsModifier";
   }
   if (
     ["Tab", "Enter", "Escape"].includes(key) &&
     modifiers.every((modifier) => modifier === "Shift")
   ) {
-    return "That key moves around the app.";
+    return "movesAround";
   }
   return null;
+}
+
+/** `bindingProblemKind` as a sentence in English; null when the binding can be a shortcut. */
+export function bindingProblem(binding: string): string | null {
+  const kind = bindingProblemKind(binding);
+  return kind ? BINDING_PROBLEMS[kind] : null;
 }
 
 /** Whether a saved value is a binding this app could have written. */

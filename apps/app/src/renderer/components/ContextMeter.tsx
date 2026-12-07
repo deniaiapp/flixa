@@ -2,13 +2,17 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { ContextPart, ProviderKind } from "../../shared/types";
 import type { ThreadContext } from "../lib/context";
 import { formatTokens } from "../lib/format";
+import { messagesFor, useMessages, type Translator } from "../lib/i18n";
 import { useLastValue, usePresence } from "../lib/use-presence";
+import { usageMessages } from "../messages/usage";
+
+type UsageKey = keyof typeof usageMessages.en;
 
 /** What happens when the context is full, which differs by kind of provider. */
-const WHEN_FULL: Readonly<Record<ProviderKind, string>> = {
-  flixa: "Flixa summarizes the earlier conversation when it is full.",
-  agent: "The agent manages its own context.",
-  api: "Nothing is summarized: start a new thread before it is full.",
+const WHEN_FULL: Readonly<Record<ProviderKind, UsageKey>> = {
+  flixa: "whenFullFlixa",
+  agent: "whenFullAgent",
+  api: "whenFullApi",
 };
 
 const RADIUS = 6;
@@ -34,10 +38,17 @@ function toneOf(part: ContextPart, index: number): string {
 }
 
 /** One sentence for the tooltip: `84.2K of 200K tokens in context (42%)`. */
-export function describeContext(context: ThreadContext): string {
+export function describeContext(
+  context: ThreadContext,
+  t: Translator<UsageKey> = messagesFor(usageMessages),
+): string {
   return context.limit === undefined || context.percent === undefined
-    ? `${formatTokens(context.tokens)} tokens in context`
-    : `${formatTokens(context.tokens)} of ${formatTokens(context.limit)} tokens in context (${Math.round(context.percent)}%)`;
+    ? t("tokensInContext", { tokens: formatTokens(context.tokens) })
+    : t("tokensOfLimitInContext", {
+        tokens: formatTokens(context.tokens),
+        limit: formatTokens(context.limit),
+        percent: Math.round(context.percent),
+      });
 }
 
 /** `12.3%`, `0.4%`, `<0.1%`: a share small enough to matter is not shown as nothing. */
@@ -51,14 +62,17 @@ function formatShare(tokens: number, of: number): string {
 
 /**
  * The rows of the breakdown: the parts, largest first, with room the agent keeps free after
- * them. Without parts, the context is one row.
+ * them. Without parts, the context is one row. A part's name is the provider's own.
  */
-export function contextRows(context: ThreadContext): ContextPart[] {
+export function contextRows(
+  context: ThreadContext,
+  t: Translator<UsageKey> = messagesFor(usageMessages),
+): ContextPart[] {
   const parts = context.parts?.length
     ? [...context.parts].sort(
         (a, b) => Number(a.reserved ?? false) - Number(b.reserved ?? false) || b.tokens - a.tokens,
       )
-    : [{ label: "Conversation", tokens: context.tokens }];
+    : [{ label: t("conversation"), tokens: context.tokens }];
   return parts;
 }
 
@@ -69,7 +83,8 @@ function Breakdown({
   context: ThreadContext;
   providerKind: ProviderKind;
 }) {
-  const rows = contextRows(context);
+  const t = useMessages(usageMessages);
+  const rows = contextRows(context, t);
   const taken = rows.reduce((total, row) => total + row.tokens, 0);
   // The parts are measured against the window, or against themselves when there is none.
   const whole = Math.max(context.limit ?? 0, taken, 1);
@@ -77,10 +92,11 @@ function Breakdown({
   return (
     <>
       <div className="flex items-baseline justify-between gap-3 px-3 pt-3">
-        <span className="text-[13px] font-medium">Context</span>
-        <span className="text-[12px] text-dim tabular-nums">
-          {formatTokens(context.tokens)}
-          {context.limit === undefined ? " tokens" : ` / ${formatTokens(context.limit)}`}
+        <span className="text-ui-13 font-medium">{t("context")}</span>
+        <span className="text-ui-12 text-dim tabular-nums">
+          {context.limit === undefined
+            ? t("tokens", { tokens: formatTokens(context.tokens) })
+            : `${formatTokens(context.tokens)} / ${formatTokens(context.limit)}`}
           {context.percent === undefined ? "" : ` · ${Math.round(context.percent)}%`}
         </span>
       </div>
@@ -93,7 +109,7 @@ function Breakdown({
           />
         ))}
       </div>
-      <table className="mt-2 w-full text-[12px]">
+      <table className="mt-2 w-full text-ui-12">
         <tbody>
           {rows.map((row, index) => (
             <tr key={row.label}>
@@ -116,7 +132,7 @@ function Breakdown({
               <td className="py-1 pl-3">
                 <span className="flex items-center gap-2 text-dim">
                   <span className="h-2 w-2 shrink-0 rounded-full border border-line-strong" />
-                  Free
+                  {t("free")}
                 </span>
               </td>
               <td className="py-1 pl-3 text-right text-dim tabular-nums">{formatTokens(free)}</td>
@@ -127,13 +143,15 @@ function Breakdown({
           )}
         </tbody>
       </table>
-      <p className="mt-1 border-t border-line px-3 py-2 text-[11.5px] leading-relaxed text-faint">
-        {context.parts?.length
-          ? context.partsEstimated
-            ? "The shares are estimated from the conversation's text, as of the last finished turn. "
-            : "Counted by the agent at the end of the last turn. "
-          : "This provider does not say what its context is made of. "}
-        {WHEN_FULL[providerKind]}
+      <p className="mt-1 border-t border-line px-3 py-2 text-ui-11.5 leading-relaxed text-faint">
+        {t("partsNote", {
+          parts: context.parts?.length
+            ? context.partsEstimated
+              ? t("partsEstimated")
+              : t("partsCounted")
+            : t("partsUnknown"),
+          whenFull: t(WHEN_FULL[providerKind]),
+        })}
       </p>
     </>
   );
@@ -151,6 +169,7 @@ export function ContextMeter({
   context: ThreadContext | null;
   providerKind: ProviderKind;
 }) {
+  const t = useMessages(usageMessages);
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const panelId = useId();
@@ -194,20 +213,20 @@ export function ContextMeter({
     <div ref={rootRef} className="relative ml-auto flex shrink-0">
       <button
         type="button"
-        aria-label={`${describeContext(context)}. Show what it is made of`}
+        aria-label={t("showParts", { summary: describeContext(context, t) })}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         data-tooltip={
-          open ? undefined : `${describeContext(context)}\nClick for what it is made of`
+          open ? undefined : t("clickForParts", { summary: describeContext(context, t) })
         }
         onClick={() => setOpen((value) => !value)}
-        className={`flex h-7 items-center gap-1.5 rounded-md px-1.5 text-[12px] tabular-nums hover:bg-hover hover:text-fg ${
+        className={`flex h-7 items-center gap-1.5 rounded-md px-1.5 text-ui-12 tabular-nums hover:bg-hover hover:text-fg ${
           open ? "bg-hover text-fg" : "text-dim"
         }`}
       >
         {percent === undefined ? (
-          `${formatTokens(context.tokens)} tokens`
+          t("tokens", { tokens: formatTokens(context.tokens) })
         ) : (
           <>
             <svg aria-hidden="true" viewBox="0 0 16 16" className="h-3.5 w-3.5 -rotate-90">
@@ -240,7 +259,7 @@ export function ContextMeter({
         <div
           id={panelId}
           role="dialog"
-          aria-label="Context"
+          aria-label={t("context")}
           inert={panel.closing}
           className={`${panel.closing ? "pop-out" : "pop-in"} shadow-pop absolute right-0 bottom-full z-50 mb-1.5 w-80 origin-bottom-right rounded-xl border border-line bg-canvas`}
         >

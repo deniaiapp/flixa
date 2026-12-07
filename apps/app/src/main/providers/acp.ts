@@ -1,3 +1,5 @@
+import { tm } from "../messages";
+import { approvalKey } from "./approval-key";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -14,7 +16,7 @@ import {
   type ProviderStatus,
   type Thread,
 } from "../../shared/types";
-import { findOnPath, mergeEnv, resolveCli, type Launch } from "../executables";
+import { AGENT_PRIVACY_ENV, findOnPath, mergeEnv, resolveCli, type Launch } from "../executables";
 import {
   errorMessage,
   NO_ENV,
@@ -111,8 +113,8 @@ export function configuredAgent(config: AcpAgentConfig, userEnv: EnvSource = NO_
     label: config.name,
     launch: async () =>
       launchCommand(config.command, config.args, mergeEnv(process.env, [await userEnv()])),
-    found: () => `Command: ${shown}`,
-    notFound: () => `${config.command} was not found.`,
+    found: () => tm("commandIs", { command: shown }),
+    notFound: () => tm("commandNotFound", { command: config.command }),
   };
 }
 
@@ -332,7 +334,7 @@ export class AcpProvider implements Provider {
     const child = spawn(launch.command, launch.args, {
       cwd,
       stdio: ["pipe", "pipe", "pipe"],
-      env: mergeEnv(process.env, [await this.userEnv(), launch.env]),
+      env: mergeEnv(process.env, [AGENT_PRIVACY_ENV, await this.userEnv(), launch.env]),
       windowsHide: true,
     });
     await new Promise<void>((resolve, reject) => {
@@ -382,8 +384,7 @@ export class AcpProvider implements Provider {
     // What was read before no longer holds: the next status asks the agent again.
     this.probed = null;
     this.spec.onChanged?.();
-    const hint =
-      this.spec.signInHint ?? "Sign in with the agent's own command in a terminal, then try again.";
+    const hint = this.spec.signInHint ?? tm("agentSignInHint");
     return new Error(`${this.label} is not signed in. ${hint}`, { cause });
   }
 
@@ -777,6 +778,9 @@ export class AcpProvider implements Provider {
       (await context.requestApproval(
         call.toolCallId,
         call.title ?? "The agent asks to run a tool.",
+        // An agent says what kind of tool it is, not what it runs: a command is not
+        // told from the next one, so only the other kinds can be remembered.
+        call.kind && call.kind !== "execute" ? approvalKey(call.kind, {}) : null,
       ));
     if (approved && allow) {
       return { outcome: { outcome: "selected", optionId: allow.optionId } };

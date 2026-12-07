@@ -1,4 +1,6 @@
 import type { AccountPlan, ModelOption, ModelPlan } from "../../shared/types";
+import { modelsMessages } from "../messages/models";
+import { messagesFor } from "./i18n";
 
 /** Token counts in short form: `950`, `12.3K`, `128K`, `1.05M`. */
 export function formatTokens(count: number): string {
@@ -17,15 +19,17 @@ export function formatUsd(amount: number): string {
 
 /** `Tier 3 · 4x`, or just `4x` when the provider sends no tier; null when there is neither. */
 export function formatUsageTier(model: ModelOption | undefined): string | null {
+  const t = messagesFor(modelsMessages);
   const multiplier = model?.usageMultiplier;
   if (model?.usageTier === undefined) {
-    return multiplier !== undefined && multiplier !== 1 ? `${multiplier}x` : null;
+    return multiplier !== undefined && multiplier !== 1 ? t("multiplier", { multiplier }) : null;
   }
   return multiplier === undefined
-    ? `Tier ${model.usageTier}`
-    : `Tier ${model.usageTier} · ${multiplier}x`;
+    ? t("tier", { tier: model.usageTier })
+    : t("tierMultiplier", { tier: model.usageTier, multiplier });
 }
 
+/** The plans' names, which are the same in every language. */
 export const PLAN_LABELS: Record<AccountPlan, string> = {
   free: "Free",
   go: "Go",

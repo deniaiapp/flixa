@@ -7,18 +7,24 @@ import {
   type Project,
   type ThreadSummary,
 } from "../../shared/types";
+import { useMessages } from "../lib/i18n";
 import { useShortcut } from "../lib/keybindings";
-import { MOD_KEY } from "../lib/platform";
+import { IS_REMOTE, MOD_KEY } from "../lib/platform";
 import { useProviderLabel } from "../lib/settings";
 import { projectThreads, sidebarProjects } from "../lib/thread-order";
+import { keyActionMessages } from "../messages/keyboard";
+import { remoteMessages } from "../messages/remote";
+import { sidebarMessages } from "../messages/sidebar";
 import { useContextMenu, type ContextMenuItem } from "./ContextMenu";
 import { formatRelativeTime } from "../lib/time";
+import { RemoteIndicator } from "./RemoteIndicator";
 import {
   ArchiveIcon,
   ChatIcon,
   ChevronRightIcon,
   FolderIcon,
   NewThreadIcon,
+  BranchIcon,
   PinIcon,
   PlusIcon,
   SearchIcon,
@@ -106,6 +112,7 @@ function ProjectNameInput({
   onRename: (name: string) => void;
   onDone: () => void;
 }) {
+  const t = useMessages(sidebarMessages);
   const [name, setName] = useState(project.name);
   const commit = () => {
     const next = name.trim();
@@ -121,7 +128,7 @@ function ProjectNameInput({
       <input
         autoFocus
         value={name}
-        aria-label="Project name"
+        aria-label={t("projectName")}
         maxLength={MAX_PROJECT_NAME}
         onFocus={(event) => event.currentTarget.select()}
         onChange={(event) => setName(event.target.value)}
@@ -136,7 +143,7 @@ function ProjectNameInput({
             onDone();
           }
         }}
-        className="h-6 min-w-0 flex-1 rounded border border-line-strong bg-canvas px-1.5 text-[13px] font-medium"
+        className="h-6 min-w-0 flex-1 rounded border border-line-strong bg-canvas px-1.5 text-ui-13 font-medium"
       />
     </div>
   );
@@ -151,35 +158,42 @@ function ThreadRow({
   onDelete,
   onUpdate,
 }: ThreadRowProps) {
+  const t = useMessages(sidebarMessages);
   const label = useProviderLabel()(thread.provider, thread.providerLabel);
   const [title, setTitle] = useState<string | null>(null);
   const openMenu = useContextMenu();
+  const pinLabel = t(thread.pinned ? "unpin" : "pinToTop");
+  const archiveLabel = t(thread.archived ? "restoreFromArchive" : "archive");
   const menu = (): ContextMenuItem[] => [
-    { label: "Rename", onSelect: () => setTitle(thread.title) },
+    { label: t("rename"), onSelect: () => setTitle(thread.title) },
     // The thread in view is already open; one cannot be in both panes.
-    { label: "Open to the side", disabled: active || inSplit, onSelect: onOpenSplit },
+    ...(IS_REMOTE
+      ? []
+      : [{ label: t("openToSide"), disabled: active || inSplit, onSelect: onOpenSplit }]),
     ...(thread.archived
       ? []
       : [
           {
-            label: thread.pinned ? "Unpin" : "Pin to top",
+            label: pinLabel,
             onSelect: () => onUpdate(thread, { pinned: !thread.pinned }),
           },
         ]),
     {
-      label: thread.archived ? "Restore from archive" : "Archive",
+      label: archiveLabel,
       onSelect: () => onUpdate(thread, { archived: !thread.archived }),
     },
-    {
-      label: "Delete",
-      danger: true,
-      separated: true,
-      // A running thread is stopped first, as with the row's own button.
-      disabled: thread.running,
-      onSelect: onDelete,
-    },
+    // Threads are deleted on the computer, not from a paired device.
+    ...(IS_REMOTE ? [] : [deleteItem]),
   ];
-  const actions = thread.running ? 2 : 3;
+  const deleteItem: ContextMenuItem = {
+    label: t("delete"),
+    danger: true,
+    separated: true,
+    // A running thread is stopped first, as with the row's own button.
+    disabled: thread.running,
+    onSelect: onDelete,
+  };
+  const actions = thread.running || IS_REMOTE ? 2 : 3;
 
   if (title !== null) {
     const commit = () => {
@@ -194,7 +208,7 @@ function ThreadRow({
         <input
           autoFocus
           value={title}
-          aria-label="Thread title"
+          aria-label={t("threadTitle")}
           maxLength={120}
           onFocus={(event) => event.currentTarget.select()}
           onChange={(event) => setTitle(event.target.value)}
@@ -209,7 +223,7 @@ function ThreadRow({
               setTitle(null);
             }
           }}
-          className="h-6 min-w-0 flex-1 rounded border border-line-strong bg-canvas px-1.5 text-[13px]"
+          className="h-6 min-w-0 flex-1 rounded border border-line-strong bg-canvas px-1.5 text-ui-13"
         />
       </li>
     );
@@ -221,7 +235,7 @@ function ThreadRow({
         type="button"
         onClick={(event) => {
           // With Ctrl or Cmd held, the thread opens beside the one in view.
-          if ((event.ctrlKey || event.metaKey) && !active) {
+          if ((event.ctrlKey || event.metaKey) && !active && !IS_REMOTE) {
             onOpenSplit();
           } else {
             onSelect();
@@ -229,14 +243,18 @@ function ThreadRow({
         }}
         onDoubleClick={() => setTitle(thread.title)}
         aria-current={active ? "page" : undefined}
-        className={`flex h-8 w-full items-center gap-2 rounded-md pr-2 pl-8 text-left text-[13px] ${
+        className={`flex h-8 w-full items-center gap-2 rounded-md pr-2 pl-8 text-left text-ui-13 ${
           active
             ? "bg-hover text-fg"
             : inSplit
               ? "bg-hover/50 text-fg hover:bg-hover"
               : "text-dim hover:bg-hover hover:text-fg"
         }`}
-        data-tooltip={`${thread.title} · ${thread.model}\nDouble-click to rename; ${MOD_KEY}+click to open to the side; right-click for more`}
+        data-tooltip={t("threadHint", {
+          title: thread.title,
+          model: thread.model,
+          key: MOD_KEY,
+        })}
       >
         <span
           role="img"
@@ -248,11 +266,21 @@ function ThreadRow({
           <ProviderLogo id={thread.provider} className="h-3 w-3" />
         </span>
         <span className="min-w-0 flex-1 truncate">{thread.title}</span>
+        {thread.worktree ? (
+          <span
+            role="img"
+            aria-label={t("ownWorktree")}
+            data-tooltip={t("ownWorktree")}
+            className="flex shrink-0 text-faint"
+          >
+            <BranchIcon className="h-3 w-3" />
+          </span>
+        ) : null}
         {thread.pinned ? <PinIcon className="h-3 w-3 shrink-0 text-faint" /> : null}
         {thread.running ? (
           <SpinnerIcon className="h-3.5 w-3.5 text-accent group-focus-within/thread:invisible group-hover/thread:invisible" />
         ) : (
-          <span className="text-[11px] text-faint tabular-nums group-focus-within/thread:invisible group-hover/thread:invisible">
+          <span className="text-ui-11 text-faint tabular-nums group-focus-within/thread:invisible group-hover/thread:invisible">
             {formatRelativeTime(thread.updatedAt)}
           </span>
         )}
@@ -266,9 +294,9 @@ function ThreadRow({
         {thread.archived ? null : (
           <button
             type="button"
-            aria-label={`${thread.pinned ? "Unpin" : "Pin"} ${thread.title}`}
+            aria-label={t(thread.pinned ? "unpinThread" : "pinThread", { title: thread.title })}
             aria-pressed={thread.pinned}
-            data-tooltip={thread.pinned ? "Unpin" : "Pin to top"}
+            data-tooltip={pinLabel}
             onClick={() => onUpdate(thread, { pinned: !thread.pinned })}
             className={`${rowActionClass} ${thread.pinned ? "text-accent" : ""}`}
           >
@@ -277,18 +305,20 @@ function ThreadRow({
         )}
         <button
           type="button"
-          aria-label={`${thread.archived ? "Restore" : "Archive"} ${thread.title}`}
-          data-tooltip={thread.archived ? "Restore from archive" : "Archive"}
+          aria-label={t(thread.archived ? "restoreThread" : "archiveThread", {
+            title: thread.title,
+          })}
+          data-tooltip={archiveLabel}
           onClick={() => onUpdate(thread, { archived: !thread.archived })}
           className={rowActionClass}
         >
           <ArchiveIcon className="h-3.5 w-3.5" />
         </button>
-        {thread.running ? null : (
+        {thread.running || IS_REMOTE ? null : (
           <button
             type="button"
-            aria-label={`Delete ${thread.title}`}
-            data-tooltip="Delete thread"
+            aria-label={t("deleteThreadNamed", { title: thread.title })}
+            data-tooltip={t("deleteThread")}
             onClick={onDelete}
             className={rowActionClass}
           >
@@ -302,6 +332,9 @@ function ThreadRow({
 
 export function Sidebar(props: SidebarProps) {
   const { projects, threads, selection } = props;
+  const t = useMessages(sidebarMessages);
+  const tKeys = useMessages(keyActionMessages);
+  const tRemote = useMessages(remoteMessages);
   const openMenu = useContextMenu();
   const newThreadKeys = useShortcut("newThread");
   const paletteKeys = useShortcut("commandPalette");
@@ -323,45 +356,45 @@ export function Sidebar(props: SidebarProps) {
   };
 
   return (
-    <aside className="flex h-full w-[264px] shrink-0 flex-col border-r border-line bg-sidebar">
+    <aside className="app-sidebar flex h-full w-[264px] shrink-0 flex-col border-r border-line bg-sidebar">
       <div className="drag-region flex h-11 shrink-0 items-center gap-2 px-4 [.platform-darwin_&]:pl-20">
         <ProviderLogo id="flixa" className="h-4 w-4" />
-        <span className="text-[13px] font-semibold tracking-tight">Flixa</span>
+        <span className="text-ui-13 font-semibold tracking-tight">Flixa</span>
       </div>
 
       <div className="px-2 pb-1">
         <button
           type="button"
           onClick={props.onNewThread}
-          className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] hover:bg-hover"
+          className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-ui-13 hover:bg-hover"
         >
           <NewThreadIcon className="h-4 w-4 text-dim" />
-          <span className="flex-1">New thread</span>
+          <span className="flex-1">{tKeys("newThread")}</span>
           {newThreadKeys ? (
-            <kbd className="font-sans text-[11px] text-faint">{newThreadKeys}</kbd>
+            <kbd className="font-sans text-ui-11 text-faint">{newThreadKeys}</kbd>
           ) : null}
         </button>
         <button
           type="button"
           onClick={props.onOpenPalette}
-          className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] hover:bg-hover"
+          className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-ui-13 hover:bg-hover"
         >
           <SearchIcon className="h-4 w-4 text-dim" />
-          <span className="flex-1">Search</span>
+          <span className="flex-1">{t("search")}</span>
           {paletteKeys ? (
-            <kbd className="font-sans text-[11px] text-faint">{paletteKeys}</kbd>
+            <kbd className="font-sans text-ui-11 text-faint">{paletteKeys}</kbd>
           ) : null}
         </button>
       </div>
 
       <div className="flex items-center justify-between pt-3 pr-2 pb-1 pl-4">
-        <span className="text-[11px] font-medium text-faint">Projects</span>
+        <span className="text-ui-11 font-medium text-faint">{t("projects")}</span>
         <button
           type="button"
           onClick={props.onAddProject}
-          aria-label="Add project"
-          data-tooltip="Add project"
-          className={rowActionClass}
+          aria-label={t("addProject")}
+          data-tooltip={t("addProject")}
+          className={`${rowActionClass} remote-hidden`}
         >
           <PlusIcon className="h-3.5 w-3.5" />
         </button>
@@ -370,11 +403,15 @@ export function Sidebar(props: SidebarProps) {
       <nav className="scroll-stable min-h-0 flex-1 overflow-y-auto pb-3 pl-2">
         {sections.map((project) => {
           // Threads without a project: no folder to show, and nothing to remove.
-          const builtIn = project.id === NO_PROJECT_ID;
+          const fixed = project.id === NO_PROJECT_ID;
           const listed = projectThreads(threads, project.id);
           const draftSelected = selection?.kind === "draft" && selection.projectId === project.id;
           const open = !collapsed.includes(project.id);
+          // A paired device starts threads; projects are changed on the computer.
+          const builtIn = fixed || IS_REMOTE;
           const rename = () => props.onRenamingProject(project.id);
+          // The built-in project's name is the app's own text, so it is in its language.
+          const name = fixed ? t("noProject") : project.name;
           return (
             <section key={project.id} className="mb-1">
               {props.renamingProjectId === project.id && !builtIn ? (
@@ -390,25 +427,35 @@ export function Sidebar(props: SidebarProps) {
                   onContextMenu={(event) =>
                     openMenu(event, [
                       {
-                        label: "New thread",
+                        label: tKeys("newThread"),
                         onSelect: () => props.onSelect({ kind: "draft", projectId: project.id }),
                       },
                       ...(builtIn
                         ? []
                         : [
-                            { label: "Rename", onSelect: rename },
+                            { label: t("rename"), onSelect: rename },
                             {
-                              label: "Add folders…",
+                              label: t("addFolders"),
                               onSelect: () => props.onAddProjectFolders(project),
                             },
                           ]),
-                      { label: "Open in editor", onSelect: () => props.onOpenProject(project) },
-                      { label: "Open in terminal", onSelect: () => props.onOpenTerminal(project) },
+                      ...(IS_REMOTE
+                        ? []
+                        : [
+                            {
+                              label: t("openInEditor"),
+                              onSelect: () => props.onOpenProject(project),
+                            },
+                            {
+                              label: t("openInTerminal"),
+                              onSelect: () => props.onOpenTerminal(project),
+                            },
+                          ]),
                       ...(builtIn
                         ? []
                         : [
                             {
-                              label: "Remove project",
+                              label: t("removeProject"),
                               danger: true,
                               separated: true,
                               onSelect: () => props.onRemoveProject(project),
@@ -434,28 +481,28 @@ export function Sidebar(props: SidebarProps) {
                     }}
                     aria-expanded={open}
                     data-tooltip={
-                      builtIn
-                        ? "Threads that are not tied to a project folder"
-                        : `${projectFolders(project).join("\n")}\nDouble-click to rename; right-click for more`
+                      fixed
+                        ? t("noProjectHint")
+                        : t("projectHint", { folders: projectFolders(project).join("\n") })
                     }
-                    className="flex h-8 w-full items-center gap-1.5 rounded-md pr-14 pl-1.5 text-left text-[13px] font-medium hover:bg-hover"
+                    className="flex h-8 w-full items-center gap-1.5 rounded-md pr-14 pl-1.5 text-left text-ui-13 font-medium hover:bg-hover"
                   >
                     <ChevronRightIcon
                       className={`h-3.5 w-3.5 text-faint transition-transform ${open ? "rotate-90" : ""}`}
                     />
-                    {builtIn ? (
+                    {fixed ? (
                       <ChatIcon className="h-3.5 w-3.5 text-dim" />
                     ) : (
                       <FolderIcon className="h-3.5 w-3.5 text-dim" />
                     )}
-                    <span className="min-w-0 flex-1 truncate">{project.name}</span>
+                    <span className="min-w-0 flex-1 truncate">{name}</span>
                   </button>
                   <div className="absolute top-1 right-1 flex opacity-0 group-focus-within/project:opacity-100 group-hover/project:opacity-100">
                     {builtIn ? null : (
                       <button
                         type="button"
-                        data-tooltip="Remove project"
-                        aria-label={`Remove ${project.name}`}
+                        data-tooltip={t("removeProject")}
+                        aria-label={t("removeProjectNamed", { name })}
                         onClick={() => props.onRemoveProject(project)}
                         className={rowActionClass}
                       >
@@ -464,10 +511,8 @@ export function Sidebar(props: SidebarProps) {
                     )}
                     <button
                       type="button"
-                      data-tooltip="New thread"
-                      aria-label={
-                        builtIn ? "New thread without a project" : `New thread in ${project.name}`
-                      }
+                      data-tooltip={tKeys("newThread")}
+                      aria-label={fixed ? t("newThreadWithoutProject") : t("newThreadIn", { name })}
                       onClick={() => props.onSelect({ kind: "draft", projectId: project.id })}
                       className={rowActionClass}
                     >
@@ -479,13 +524,13 @@ export function Sidebar(props: SidebarProps) {
               {open ? (
                 <ul className="mt-px flex flex-col gap-px">
                   {draftSelected ? (
-                    <li className="flex h-8 items-center rounded-md bg-hover pr-2 pl-8 text-[13px]">
-                      New thread
+                    <li className="flex h-8 items-center rounded-md bg-hover pr-2 pl-8 text-ui-13">
+                      {tKeys("newThread")}
                     </li>
                   ) : null}
                   {listed.length === 0 && !draftSelected ? (
-                    <li className="flex h-7 items-center pl-8 text-[12px] text-faint">
-                      No threads yet
+                    <li className="flex h-7 items-center pl-8 text-ui-12 text-faint">
+                      {t("noThreads")}
                     </li>
                   ) : null}
                   {listed.map((thread) => (
@@ -511,14 +556,14 @@ export function Sidebar(props: SidebarProps) {
               type="button"
               onClick={() => setArchiveOpen((open) => !open)}
               aria-expanded={archiveOpen}
-              className="flex h-8 w-full items-center gap-1.5 rounded-md pl-1.5 text-left text-[13px] text-dim hover:bg-hover hover:text-fg"
+              className="flex h-8 w-full items-center gap-1.5 rounded-md pl-1.5 text-left text-ui-13 text-dim hover:bg-hover hover:text-fg"
             >
               <ChevronRightIcon
                 className={`h-3.5 w-3.5 text-faint transition-transform ${archiveOpen ? "rotate-90" : ""}`}
               />
               <ArchiveIcon className="h-3.5 w-3.5" />
-              <span className="flex-1">Archived</span>
-              <span className="pr-2 text-[11px] text-faint tabular-nums">{archived.length}</span>
+              <span className="flex-1">{t("archived")}</span>
+              <span className="pr-2 text-ui-11 text-faint tabular-nums">{archived.length}</span>
             </button>
             {archiveOpen ? (
               <ul className="mt-px flex flex-col gap-px">
@@ -541,18 +586,19 @@ export function Sidebar(props: SidebarProps) {
       </nav>
 
       <div className="border-t border-line p-2">
+        <RemoteIndicator onOpen={() => props.onSelect({ kind: "settings" })} />
         <button
           type="button"
           onClick={() => props.onSelect({ kind: "settings" })}
           aria-current={selection?.kind === "settings" ? "page" : undefined}
-          className={`flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] ${
+          className={`flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-ui-13 ${
             selection?.kind === "settings"
               ? "bg-hover text-fg"
               : "text-dim hover:bg-hover hover:text-fg"
           }`}
         >
           <SettingsIcon className="h-4 w-4" />
-          Settings
+          {IS_REMOTE ? tRemote("thisDevice") : t("settings")}
         </button>
       </div>
     </aside>

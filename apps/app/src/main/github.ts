@@ -1,6 +1,8 @@
 import { execFile } from "node:child_process";
 import type {
+  CreatedPullRequest,
   DiffResult,
+  NewPullRequest,
   PullRequest,
   PullRequestCheck,
   PullRequestComment,
@@ -9,8 +11,9 @@ import type {
 
 /**
  * Pull requests of the project's GitHub repository, read through the user's own GitHub CLI
- * (`gh`). The app has no GitHub token: `gh` signs in by itself (`gh auth login`), and this
- * only reads. Nothing here runs unless the user opens the pull requests.
+ * (`gh`). The app has no GitHub token: `gh` signs in by itself (`gh auth login`). All of
+ * it reads, except `createPullRequest`. Nothing here runs unless the user opens the pull
+ * requests or creates one.
  */
 
 /** Diffs longer than this are cut; the panel says so. */
@@ -236,6 +239,36 @@ export async function listPullRequests(cwd: string): Promise<PullRequestSummary[
 
 export async function getPullRequest(cwd: string, number: number): Promise<PullRequest> {
   return parsePullRequest(await gh(cwd, ["pr", "view", String(number), "--json", DETAIL_FIELDS]));
+}
+
+/** The pull request's address in what `gh pr create` printed: its last line. */
+export function parseCreatedPullRequest(output: string): CreatedPullRequest {
+  const match = /https:\/\/\S+\/pull\/(\d+)/.exec(output.trim().split(/\r?\n/).at(-1) ?? "");
+  if (!match) {
+    throw new Error("The pull request was created, but GitHub CLI did not say where it is.");
+  }
+  return { number: Number(match[1]), url: match[0] };
+}
+
+/**
+ * Open a pull request for `branch`, which must be on GitHub already (`gitPushBranch`).
+ * Values go to `gh` as `--name=value`, so none of them can be read as another option.
+ */
+export async function createPullRequest(
+  cwd: string,
+  branch: string,
+  input: NewPullRequest,
+): Promise<CreatedPullRequest> {
+  const output = await gh(cwd, [
+    "pr",
+    "create",
+    `--head=${branch}`,
+    `--title=${input.title}`,
+    `--body=${input.body}`,
+    ...(input.base ? [`--base=${input.base}`] : []),
+    ...(input.draft ? ["--draft"] : []),
+  ]);
+  return parseCreatedPullRequest(output);
 }
 
 /** What the pull request changes, as a unified diff. */

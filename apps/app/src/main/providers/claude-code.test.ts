@@ -290,6 +290,7 @@ describe("claudeCodeEnv", () => {
   it("turns Claude Code's telemetry off unless the user allowed it", () => {
     expect(claudeCodeEnv(false, { PATH: "x" })).toEqual({
       PATH: "x",
+      DO_NOT_TRACK: "1",
       DISABLE_TELEMETRY: "1",
       DISABLE_ERROR_REPORTING: "1",
       DISABLE_BUG_COMMAND: "1",

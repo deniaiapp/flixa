@@ -34,8 +34,12 @@ export interface RunContext {
   emit(event: RunEvent): void;
   /** A title the agent itself gave the conversation (ACP session titles). */
   suggestTitle(title: string): void;
-  /** Ask the user about a tool call shown in the transcript. Resolves false when aborted. */
-  requestApproval(callId: string, note: string): Promise<boolean>;
+  /**
+   * Ask the user about a tool call shown in the transcript. Resolves false when aborted.
+   * `key` (`approvalKey`) names what the call is, so the user can allow such calls for the
+   * rest of the thread; one they allowed before resolves true without asking.
+   */
+  requestApproval(callId: string, note: string, key?: string | null): Promise<boolean>;
   /**
    * Ask the user the agent's questions, shown with the tool call `callId`. Resolves to the
    * answers in the questions' order, or to null when the user dismissed them or the run

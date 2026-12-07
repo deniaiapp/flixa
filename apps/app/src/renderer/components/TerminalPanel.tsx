@@ -2,6 +2,7 @@ import "@xterm/xterm/css/xterm.css";
 import { useContext, useEffect, useRef, useState } from "react";
 import { actionForBinding, pressBinding, resolveKeybindings } from "../../shared/keybindings";
 import { projectFolders, type Project } from "../../shared/types";
+import { useMessages } from "../lib/i18n";
 import { shortcutSuffix, useShortcut } from "../lib/keybindings";
 import { IS_MAC } from "../lib/platform";
 import { SettingsContext } from "../lib/settings";
@@ -15,6 +16,7 @@ import {
   showTerminal,
   useTerminals,
 } from "../lib/terminals";
+import { terminalMessages } from "../messages/terminal";
 import { useContextMenu } from "./ContextMenu";
 import { PlusIcon, TerminalIcon, XIcon } from "./Icons";
 import { folderLabels, openFolderOf } from "./OpenInMenu";
@@ -38,12 +40,14 @@ function loadHeight(): number {
 export function TerminalButton() {
   const { terminalOpen, toggleTerminal } = useContext(LayoutContext);
   const keys = useShortcut("toggleTerminal");
+  const t = useMessages(terminalMessages);
+  const label = t(terminalOpen ? "hideTerminal" : "showTerminal");
   return (
     <button
       type="button"
-      aria-label={terminalOpen ? "Hide terminal" : "Show terminal"}
+      aria-label={label}
       aria-pressed={terminalOpen}
-      data-tooltip={`${terminalOpen ? "Hide" : "Show"} terminal${shortcutSuffix(keys)}`}
+      data-tooltip={`${label}${shortcutSuffix(keys)}`}
       onClick={toggleTerminal}
       className={`no-drag ${iconButtonClass} ${terminalOpen ? "bg-hover text-fg" : ""}`}
     >
@@ -65,6 +69,7 @@ export function TerminalPanel({
   onClose: () => void;
   onError: (error: unknown) => void;
 }) {
+  const t = useMessages(terminalMessages);
   const terminals = useTerminals().filter((terminal) => terminal.projectId === project.id);
   const { keybindings } = useContext(SettingsContext);
   const openMenu = useContextMenu();
@@ -139,18 +144,18 @@ export function TerminalPanel({
 
   const labels = folderLabels(folders);
   const tabClass =
-    "group/tab flex h-6 max-w-44 shrink-0 items-center gap-1 rounded-md pr-0.5 pl-2 text-[12px]";
+    "group/tab flex h-6 max-w-44 shrink-0 items-center gap-1 rounded-md pr-0.5 pl-2 text-ui-12";
 
   return (
     <section
-      aria-label="Terminal"
+      aria-label={t("terminal")}
       className="relative flex shrink-0 flex-col border-t border-line bg-canvas"
       style={{ height: Math.min(height, maxHeight()) }}
     >
       <div
         role="separator"
         aria-orientation="horizontal"
-        aria-label="Resize the terminal"
+        aria-label={t("resizeTerminal")}
         aria-valuenow={Math.round(height)}
         aria-valuemin={MIN_HEIGHT}
         aria-valuemax={maxHeight()}
@@ -170,7 +175,7 @@ export function TerminalPanel({
       <header className="flex h-8 shrink-0 items-center gap-1 pr-1.5 pl-2">
         <div
           role="tablist"
-          aria-label="Terminals"
+          aria-label={t("terminals")}
           className="flex min-w-0 flex-1 gap-1 overflow-x-auto"
         >
           {terminals.map((terminal, index) => {
@@ -182,7 +187,7 @@ export function TerminalPanel({
                 className={`${tabClass} ${selected ? "bg-hover text-fg" : "text-dim hover:bg-hover hover:text-fg"}`}
                 onContextMenu={(event) =>
                   openMenu(event, [
-                    { label: "Close terminal", onSelect: () => closeTerminal(terminal.id) },
+                    { label: t("closeTerminal"), onSelect: () => closeTerminal(terminal.id) },
                   ])
                 }
               >
@@ -205,8 +210,8 @@ export function TerminalPanel({
                 </button>
                 <button
                   type="button"
-                  aria-label={`Close terminal ${index + 1}`}
-                  data-tooltip="Close terminal (ends its shell)"
+                  aria-label={t("closeTerminalNumber", { number: index + 1 })}
+                  data-tooltip={t("closeTerminalHint")}
                   onClick={() => closeTerminal(terminal.id)}
                   className={`flex h-5 w-5 shrink-0 items-center justify-center rounded group-focus-within/tab:opacity-100 group-hover/tab:opacity-100 hover:bg-line-strong hover:text-fg ${
                     selected ? "" : "opacity-0"
@@ -220,16 +225,19 @@ export function TerminalPanel({
         </div>
         <button
           type="button"
-          aria-label="New terminal"
+          aria-label={t("newTerminal")}
           aria-haspopup={folders.length > 1 ? "menu" : undefined}
-          data-tooltip={folders.length > 1 ? "New terminal in…" : "New terminal"}
+          data-tooltip={t(folders.length > 1 ? "newTerminalIn" : "newTerminal")}
           onClick={(event) => {
             // A project with several folders asks which one the shell starts in.
             if (folders.length > 1) {
               openMenu(
                 event,
                 folders.map((folder, index) => ({
-                  label: `${labels[index]}${index === 0 ? " (main)" : ""}`,
+                  label:
+                    index === 0
+                      ? t("mainFolderNamed", { name: labels[index] ?? "" })
+                      : (labels[index] ?? ""),
                   onSelect: () => start(folder),
                 })),
               );
@@ -243,8 +251,8 @@ export function TerminalPanel({
         </button>
         <button
           type="button"
-          aria-label="Hide terminal"
-          data-tooltip={`Hide terminal${shortcutSuffix(toggleKeys)}\nIts shells keep running.`}
+          aria-label={t("hideTerminal")}
+          data-tooltip={`${t("hideTerminal")}${shortcutSuffix(toggleKeys)}\n${t("shellsKeepRunning")}`}
           onClick={onClose}
           className={iconButtonClass}
         >
@@ -257,15 +265,15 @@ export function TerminalPanel({
       ) : (
         <div
           key="empty"
-          className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 text-[13px] text-dim"
+          className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 text-ui-13 text-dim"
         >
-          No terminal is open in {project.name}.
+          {t("noTerminalOpen", { project: project.name })}
           <button
             type="button"
             onClick={() => start(openFolderOf(project))}
-            className="h-7 rounded-md border border-line-strong px-2.5 text-[12px] text-fg hover:bg-hover"
+            className="h-7 rounded-md border border-line-strong px-2.5 text-ui-12 text-fg hover:bg-hover"
           >
-            New terminal
+            {t("newTerminal")}
           </button>
         </div>
       )}

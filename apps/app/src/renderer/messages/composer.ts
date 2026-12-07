@@ -1,0 +1,41 @@
+import { defineMessages } from "../../shared/i18n";
+
+/** The message box (`components/Composer.tsx`) and the images attached in it (`lib/images.ts`). */
+export const composerMessages = defineMessages({
+  en: {
+    files: "Files",
+    commands: "Commands",
+    attachedImages: "Attached images",
+    removeImage: "Remove {name}",
+    remove: "Remove",
+    placeholder: "Ask Flixa to change, explain, or fix something…",
+    attachImages: "Attach images",
+    attachImagesHint: "Attach images (or paste, or drop them here)",
+    stop: "Stop",
+    queueMessage: "Queue message",
+    send: "Send",
+    queueHint: "Queue for after this run ({keys})",
+    sendHint: "Send ({keys})",
+    imageTypes: "Only PNG, JPEG, GIF, and WebP images can be attached.",
+    imageTooLarge: "Each image can be up to 10 MB.",
+    tooManyImages: "Attach up to {max} images per message.",
+  },
+  ja: {
+    files: "ファイル",
+    commands: "コマンド",
+    attachedImages: "添付した画像",
+    removeImage: "{name} を削除",
+    remove: "削除",
+    placeholder: "変更、説明、修正など、Flixa に頼みたいことを入力…",
+    attachImages: "画像を添付",
+    attachImagesHint: "画像を添付 (貼り付けやドロップでも追加できます)",
+    stop: "停止",
+    queueMessage: "メッセージをキューに追加",
+    send: "送信",
+    queueHint: "この実行の後に送るようキューに追加 ({keys})",
+    sendHint: "送信 ({keys})",
+    imageTypes: "添付できる画像は PNG、JPEG、GIF、WebP のみです。",
+    imageTooLarge: "画像は 1 枚あたり 10 MB までです。",
+    tooManyImages: "1 つのメッセージに添付できる画像は {max} 枚までです。",
+  },
+});

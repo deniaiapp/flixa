@@ -1,4 +1,6 @@
 import type { ModelOption } from "../../shared/types";
+import { modelsMessages } from "../messages/models";
+import { messagesFor } from "./i18n";
 
 /** The group that lists every model. */
 export const ALL_GROUP = "all";
@@ -49,13 +51,18 @@ function vendorLabel(vendor: string): string {
  * first names them. A list from one vendor, or without vendors, is a single group.
  */
 export function groupModels(models: readonly ModelOption[]): ModelGroup[] {
-  const all: ModelGroup = { id: ALL_GROUP, label: "All", models: [...models] };
+  const t = messagesFor(modelsMessages);
+  const all: ModelGroup = { id: ALL_GROUP, label: t("allModels"), models: [...models] };
   const vendors = new Map<string, ModelGroup>();
   for (const model of models) {
     const vendor = modelVendor(model.id) ?? "other";
     let group = vendors.get(vendor);
     if (!group) {
-      group = { id: vendor, label: vendor === "other" ? "Other" : vendorLabel(vendor), models: [] };
+      group = {
+        id: vendor,
+        label: vendor === "other" ? t("otherVendors") : vendorLabel(vendor),
+        models: [],
+      };
       vendors.set(vendor, group);
     }
     group.models.push(model);

@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { useMessages } from "../lib/i18n";
+import { dialogMessages } from "../messages/dialogs";
 import { SearchIcon } from "./Icons";
 
 export interface PaletteItem {
@@ -36,6 +38,7 @@ export function CommandPalette({
   closing?: boolean;
   onClose: () => void;
 }) {
+  const t = useMessages(dialogMessages);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
@@ -64,7 +67,7 @@ export function CommandPalette({
     >
       <div
         role="dialog"
-        aria-label="Command palette"
+        aria-label={t("commandPalette")}
         className={`${closing ? "pop-out" : "pop-in"} shadow-pop flex max-h-[60vh] w-full max-w-xl flex-col self-start overflow-hidden rounded-2xl border border-line bg-canvas`}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing) {
@@ -94,9 +97,9 @@ export function CommandPalette({
               setQuery(event.target.value);
               setActive(0);
             }}
-            placeholder="Search threads and commands…"
-            aria-label="Search threads and commands"
-            className="h-12 min-w-0 flex-1 bg-transparent text-[14px] text-fg placeholder:text-faint"
+            placeholder={t("searchPlaceholder")}
+            aria-label={t("searchLabel")}
+            className="h-12 min-w-0 flex-1 bg-transparent text-ui-14 text-fg placeholder:text-faint"
           />
         </div>
         <div
@@ -105,12 +108,12 @@ export function CommandPalette({
           className="scroll-stable min-h-0 flex-1 overflow-y-auto py-1.5 pl-1.5"
         >
           {filtered.length === 0 ? (
-            <p className="px-3 py-3 text-[13px] text-faint">No matches.</p>
+            <p className="px-3 py-3 text-ui-13 text-faint">{t("noMatches")}</p>
           ) : null}
           {filtered.map((item, index) => (
             <div key={item.id}>
               {item.group !== filtered[index - 1]?.group ? (
-                <div className="px-2.5 pt-2 pb-1 text-[11px] font-medium text-faint">
+                <div className="px-2.5 pt-2 pb-1 text-ui-11 font-medium text-faint">
                   {item.group}
                 </div>
               ) : null}
@@ -120,13 +123,13 @@ export function CommandPalette({
                 data-active={index === active}
                 onPointerMove={() => setActive(index)}
                 onClick={() => choose(item)}
-                className={`flex h-9 items-center gap-3 rounded-lg px-2.5 text-[13px] ${
+                className={`flex h-9 items-center gap-3 rounded-lg px-2.5 text-ui-13 ${
                   index === active ? "bg-hover" : ""
                 }`}
               >
                 <span className="min-w-0 flex-1 truncate">{item.label}</span>
                 {item.hint ? (
-                  <span className="max-w-[40%] shrink-0 truncate text-[11.5px] text-faint">
+                  <span className="max-w-[40%] shrink-0 truncate text-ui-11.5 text-faint">
                     {item.hint}
                   </span>
                 ) : null}

@@ -104,8 +104,8 @@ function addScreen(info: TerminalInfo): Screen {
   const term = new Terminal({
     cols: DEFAULT_SIZE.cols,
     rows: DEFAULT_SIZE.rows,
-    fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--font-mono"),
-    fontSize: 12.5,
+    fontFamily: codeFont(),
+    fontSize: codeFontSize(),
     lineHeight: 1.25,
     cursorBlink: true,
     scrollback: 5000,
@@ -191,6 +191,19 @@ function onEvent(event: TerminalEvent): void {
   }
 }
 
+/** The font list of code, as the font setting left it (`lib/fonts.ts`). */
+function codeFont(): string {
+  return getComputedStyle(document.documentElement).getPropertyValue("--app-font-mono").trim();
+}
+
+/** The text size of code in pixels, as the setting left it (`useTextSizes`). */
+function codeFontSize(): number {
+  const size = Number.parseFloat(
+    getComputedStyle(document.documentElement).getPropertyValue("--code-font-size"),
+  );
+  return Number.isFinite(size) && size > 0 ? size : 12.5;
+}
+
 /** Start following the main process's terminals. Safe to call again. */
 function start(): void {
   if (started) {
@@ -198,12 +211,22 @@ function start(): void {
   }
   started = true;
   api.onTerminalEvent(onEvent);
+  // The theme is a class on the root element, the code font and its size properties in its
+  // style.
   new MutationObserver(() => {
     const theme = currentTheme();
+    const font = codeFont();
+    const size = codeFontSize();
     for (const screen of screens.values()) {
       screen.term.options.theme = theme;
+      if (screen.term.options.fontFamily !== font || screen.term.options.fontSize !== size) {
+        screen.term.options.fontFamily = font;
+        screen.term.options.fontSize = size;
+        // Other letters have other widths: as many columns as fit now.
+        fitTerminal(screen.info.id);
+      }
     }
-  }).observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+  }).observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style"] });
   // Shells that outlived an earlier window (macOS keeps the app open without one).
   void api.listTerminals().then((running) => {
     for (const info of running) {

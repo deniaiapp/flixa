@@ -1,12 +1,15 @@
 import { useState } from "react";
 import type { UpdateCheck } from "../../shared/types";
+import type { Locale } from "../../shared/i18n";
 import { api, describeError } from "../lib/api";
+import { useMessages } from "../lib/i18n";
+import { licensesMessages } from "../messages/licenses";
 import { SpinnerIcon } from "./Icons";
 
 const buttonClass =
-  "h-8 shrink-0 rounded-lg border border-line-strong px-3 text-[13px] hover:bg-hover disabled:opacity-50";
+  "h-8 shrink-0 rounded-lg border border-line-strong px-3 text-ui-13 hover:bg-hover disabled:opacity-50";
 const primaryClass =
-  "h-8 shrink-0 rounded-lg bg-accent px-3 text-[13px] font-medium text-white hover:bg-accent-strong disabled:opacity-50";
+  "h-8 shrink-0 rounded-lg bg-accent px-3 text-ui-13 font-medium text-white hover:bg-accent-strong disabled:opacity-50";
 
 type State =
   | { kind: "idle" }
@@ -14,9 +17,9 @@ type State =
   | { kind: "done"; result: UpdateCheck }
   | { kind: "failed"; message: string };
 
-function releaseDate(publishedAt: string): string {
+function releaseDate(publishedAt: string, locale: Locale): string {
   const time = Date.parse(publishedAt);
-  return Number.isNaN(time) ? "" : new Date(time).toLocaleDateString();
+  return Number.isNaN(time) ? "" : new Date(time).toLocaleDateString(locale);
 }
 
 /**
@@ -24,6 +27,7 @@ function releaseDate(publishedAt: string): string {
  * then. The app installs nothing; a newer release gets a link to its page.
  */
 export function UpdateCheckRow({ onError }: { onError: (error: unknown) => void }) {
+  const t = useMessages(licensesMessages);
   const [state, setState] = useState<State>({ kind: "idle" });
 
   const check = () => {
@@ -35,7 +39,7 @@ export function UpdateCheckRow({ onError }: { onError: (error: unknown) => void 
   };
 
   const latest = state.kind === "done" ? state.result.latest : null;
-  const date = latest ? releaseDate(latest.publishedAt) : "";
+  const date = latest ? releaseDate(latest.publishedAt, t.locale) : "";
 
   return (
     <div className="flex flex-col gap-2 border-t border-line pt-3">
@@ -46,7 +50,7 @@ export function UpdateCheckRow({ onError }: { onError: (error: unknown) => void 
           disabled={state.kind === "checking"}
           onClick={check}
         >
-          Check for updates
+          {t("checkForUpdates")}
         </button>
         {latest ? (
           <button
@@ -54,32 +58,28 @@ export function UpdateCheckRow({ onError }: { onError: (error: unknown) => void 
             className={primaryClass}
             onClick={() => void api.openExternal(latest.url).catch(onError)}
           >
-            Open the download page
+            {t("openDownloadPage")}
           </button>
         ) : null}
-        <span role="status" className="flex min-w-0 items-center gap-1.5 text-[13px]">
+        <span role="status" className="flex min-w-0 items-center gap-1.5 text-ui-13">
           {state.kind === "checking" ? (
             <>
-              <SpinnerIcon className="h-3.5 w-3.5" /> Asking GitHub…
+              <SpinnerIcon className="h-3.5 w-3.5" /> {t("askingGitHub")}
             </>
           ) : null}
-          {state.kind === "done" && !latest ? "You have the newest version." : null}
-          {latest ? (
-            <>
-              Version <span className="font-mono text-[12px]">{latest.version}</span> is available
-              {date ? ` (released ${date})` : ""}.
-            </>
-          ) : null}
+          {state.kind === "done" && !latest ? t("newestVersion") : null}
+          {latest
+            ? t.rich(date ? "versionAvailableReleased" : "versionAvailable", {
+                version: <span className="font-mono text-ui-12">{latest.version}</span>,
+                date,
+              })
+            : null}
           {state.kind === "failed" ? (
             <span className="text-red-600 dark:text-red-400">{state.message}</span>
           ) : null}
         </span>
       </div>
-      <p className="text-[12px] leading-relaxed text-dim">
-        The app never checks by itself. A click asks GitHub for the public list of releases, without
-        your version, an identifier, or an account. Nothing is downloaded or installed: to update,
-        get the installer from the release page and install it over this version.
-      </p>
+      <p className="text-ui-12 leading-relaxed text-dim">{t("updateCheckText")}</p>
     </div>
   );
 }

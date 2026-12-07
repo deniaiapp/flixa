@@ -1,5 +1,7 @@
 import { applyRunEvent, deriveThreadTitle } from "../../shared/reducer";
 import type { RunEvent, Thread } from "../../shared/types";
+import { threadMessages } from "../messages/thread";
+import { messagesFor } from "./i18n";
 
 /** Apply a streamed run event to the open thread (same reducer as the main process). */
 export function applyThreadEvent(thread: Thread, event: RunEvent): Thread {
@@ -12,7 +14,7 @@ export function applyThreadEvent(thread: Thread, event: RunEvent): Thread {
       ...thread,
       title:
         isFirst && event.userMessage
-          ? deriveThreadTitle(event.userMessage.text || "Image")
+          ? deriveThreadTitle(event.userMessage.text || messagesFor(threadMessages)("imageTitle"))
           : thread.title,
       // The agent begins a turn itself, without a message, when a background task of its ends.
       messages: [

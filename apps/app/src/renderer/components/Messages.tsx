@@ -10,12 +10,16 @@ import type {
 } from "../../shared/types";
 import { api } from "../lib/api";
 import { formatTokens } from "../lib/format";
+import { useMessages } from "../lib/i18n";
 import { MARKDOWN_PLUGINS } from "../lib/markdown";
 import { answerParts, toggleAnswer } from "../lib/questions";
 import { runActivity } from "../lib/run-status";
 import { formatElapsed } from "../lib/time";
 import { usePresence } from "../lib/use-presence";
 import { SettingsContext, useProviderLabel } from "../lib/settings";
+import { commonMessages } from "../messages/common";
+import { diffMessages } from "../messages/diff";
+import { transcriptMessages } from "../messages/transcript";
 import { CopyButton } from "./CopyButton";
 import { GitContext } from "./GitControls";
 import {
@@ -32,12 +36,13 @@ import {
 
 /** A code block with a copy button that appears on hover. */
 function CodeBlock({ node: _node, ...props }: React.ComponentProps<"pre"> & { node?: unknown }) {
+  const t = useMessages(transcriptMessages);
   const ref = useRef<HTMLPreElement>(null);
   return (
     <div className="group/code relative">
       <pre ref={ref} {...props} />
       <CopyButton
-        label="Copy code"
+        label={t("copyCode")}
         getText={() => ref.current?.textContent ?? ""}
         className="absolute top-1.5 right-1.5 bg-raised opacity-0 group-focus-within/code:opacity-100 group-hover/code:opacity-100"
       />
@@ -55,12 +60,12 @@ const MARKDOWN_COMPONENTS: Components = {
   ),
 };
 
-/** Shown next to a tool call that is not simply done. */
-const STATUS_LABELS: Partial<Record<ToolPart["status"], string>> = {
-  pending_approval: "Needs approval",
-  running: "Running",
-  failed: "Failed",
-  denied: "Denied",
+/** Shown next to a tool call that is not simply done: the key of each status' name. */
+const STATUS_LABELS: Partial<Record<ToolPart["status"], keyof typeof transcriptMessages.en>> = {
+  pending_approval: "statusNeedsApproval",
+  running: "statusRunning",
+  failed: "statusFailed",
+  denied: "statusDenied",
 };
 
 function StatusIcon({ status }: { status: ToolPart["status"] }) {
@@ -84,6 +89,7 @@ function StatusIcon({ status }: { status: ToolPart["status"] }) {
  * answer in the user's own words.
  */
 function Questions({ questions }: { questions: NonNullable<ToolPart["questions"]> }) {
+  const t = useMessages(transcriptMessages);
   const [chosen, setChosen] = useState<string[][]>(() => questions.items.map(() => []));
   const [written, setWritten] = useState<string[]>(() => questions.items.map(() => ""));
   const [responding, setResponding] = useState(false);
@@ -103,8 +109,8 @@ function Questions({ questions }: { questions: NonNullable<ToolPart["questions"]
     <div className="space-y-3 px-3 pb-3">
       {questions.items.map((question, index) => (
         <fieldset key={`${index}-${question.header}`} className="min-w-0 space-y-1.5">
-          <legend className="text-[12px] leading-relaxed">
-            <span className="mr-2 rounded bg-hover px-1.5 py-0.5 text-[11px] text-dim">
+          <legend className="text-ui-12 leading-relaxed">
+            <span className="mr-2 rounded bg-hover px-1.5 py-0.5 text-ui-11 text-dim">
               {question.header}
             </span>
             {question.question}
@@ -138,7 +144,7 @@ function Questions({ questions }: { questions: NonNullable<ToolPart["questions"]
                       );
                     }
                   }}
-                  className={`rounded-md border px-2.5 py-1.5 text-left text-[12px] disabled:opacity-50 ${
+                  className={`rounded-md border px-2.5 py-1.5 text-left text-ui-12 disabled:opacity-50 ${
                     on ? "border-accent bg-accent/10" : "border-line-strong hover:bg-hover"
                   }`}
                 >
@@ -153,8 +159,8 @@ function Questions({ questions }: { questions: NonNullable<ToolPart["questions"]
               type="text"
               value={written[index] ?? ""}
               disabled={responding}
-              aria-label={`Your own answer to: ${question.question}`}
-              placeholder="Or answer in your own words"
+              aria-label={t("ownAnswerLabel", { question: question.question })}
+              placeholder={t("ownAnswerPlaceholder")}
               onChange={(event) => {
                 const text = event.target.value;
                 setWritten((previous) => previous.map((old, at) => (at === index ? text : old)));
@@ -164,27 +170,27 @@ function Questions({ questions }: { questions: NonNullable<ToolPart["questions"]
                   );
                 }
               }}
-              className="h-7 rounded-md border border-line-strong bg-canvas px-2 text-[12px] outline-none focus:border-accent disabled:opacity-50"
+              className="h-7 rounded-md border border-line-strong bg-canvas px-2 text-ui-12 outline-none focus:border-accent disabled:opacity-50"
             />
           </div>
         </fieldset>
       ))}
-      <div className="flex items-center justify-end gap-2">
+      <div className="touch-actions flex items-center justify-end gap-2">
         <button
           type="button"
           disabled={responding}
           onClick={() => void respond(null)}
-          className="h-7 rounded-md border border-line-strong px-3 text-[12px] hover:bg-hover disabled:opacity-50"
+          className="h-7 rounded-md border border-line-strong px-3 text-ui-12 hover:bg-hover disabled:opacity-50"
         >
-          Dismiss
+          {t("dismissQuestions")}
         </button>
         <button
           type="button"
           disabled={responding || !answers.every((answer) => answer.length > 0)}
           onClick={() => void respond(answers)}
-          className="h-7 rounded-md bg-accent px-3 text-[12px] font-medium text-white hover:bg-accent-strong disabled:opacity-50"
+          className="h-7 rounded-md bg-accent px-3 text-ui-12 font-medium text-white hover:bg-accent-strong disabled:opacity-50"
         >
-          Answer
+          {t("answer")}
         </button>
       </div>
     </div>
@@ -192,15 +198,16 @@ function Questions({ questions }: { questions: NonNullable<ToolPart["questions"]
 }
 
 function ToolRow({ part }: { part: ToolPart }) {
+  const t = useMessages(transcriptMessages);
   const [open, setOpen] = useState(false);
   const [responding, setResponding] = useState(false);
-  const respond = async (approved: boolean) => {
+  const respond = async (approved: boolean, remember = false) => {
     if (!part.approvalId) {
       return;
     }
     setResponding(true);
     try {
-      await api.respondApproval(part.approvalId, approved);
+      await api.respondApproval(part.approvalId, approved, remember);
     } finally {
       setResponding(false);
     }
@@ -209,11 +216,12 @@ function ToolRow({ part }: { part: ToolPart }) {
   const pending = part.status === "pending_approval";
   // While the model writes the call, nothing runs yet. Not "Writing": that reads as
   // writing a file, and a Write call would show "Write … Writing".
-  const statusLabel = part.questions
-    ? "Waiting for you"
+  const statusKey = part.questions
+    ? "statusWaitingForYou"
     : part.writing && part.status === "running"
-      ? "Preparing"
+      ? "statusPreparing"
       : STATUS_LABELS[part.status];
+  const statusLabel = statusKey ? t(statusKey) : null;
 
   return (
     <div className={pending || part.questions ? "bg-amber-500/8" : ""}>
@@ -225,10 +233,8 @@ function ToolRow({ part }: { part: ToolPart }) {
         className="group/tool flex h-9 w-full items-center gap-2.5 px-3 text-left enabled:hover:bg-hover/60"
       >
         <StatusIcon status={part.status} />
-        <span className="min-w-0 flex-1 truncate font-mono text-[12px]">{part.title}</span>
-        {statusLabel ? (
-          <span className="shrink-0 text-[11px] text-faint">{statusLabel}</span>
-        ) : null}
+        <span className="min-w-0 flex-1 truncate font-mono text-ui-12">{part.title}</span>
+        {statusLabel ? <span className="shrink-0 text-ui-11 text-faint">{statusLabel}</span> : null}
         {hasOutput ? (
           <ChevronRightIcon
             className={`h-3.5 w-3.5 text-faint transition-transform ${open ? "rotate-90" : ""}`}
@@ -236,32 +242,43 @@ function ToolRow({ part }: { part: ToolPart }) {
         ) : null}
       </button>
       {pending ? (
-        <div className="flex items-center gap-2 px-3 pb-2.5">
-          <span className="min-w-0 flex-1 text-[12px] text-dim">{part.note}</span>
+        <div className="touch-actions flex items-center gap-2 px-3 pb-2.5">
+          <span className="min-w-0 flex-1 text-ui-12 text-dim">{part.note}</span>
           <button
             type="button"
             disabled={responding}
             onClick={() => void respond(false)}
-            className="h-7 rounded-md border border-line-strong px-3 text-[12px] hover:bg-hover disabled:opacity-50"
+            className="h-7 rounded-md border border-line-strong px-3 text-ui-12 hover:bg-hover disabled:opacity-50"
           >
-            Deny
+            {t("deny")}
           </button>
+          {part.canRemember ? (
+            <button
+              type="button"
+              disabled={responding}
+              onClick={() => void respond(true, true)}
+              data-tooltip={t("alwaysAllowHint")}
+              className="h-7 rounded-md border border-line-strong px-3 text-ui-12 hover:bg-hover disabled:opacity-50"
+            >
+              {t("alwaysAllow")}
+            </button>
+          ) : null}
           <button
             type="button"
             disabled={responding}
             onClick={() => void respond(true)}
-            className="h-7 rounded-md bg-accent px-3 text-[12px] font-medium text-white hover:bg-accent-strong disabled:opacity-50"
+            className="h-7 rounded-md bg-accent px-3 text-ui-12 font-medium text-white hover:bg-accent-strong disabled:opacity-50"
           >
-            Allow
+            {t("allow")}
           </button>
         </div>
       ) : null}
       {part.questions ? <Questions key={part.questions.id} questions={part.questions} /> : null}
       {part.status === "denied" && part.note ? (
-        <p className="px-3 pb-2 pl-[2.375rem] text-[12px] text-dim">{part.note}</p>
+        <p className="px-3 pb-2 pl-[2.375rem] text-ui-12 text-dim">{part.note}</p>
       ) : null}
       {open && hasOutput ? (
-        <pre className="max-h-80 overflow-auto border-t border-line bg-canvas px-3 py-2.5 font-mono text-[12px] leading-relaxed whitespace-pre-wrap text-dim">
+        <pre className="code-text max-h-80 overflow-auto border-t border-line bg-canvas px-3 py-2.5 font-mono leading-relaxed whitespace-pre-wrap text-dim">
           {part.output}
         </pre>
       ) : null}
@@ -270,16 +287,18 @@ function ToolRow({ part }: { part: ToolPart }) {
 }
 
 function Reasoning({ text, live }: { text: string; live: boolean }) {
+  const t = useMessages(transcriptMessages);
+  const tCommon = useMessages(commonMessages);
   const [open, setOpen] = useState(false);
   return (
-    <div className="text-[13px] text-dim">
+    <div className="text-ui-13 text-dim">
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
         className="-ml-1 flex h-6 items-center gap-1 rounded-md px-1 hover:text-fg"
       >
-        <span className={live ? "shimmer" : ""}>{live ? "Thinking…" : "Thought"}</span>
+        <span className={live ? "shimmer" : ""}>{live ? tCommon("thinking") : t("thought")}</span>
         <ChevronRightIcon
           className={`h-3 w-3 text-faint transition-transform ${open ? "rotate-90" : ""}`}
         />
@@ -298,22 +317,23 @@ function Reasoning({ text, live }: { text: string; live: boolean }) {
  * model knows of everything above it is the summary from here on.
  */
 function Compaction({ part }: { part: CompactionPart }) {
+  const t = useMessages(transcriptMessages);
   const [open, setOpen] = useState(false);
   const { tokensBefore: before, tokensAfter: after } = part;
   const sizes =
     before !== undefined && after !== undefined
-      ? `${formatTokens(before)} → ${formatTokens(after)} tokens`
+      ? t("tokensFromTo", { before: formatTokens(before), after: formatTokens(after) })
       : before !== undefined
-        ? `from ${formatTokens(before)} tokens`
+        ? t("tokensFrom", { before: formatTokens(before) })
         : after !== undefined
-          ? `to ${formatTokens(after)} tokens`
+          ? t("tokensTo", { after: formatTokens(after) })
           : null;
   const label =
     part.status === "running"
-      ? "Summarizing the conversation…"
+      ? t("summarizing")
       : part.status === "failed"
-        ? "The conversation could not be summarized"
-        : "Conversation summarized";
+        ? t("summarizeFailed")
+        : t("summarized");
   const summary = part.status === "done" ? part.summary?.trim() : undefined;
   const text = (
     <>
@@ -322,7 +342,7 @@ function Compaction({ part }: { part: CompactionPart }) {
     </>
   );
   return (
-    <div className="text-[12px] text-dim">
+    <div className="text-ui-12 text-dim">
       <div className="flex items-center gap-3">
         <span className="h-px flex-1 bg-line" />
         {summary ? (
@@ -348,7 +368,7 @@ function Compaction({ part }: { part: CompactionPart }) {
         <p className="mt-1 text-center text-faint">{part.note}</p>
       ) : null}
       {open && summary ? (
-        <p className="mt-1.5 border-l-2 border-line pl-3 text-[13px] leading-relaxed whitespace-pre-wrap">
+        <p className="mt-1.5 border-l-2 border-line pl-3 text-ui-13 leading-relaxed whitespace-pre-wrap">
           {summary}
         </p>
       ) : null}
@@ -358,9 +378,10 @@ function Compaction({ part }: { part: CompactionPart }) {
 
 /** A run of tool calls. With `fold`, a finished run is one line that opens the list. */
 function ToolGroup({ parts, fold }: { parts: ToolPart[]; fold: boolean }) {
+  const t = useMessages(transcriptMessages);
   const [open, setOpen] = useState(false);
   const listClass =
-    "divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised text-[13px]";
+    "divide-y divide-line overflow-hidden rounded-xl border border-line bg-raised text-ui-13";
   if (!fold) {
     return (
       <div className={listClass}>
@@ -379,8 +400,8 @@ function ToolGroup({ parts, fold }: { parts: ToolPart[]; fold: boolean }) {
         className="flex h-9 w-full items-center gap-2.5 px-3 text-left hover:bg-hover/60"
       >
         <CheckIcon className="h-3.5 w-3.5 text-emerald-500" />
-        <span className="min-w-0 flex-1 truncate text-[12px] text-dim">
-          {parts.length} {parts.length === 1 ? "tool call" : "tool calls"}
+        <span className="min-w-0 flex-1 truncate text-ui-12 text-dim">
+          {t.plural("toolCalls", parts.length)}
         </span>
         <ChevronRightIcon
           className={`h-3.5 w-3.5 text-faint transition-transform ${open ? "rotate-90" : ""}`}
@@ -433,6 +454,7 @@ function loadAttachment(threadId: string, imageId: string): Promise<string | nul
 
 /** One attached image; click to see it larger. */
 function AttachedImage({ threadId, image }: { threadId: string; image: ImageAttachment }) {
+  const t = useMessages(transcriptMessages);
   const [url, setUrl] = useState<string | null | undefined>(undefined);
   const [zoomed, setZoomed] = useState(false);
   const zoom = usePresence(zoomed);
@@ -449,10 +471,10 @@ function AttachedImage({ threadId, image }: { threadId: string; image: ImageAtta
   if (!url) {
     return (
       <span
-        className="flex h-24 w-24 items-center justify-center rounded-xl border border-line bg-raised px-2 text-center text-[11px] text-faint"
+        className="flex h-24 w-24 items-center justify-center rounded-xl border border-line bg-raised px-2 text-center text-ui-11 text-faint"
         data-tooltip={image.name}
       >
-        {url === null ? "Image not found" : ""}
+        {url === null ? t("imageNotFound") : ""}
       </span>
     );
   }
@@ -460,7 +482,7 @@ function AttachedImage({ threadId, image }: { threadId: string; image: ImageAtta
     <>
       <button
         type="button"
-        aria-label={`View ${image.name}`}
+        aria-label={t("viewImage", { name: image.name })}
         data-tooltip={image.name}
         onClick={() => setZoomed(true)}
         className="overflow-hidden rounded-xl border border-line"
@@ -513,11 +535,11 @@ function RunStatus({ message }: { message: AssistantMessage }) {
     return () => clearInterval(timer);
   }, []);
   return (
-    <div role="status" className="flex items-center gap-2 self-start text-[13px]">
+    <div role="status" className="flex items-center gap-2 self-start text-ui-13">
       <SpinnerIcon className="h-3.5 w-3.5 text-accent" />
       <span className="shimmer">{runActivity(message)}</span>
       {/* Not read out each second. */}
-      <span aria-hidden="true" className="text-[12px] text-faint tabular-nums">
+      <span aria-hidden="true" className="text-ui-12 text-faint tabular-nums">
         {formatElapsed(now - message.createdAt)}
       </span>
     </div>
@@ -532,6 +554,23 @@ function AssistantBlock({ threadId, message }: { threadId: string; message: Assi
   const providerLabel = useProviderLabel();
   const { before, after } = message.checkpoint ?? {};
   const changedFiles = git.turnChanges !== false && Boolean(before && after && before !== after);
+  const t = useMessages(transcriptMessages);
+  const tDiff = useMessages(diffMessages);
+  // The line under a finished reply: who wrote it and, where shown, what it used.
+  const facts = [
+    ...(message.status === "cancelled" ? [t("stopped")] : []),
+    providerLabel(message.provider, message.providerLabel),
+    message.model,
+    ...(settings.showUsage && message.usage?.inputTokens !== undefined
+      ? [t("tokensIn", { tokens: formatTokens(message.usage.inputTokens) })]
+      : []),
+    ...(settings.showUsage && message.usage?.outputTokens !== undefined
+      ? [t("tokensOut", { tokens: formatTokens(message.usage.outputTokens) })]
+      : []),
+    ...(settings.showUsage && message.usage?.costUsd !== undefined
+      ? [`$${message.usage.costUsd.toFixed(4)}`]
+      : []),
+  ];
   return (
     <div className="flex flex-col gap-3">
       {groupParts(message.parts).map((block) => {
@@ -561,7 +600,7 @@ function AssistantBlock({ threadId, message }: { threadId: string; message: Assi
                 </div>
               ) : null}
               {block.part.text ? (
-                <div className="max-w-[80%] rounded-2xl rounded-br-md border border-line bg-raised px-4 py-2.5 leading-relaxed whitespace-pre-wrap">
+                <div className="chat-text max-w-[80%] rounded-2xl rounded-br-md border border-line bg-raised px-4 py-2.5 leading-relaxed whitespace-pre-wrap">
                   {block.part.text}
                 </div>
               ) : null}
@@ -576,7 +615,7 @@ function AssistantBlock({ threadId, message }: { threadId: string; message: Assi
           return null;
         }
         return block.part.type === "text" ? (
-          <div key={block.index} className="markdown">
+          <div key={block.index} className="markdown chat-text">
             <Markdown remarkPlugins={MARKDOWN_PLUGINS} components={MARKDOWN_COMPONENTS}>
               {block.part.text}
             </Markdown>
@@ -591,45 +630,39 @@ function AssistantBlock({ threadId, message }: { threadId: string; message: Assi
       })}
       {live ? <RunStatus message={message} /> : null}
       {message.status === "failed" ? (
-        <div className="flex gap-2.5 rounded-xl border border-red-500/30 bg-red-500/8 px-3.5 py-2.5 text-[13px] text-red-600 dark:text-red-400">
+        <div className="flex gap-2.5 rounded-xl border border-red-500/30 bg-red-500/8 px-3.5 py-2.5 text-ui-13 text-red-600 dark:text-red-400">
           <AlertIcon className="mt-0.5 h-4 w-4" />
-          <span className="min-w-0 whitespace-pre-wrap">{message.error ?? "The run failed."}</span>
+          <span className="min-w-0 whitespace-pre-wrap">{message.error ?? t("runFailed")}</span>
         </div>
       ) : null}
       {!live ? (
         <div className="flex items-center gap-1.5">
           {replyText(message) ? (
-            <CopyButton label="Copy reply" getText={() => replyText(message)} className="-ml-1" />
+            <CopyButton
+              label={t("copyReply")}
+              getText={() => replyText(message)}
+              className="-ml-1"
+            />
           ) : null}
           <span
-            className="text-[11px] text-faint"
+            className="text-ui-11 text-faint"
             data-tooltip={
               message.usage?.inputTokens === undefined || !settings.showUsage
                 ? undefined
-                : "Token counts are for the turn's last model call."
+                : t("usageHint")
             }
           >
-            {message.status === "cancelled" ? "Stopped · " : ""}
-            {providerLabel(message.provider, message.providerLabel)} · {message.model}
-            {settings.showUsage && message.usage?.inputTokens !== undefined
-              ? ` · ${formatTokens(message.usage.inputTokens)} in`
-              : ""}
-            {settings.showUsage && message.usage?.outputTokens !== undefined
-              ? ` · ${formatTokens(message.usage.outputTokens)} out`
-              : ""}
-            {settings.showUsage && message.usage?.costUsd !== undefined
-              ? ` · $${message.usage.costUsd.toFixed(4)}`
-              : ""}
+            {facts.join(" · ")}
           </span>
           {changedFiles ? (
             <button
               type="button"
               onClick={() => git.showTurn(message.id)}
-              data-tooltip="Show what this turn changed"
-              className="flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-dim hover:bg-hover hover:text-fg"
+              data-tooltip={t("showTurnChanges")}
+              className="flex h-6 items-center gap-1 rounded-md px-1.5 text-ui-11 text-dim hover:bg-hover hover:text-fg"
             >
               <DiffIcon className="h-3 w-3" />
-              Changes
+              {tDiff("panel")}
             </button>
           ) : null}
         </div>
@@ -648,6 +681,7 @@ export function MessageList({
   /** Rewind the thread to a user message. Left out while a run is in progress. */
   onRewind?: (messageId: string) => void;
 }) {
+  const t = useMessages(transcriptMessages);
   const endRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
   const [atBottom, setAtBottom] = useState(true);
@@ -686,8 +720,8 @@ export function MessageList({
                     {onRewind ? (
                       <button
                         type="button"
-                        aria-label="Rewind to this message"
-                        data-tooltip="Rewind to this message…"
+                        aria-label={t("rewindTo")}
+                        data-tooltip={t("rewindToHint")}
                         onClick={() => onRewind(message.id)}
                         className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-faint opacity-0 group-focus-within/user:opacity-100 group-hover/user:opacity-100 hover:bg-hover hover:text-fg"
                       >
@@ -696,7 +730,7 @@ export function MessageList({
                     ) : null}
                     {message.text ? (
                       <CopyButton
-                        label="Copy message"
+                        label={t("copyMessage")}
                         getText={() => message.text}
                         className="opacity-0 group-focus-within/user:opacity-100 group-hover/user:opacity-100"
                       />
@@ -719,8 +753,8 @@ export function MessageList({
       {atBottom ? null : (
         <button
           type="button"
-          aria-label="Scroll to the latest message"
-          data-tooltip="Scroll to bottom"
+          aria-label={t("scrollToLatest")}
+          data-tooltip={t("scrollToBottom")}
           onClick={() => {
             stickRef.current = true;
             endRef.current?.scrollIntoView({ block: "end", behavior: "smooth" });

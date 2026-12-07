@@ -176,7 +176,7 @@ export function ContextMenuProvider({ children }: { children: ReactNode }) {
             // Not shown until it is placed, so it never jumps in from an edge.
             visibility: position || closing ? "visible" : "hidden",
           }}
-          className={`${closing ? "pop-out" : "pop-in"} no-drag shadow-pop fixed z-[60] flex min-w-44 origin-top-left flex-col rounded-xl border border-line bg-canvas p-1 text-[13px] outline-none`}
+          className={`${closing ? "pop-out" : "pop-in"} no-drag shadow-pop fixed z-[60] flex min-w-44 origin-top-left flex-col rounded-xl border border-line bg-canvas p-1 text-ui-13 outline-none`}
         >
           {items.map((item, index) => (
             <div key={`${index}:${item.label}`} className="flex flex-col">

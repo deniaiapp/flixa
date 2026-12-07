@@ -1,5 +1,14 @@
 import { useContext, useEffect, useMemo, useState } from "react";
-import type { DiffResult, DiffSource, Thread } from "../../shared/types";
+import {
+  MAX_PULL_REQUEST_BODY,
+  MAX_PULL_REQUEST_TITLE,
+  type DiffResult,
+  type DiffSource,
+  type Thread,
+} from "../../shared/types";
+import type { Translator } from "../lib/i18n";
+import { useMessages } from "../lib/i18n";
+import { diffMessages } from "../messages/diff";
 import { api, describeError } from "../lib/api";
 import { diffTotals, parseDiff, type DiffFile } from "../lib/diff";
 import { GitContext } from "./GitControls";
@@ -29,7 +38,7 @@ const STATUS_MARK: Record<DiffFile["status"], { letter: string; className: strin
 
 function Counts({ additions, deletions }: { additions: number; deletions: number }) {
   return (
-    <span className="shrink-0 font-mono text-[11px] tabular-nums">
+    <span className="shrink-0 font-mono text-ui-11 tabular-nums">
       <span className="text-emerald-500">+{additions}</span>{" "}
       <span className="text-red-500">−{deletions}</span>
     </span>
@@ -41,6 +50,7 @@ function lineCount(file: DiffFile): number {
 }
 
 function FileDiff({ file }: { file: DiffFile }) {
+  const t = useMessages(diffMessages);
   const [open, setOpen] = useState(() => lineCount(file) <= AUTO_COLLAPSE_LINES);
   const mark = STATUS_MARK[file.status];
   return (
@@ -55,24 +65,24 @@ function FileDiff({ file }: { file: DiffFile }) {
         <ChevronRightIcon
           className={`h-3.5 w-3.5 text-faint transition-transform ${open ? "rotate-90" : ""}`}
         />
-        <span className={`w-3 shrink-0 text-center font-mono text-[11px] ${mark.className}`}>
+        <span className={`w-3 shrink-0 text-center font-mono text-ui-11 ${mark.className}`}>
           {mark.letter}
         </span>
         {/* Truncated at the start, so the file name stays visible. */}
-        <span className="min-w-0 flex-1 truncate font-mono text-[12px] [direction:rtl] text-left">
+        <span className="min-w-0 flex-1 truncate font-mono text-ui-12 [direction:rtl] text-left">
           <bdi>{file.path}</bdi>
         </span>
         <Counts additions={file.additions} deletions={file.deletions} />
       </button>
       {open ? (
         file.binary ? (
-          <p className="border-t border-line px-3 py-2 text-[12px] text-faint">Binary file.</p>
+          <p className="border-t border-line px-3 py-2 text-ui-12 text-faint">{t("binaryFile")}</p>
         ) : file.hunks.length === 0 ? (
-          <p className="border-t border-line px-3 py-2 text-[12px] text-faint">
-            {file.status === "renamed" ? "Renamed without changes." : "No text changes."}
+          <p className="border-t border-line px-3 py-2 text-ui-12 text-faint">
+            {file.status === "renamed" ? t("renamedUnchanged") : t("noTextChanges")}
           </p>
         ) : (
-          <div className="overflow-x-auto border-t border-line bg-canvas font-mono text-[12px] leading-[1.55]">
+          <div className="code-text overflow-x-auto border-t border-line bg-canvas font-mono leading-[1.55]">
             <table className="w-max min-w-full border-collapse">
               <tbody>
                 {file.hunks.map((_hunk, hunkIndex) => (
@@ -95,7 +105,7 @@ function HunkRows({ file, hunkIndex }: { file: DiffFile; hunkIndex: number }) {
   return (
     <>
       <tr className="bg-raised text-faint">
-        <td colSpan={3} className="truncate px-3 py-0.5 text-[11px]">
+        <td colSpan={3} className="truncate px-3 py-0.5 text-ui-11">
           {hunk.header}
         </td>
       </tr>
@@ -129,7 +139,10 @@ function HunkRows({ file, hunkIndex }: { file: DiffFile; hunkIndex: number }) {
 }
 
 /** Turns of the thread that changed files, newest first, as picker options. */
-function turnOptions(thread: Thread | null): PickerOption<string>[] {
+function turnOptions(
+  thread: Thread | null,
+  t: Translator<keyof typeof diffMessages.en>,
+): PickerOption<string>[] {
   if (!thread) {
     return [];
   }
@@ -146,9 +159,9 @@ function turnOptions(thread: Thread | null): PickerOption<string>[] {
     if (before && after && before !== after) {
       options.push({
         value: message.id,
-        label: `Turn ${turn}`,
+        label: t("turn", { number: turn }),
         description: prompt.split("\n")[0]?.slice(0, 80),
-        group: "This thread",
+        group: t("groupThread"),
       });
     }
   }
@@ -179,11 +192,20 @@ export function DiffPanel(props: DiffPanelProps) {
   const { projectId, thread, source } = props;
   const listed = props.pullRequestsListed;
   const git = useContext(GitContext);
+  const t = useMessages(diffMessages);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [newBranch, setNewBranch] = useState<string | null>(null);
+  /** The pull request being written, until it is created or the form is closed. */
+  const [pullRequest, setPullRequest] = useState<{
+    title: string;
+    body: string;
+    base: string;
+    draft: boolean;
+  } | null>(null);
+  const threadId = git.threadId;
 
   const sourceValue =
     source.kind === "turn"
@@ -191,7 +213,7 @@ export function DiffPanel(props: DiffPanelProps) {
       : source.kind === "pr"
         ? `pr:${source.number}`
         : UNCOMMITTED;
-  const key = `${projectId}:${sourceValue}`;
+  const key = `${projectId}:${threadId ?? ""}:${sourceValue}`;
   const sourceJson = JSON.stringify(source);
 
   useEffect(() => {
@@ -200,7 +222,7 @@ export function DiffPanel(props: DiffPanelProps) {
       return;
     }
     let cancelled = false;
-    api.gitDiff(projectId, JSON.parse(sourceJson) as DiffSource).then(
+    api.gitDiff(projectId, JSON.parse(sourceJson) as DiffSource, threadId).then(
       (result) => {
         if (!cancelled) setLoaded({ key, result });
       },
@@ -211,7 +233,7 @@ export function DiffPanel(props: DiffPanelProps) {
     return () => {
       cancelled = true;
     };
-  }, [projectId, key, sourceJson, props.version, listed]);
+  }, [projectId, threadId, key, sourceJson, props.version, listed]);
 
   // Keep showing the previous diff of the same source while it reloads.
   const current = loaded?.key === key ? loaded : null;
@@ -219,10 +241,16 @@ export function DiffPanel(props: DiffPanelProps) {
   const files = useMemo(() => parseDiff(diffText), [diffText]);
   const totals = diffTotals(files);
   const options: PickerOption<string>[] = [
-    { value: UNCOMMITTED, label: "Uncommitted changes", group: "Project" },
-    ...turnOptions(thread),
+    { value: UNCOMMITTED, label: t("uncommitted"), group: t("groupProject") },
+    ...turnOptions(thread, t),
     ...(source.kind === "pr"
-      ? [{ value: sourceValue, label: `Pull request #${source.number}`, group: "GitHub" }]
+      ? [
+          {
+            value: sourceValue,
+            label: t("pullRequestNumber", { number: source.number }),
+            group: t("groupGitHub"),
+          },
+        ]
       : []),
   ];
 
@@ -242,9 +270,9 @@ export function DiffPanel(props: DiffPanelProps) {
 
   const commit = () =>
     run(async () => {
-      const summary = await api.gitCommit(projectId, message);
+      const summary = await api.gitCommit(projectId, message, threadId);
       setMessage("");
-      return `Committed ${summary}`;
+      return t("committed", { summary });
     });
 
   const createBranch = () =>
@@ -253,23 +281,58 @@ export function DiffPanel(props: DiffPanelProps) {
       if (!name) {
         return;
       }
-      await api.gitCheckout(projectId, name, true);
+      await api.gitCheckout(projectId, name, true, threadId);
       setNewBranch(null);
-      return `Switched to new branch ${name}`;
+      return t("switchedToNewBranch", { name });
+    });
+
+  const branch = git.status?.branch ?? null;
+  const uncommitted = git.status?.files.length ?? 0;
+  const openPullRequestForm = () =>
+    setPullRequest((open) =>
+      open
+        ? null
+        : {
+            title: thread?.title ?? "",
+            body: "",
+            // A thread's worktree began on the branch the project was on: merge back there.
+            base: thread?.worktree?.baseBranch ?? "",
+            draft: false,
+          },
+    );
+  const createPullRequest = () =>
+    run(async () => {
+      if (!pullRequest) {
+        return;
+      }
+      const base = pullRequest.base.trim();
+      const created = await api.createPullRequest(
+        projectId,
+        {
+          title: pullRequest.title,
+          body: pullRequest.body,
+          draft: pullRequest.draft,
+          ...(base ? { base } : {}),
+        },
+        threadId,
+      );
+      setPullRequest(null);
+      // Show it: its checks and its conversation are read from GitHub from here on.
+      props.onSourceChange({ kind: "pr", number: created.number });
     });
 
   return (
     <aside
-      aria-label="Changes"
-      className="flex h-full w-[42%] max-w-[760px] min-w-[340px] shrink-0 flex-col border-l border-line bg-canvas"
+      aria-label={t("panel")}
+      className="diff-panel flex h-full w-[42%] max-w-[760px] min-w-[340px] shrink-0 flex-col border-l border-line bg-canvas"
     >
       <header className="drag-region titlebar-inset flex h-11 shrink-0 items-center gap-1.5 border-b border-line pl-2">
         <div className="no-drag flex min-w-0 flex-1 items-center gap-2">
           {listed ? (
-            <span className="px-1.5 text-[13px] font-medium">Pull requests</span>
+            <span className="px-1.5 text-ui-13 font-medium">{t("pullRequests")}</span>
           ) : (
             <Picker
-              label="Changes shown"
+              label={t("changesShown")}
               value={sourceValue}
               options={options}
               onChange={(value) => {
@@ -285,28 +348,26 @@ export function DiffPanel(props: DiffPanelProps) {
             />
           )}
           {!listed && files.length > 0 ? (
-            <span className="flex min-w-0 items-center gap-2 text-[11.5px] text-faint">
-              <span className="truncate">
-                {files.length} {files.length === 1 ? "file" : "files"}
-              </span>
+            <span className="flex min-w-0 items-center gap-2 text-ui-11.5 text-faint">
+              <span className="truncate">{t.plural("files", files.length)}</span>
               <Counts additions={totals.additions} deletions={totals.deletions} />
             </span>
           ) : null}
         </div>
         <button
           type="button"
-          aria-label={listed ? "Back to the changes" : "Show pull requests"}
+          aria-label={listed ? t("backToChanges") : t("showPullRequests")}
           aria-pressed={listed}
-          data-tooltip={listed ? "Back to the changes" : "Pull requests"}
+          data-tooltip={listed ? t("backToChanges") : t("pullRequests")}
           onClick={() => props.onPullRequestsListedChange(!listed)}
-          className={`${iconButtonClass} ${listed ? "bg-hover text-fg" : ""}`}
+          className={`${iconButtonClass} remote-hidden ${listed ? "bg-hover text-fg" : ""}`}
         >
           <PullRequestIcon />
         </button>
         <button
           type="button"
-          aria-label="Refresh changes"
-          data-tooltip="Refresh"
+          aria-label={t("refreshChanges")}
+          data-tooltip={t("refresh")}
           onClick={git.refresh}
           className={iconButtonClass}
         >
@@ -314,8 +375,8 @@ export function DiffPanel(props: DiffPanelProps) {
         </button>
         <button
           type="button"
-          aria-label="Close changes"
-          data-tooltip="Close"
+          aria-label={t("closeChanges")}
+          data-tooltip={t("close")}
           onClick={props.onClose}
           className={iconButtonClass}
         >
@@ -340,21 +401,21 @@ export function DiffPanel(props: DiffPanelProps) {
           <PullRequestView projectId={projectId} number={source.number} version={props.version} />
         ) : null}
         {listed ? null : current === null ? (
-          <div className="flex items-center gap-2 p-2 text-[13px] text-faint">
-            <SpinnerIcon className="h-3.5 w-3.5" /> Reading changes…
+          <div className="flex items-center gap-2 p-2 text-ui-13 text-faint">
+            <SpinnerIcon className="h-3.5 w-3.5" /> {t("reading")}
           </div>
         ) : "error" in current ? (
-          <div className="flex gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/8 px-3 py-2.5 text-[13px]">
+          <div className="flex gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/8 px-3 py-2.5 text-ui-13">
             <AlertIcon className="mt-0.5 h-4 w-4 text-amber-500" />
             <span className="min-w-0 whitespace-pre-wrap">{current.error}</span>
           </div>
         ) : files.length === 0 ? (
-          <p className="p-2 text-[13px] text-faint">
+          <p className="p-2 text-ui-13 text-faint">
             {source.kind === "turn"
-              ? "This turn changed no files."
+              ? t("turnNoFiles")
               : source.kind === "pr"
-                ? "This pull request changes no files."
-                : "No uncommitted changes."}
+                ? t("pullRequestNoFiles")
+                : t("noUncommitted")}
           </p>
         ) : (
           <div className="flex flex-col gap-2.5">
@@ -362,17 +423,82 @@ export function DiffPanel(props: DiffPanelProps) {
               <FileDiff key={`${key}:${file.path}`} file={file} />
             ))}
             {current.result.truncated ? (
-              <p className="px-1 text-[12px] text-faint">
-                The diff is too long to show in full; the rest was left out.
-              </p>
+              <p className="px-1 text-ui-12 text-faint">{t("truncated")}</p>
             ) : null}
           </div>
         )}
       </div>
 
       {source.kind === "uncommitted" && !listed ? (
-        <footer className="flex shrink-0 flex-col gap-2 border-t border-line p-3">
-          {notice ? <p className="truncate text-[12px] text-dim">{notice}</p> : null}
+        <footer className="remote-hidden flex shrink-0 flex-col gap-2 border-t border-line p-3">
+          {notice ? <p className="truncate text-ui-12 text-dim">{notice}</p> : null}
+          {pullRequest === null ? null : (
+            <form
+              aria-label={t("newPullRequest")}
+              className="flex flex-col gap-2 rounded-xl border border-line bg-raised p-2.5"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void createPullRequest();
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") setPullRequest(null);
+              }}
+            >
+              <p className="text-ui-12 leading-relaxed text-dim">
+                {t.rich("pushes", {
+                  branch: <span className="font-mono text-fg">{branch ?? t("theBranch")}</span>,
+                })}
+                {uncommitted > 0 ? ` ${t.plural("notIncluded", uncommitted)}` : ""}
+              </p>
+              <input
+                autoFocus
+                value={pullRequest.title}
+                maxLength={MAX_PULL_REQUEST_TITLE}
+                onChange={(event) => setPullRequest({ ...pullRequest, title: event.target.value })}
+                placeholder={t("title")}
+                aria-label={t("pullRequestTitle")}
+                className="h-8 min-w-0 rounded-lg border border-line bg-canvas px-2.5 text-ui-13 placeholder:text-faint focus:border-line-strong"
+              />
+              <textarea
+                value={pullRequest.body}
+                maxLength={MAX_PULL_REQUEST_BODY}
+                onChange={(event) => setPullRequest({ ...pullRequest, body: event.target.value })}
+                placeholder={t("description")}
+                aria-label={t("pullRequestDescription")}
+                rows={4}
+                className="min-w-0 resize-y rounded-lg border border-line bg-canvas px-2.5 py-1.5 text-ui-13 leading-relaxed placeholder:text-faint focus:border-line-strong"
+              />
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  value={pullRequest.base}
+                  onChange={(event) => setPullRequest({ ...pullRequest, base: event.target.value })}
+                  placeholder={t("basePlaceholder")}
+                  aria-label={t("baseLabel")}
+                  data-tooltip={t("baseHint")}
+                  className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-canvas px-2.5 font-mono text-ui-12 placeholder:font-sans placeholder:text-faint focus:border-line-strong"
+                />
+                <label className="flex shrink-0 items-center gap-1.5 text-ui-12 text-dim">
+                  <input
+                    type="checkbox"
+                    checked={pullRequest.draft}
+                    onChange={(event) =>
+                      setPullRequest({ ...pullRequest, draft: event.target.checked })
+                    }
+                    className="h-4 w-4 accent-(--color-accent)"
+                  />
+                  {t("draft")}
+                </label>
+                <button
+                  type="submit"
+                  disabled={busy || !pullRequest.title.trim()}
+                  className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-accent px-3 text-ui-12 font-medium text-white hover:bg-accent-strong disabled:bg-hover disabled:text-faint"
+                >
+                  {busy ? <SpinnerIcon className="h-3.5 w-3.5" /> : null}
+                  {t("pushAndCreate")}
+                </button>
+              </div>
+            </form>
+          )}
           {newBranch === null ? null : (
             <form
               className="flex gap-2"
@@ -388,16 +514,16 @@ export function DiffPanel(props: DiffPanelProps) {
                 onKeyDown={(event) => {
                   if (event.key === "Escape") setNewBranch(null);
                 }}
-                placeholder="new-branch-name"
-                aria-label="New branch name"
-                className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-raised px-2.5 font-mono text-[12px] placeholder:text-faint focus:border-line-strong"
+                placeholder={t("newBranchPlaceholder")}
+                aria-label={t("newBranchName")}
+                className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-raised px-2.5 font-mono text-ui-12 placeholder:text-faint focus:border-line-strong"
               />
               <button
                 type="submit"
                 disabled={busy || !newBranch.trim()}
-                className="h-8 shrink-0 rounded-lg border border-line-strong px-3 text-[12px] hover:bg-hover disabled:opacity-50"
+                className="h-8 shrink-0 rounded-lg border border-line-strong px-3 text-ui-12 hover:bg-hover disabled:opacity-50"
               >
-                Create branch
+                {t("createBranch")}
               </button>
             </form>
           )}
@@ -410,9 +536,9 @@ export function DiffPanel(props: DiffPanelProps) {
           >
             <button
               type="button"
-              aria-label="New branch"
+              aria-label={t("newBranch")}
               aria-pressed={newBranch !== null}
-              data-tooltip="Create a branch from here"
+              data-tooltip={t("createBranchFromHere")}
               onClick={() => setNewBranch((value) => (value === null ? "" : null))}
               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-line text-dim hover:bg-hover hover:text-fg"
             >
@@ -422,18 +548,33 @@ export function DiffPanel(props: DiffPanelProps) {
               value={message}
               onChange={(event) => setMessage(event.target.value)}
               placeholder={
-                git.status?.branch ? `Commit message (${git.status.branch})` : "Commit message"
+                git.status?.branch
+                  ? t("commitMessageOn", { branch: git.status.branch })
+                  : t("commitMessage")
               }
-              aria-label="Commit message"
-              className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-raised px-2.5 text-[13px] placeholder:text-faint focus:border-line-strong"
+              aria-label={t("commitMessage")}
+              className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-raised px-2.5 text-ui-13 placeholder:text-faint focus:border-line-strong"
             />
             <button
               type="submit"
               disabled={busy || files.length === 0 || !message.trim()}
-              data-tooltip="Stage every change and commit"
-              className="h-8 shrink-0 rounded-lg bg-accent px-3 text-[12px] font-medium text-white hover:bg-accent-strong disabled:bg-hover disabled:text-faint"
+              data-tooltip={t("commitAllHint")}
+              className="h-8 shrink-0 rounded-lg bg-accent px-3 text-ui-12 font-medium text-white hover:bg-accent-strong disabled:bg-hover disabled:text-faint"
             >
-              Commit all
+              {t("commitAll")}
+            </button>
+            <button
+              type="button"
+              aria-label={t("createPullRequest")}
+              aria-pressed={pullRequest !== null}
+              disabled={!branch}
+              data-tooltip={branch ? t("createPullRequestHint") : t("createPullRequestNoBranch")}
+              onClick={openPullRequestForm}
+              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-line hover:bg-hover hover:text-fg disabled:opacity-50 ${
+                pullRequest !== null ? "bg-hover text-fg" : "text-dim"
+              }`}
+            >
+              <PullRequestIcon className="h-3.5 w-3.5" />
             </button>
           </form>
         </footer>

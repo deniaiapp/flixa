@@ -1,3 +1,5 @@
+import { tm } from "../messages";
+import { approvalKey } from "./approval-key";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -27,7 +29,7 @@ import type {
   ProviderStatus,
 } from "../../shared/types";
 import type { RunImage } from "../attachments";
-import { mergeEnv } from "../executables";
+import { AGENT_PRIVACY_ENV, mergeEnv } from "../executables";
 import { buildAgentInstructions } from "../prompts";
 import { FLIXA_APPROVAL_MODES } from "./approval";
 import {
@@ -67,6 +69,7 @@ const LIGHT_MODEL = "haiku";
  * `claudeCodeEnv` for what the user's opt-in changes.
  */
 export const CLAUDE_CODE_PRIVACY_ENV: Readonly<Record<string, string>> = {
+  ...AGENT_PRIVACY_ENV,
   DISABLE_TELEMETRY: "1",
   DISABLE_ERROR_REPORTING: "1",
   DISABLE_BUG_COMMAND: "1",
@@ -74,7 +77,11 @@ export const CLAUDE_CODE_PRIVACY_ENV: Readonly<Record<string, string>> = {
 };
 
 /** The switches the "Allow Claude Code telemetry" setting leaves out. Error reporting stays off. */
-const TELEMETRY_SWITCHES = ["DISABLE_TELEMETRY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"];
+const TELEMETRY_SWITCHES = [
+  ...Object.keys(AGENT_PRIVACY_ENV),
+  "DISABLE_TELEMETRY",
+  "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+];
 
 /** The environment of a Claude Code process this app starts. */
 export function claudeCodeEnv(
@@ -440,15 +447,19 @@ export class ClaudeCodeProvider implements Provider {
   async status(): Promise<ProviderStatus> {
     const configured = (await this.configuredPath()).trim();
     if (configured && !existsSync(configured)) {
-      return { state: "unavailable", detail: `Claude Code was not found at ${configured}.` };
+      return { state: "unavailable", detail: tm("claudeNotFoundAt", { path: configured }) };
     }
     const path = await this.findExecutable();
     if (!path) {
-      return { state: "unavailable", detail: CLAUDE_NOT_FOUND, install: claudeInstaller().shown };
+      return {
+        state: "unavailable",
+        detail: tm("claudeNotFound"),
+        install: claudeInstaller().shown,
+      };
     }
     return {
       state: "ready",
-      detail: `Using ${path}. If you have not signed in, run "claude" in a terminal and use /login.`,
+      detail: tm("claudeReady", { path }),
     };
   }
 
@@ -794,8 +805,8 @@ export class ClaudeCodeProvider implements Provider {
                       ? {
                           signal: turn.context.signal,
                           emit: (event) => turn.context.emit(event),
-                          requestApproval: (callId, note) =>
-                            turn.context.requestApproval(callId, note),
+                          requestApproval: (callId, note, key) =>
+                            turn.context.requestApproval(callId, note, key),
                           denied: (callId) => turn.deniedCalls.add(callId),
                         }
                       : null;
@@ -843,7 +854,11 @@ export class ClaudeCodeProvider implements Provider {
           });
           const note =
             options.title ?? options.decisionReason ?? `${toolName} needs your approval.`;
-          const approved = await turn.context.requestApproval(options.toolUseID, note);
+          const approved = await turn.context.requestApproval(
+            options.toolUseID,
+            note,
+            approvalKey(toolName, input),
+          );
           if (!approved) {
             turn.deniedCalls.add(options.toolUseID);
           }
