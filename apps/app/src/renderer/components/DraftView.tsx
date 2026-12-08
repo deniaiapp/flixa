@@ -15,15 +15,14 @@ import { IS_REMOTE } from "../lib/platform";
 import { useSlashCommands } from "../lib/slash-commands";
 import { draftMessages } from "../messages/draft";
 import { Composer } from "./Composer";
-import { ApprovalSelect, ProviderModelPicker, useModels } from "./Controls";
-import { EffortSelect } from "./EffortSelect";
+import { useModels } from "./Controls";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { useContextMenu } from "./ContextMenu";
-import { AlertIcon, BranchIcon, FolderIcon, PlusIcon, XIcon } from "./Icons";
+import { AlertIcon, FolderIcon, PlusIcon, XIcon } from "./Icons";
 import { GitContext, GitControls } from "./GitControls";
 import { InstallAgent } from "./InstallAgent";
 import { OpenInMenu } from "./OpenInMenu";
-import { Picker } from "./Picker";
+import { RunSettings } from "./RunSettings";
 import { TerminalButton } from "./TerminalPanel";
 import { TopBar } from "./TopBar";
 import { AgentUsageMeter, UsageMeter, useAgentUsage, useFlixaUsage } from "./UsageMeter";
@@ -42,18 +41,6 @@ interface DraftViewProps {
 }
 
 const WORKTREE_KEY = "flixa.draft.worktree";
-
-type DraftMessageKey = keyof typeof draftMessages.en;
-
-/** Where a new thread can work: the keys of each choice's name and of what it means. */
-const WORKSPACE_OPTIONS: ReadonlyArray<{
-  value: "project" | "worktree";
-  label: DraftMessageKey;
-  description: DraftMessageKey;
-}> = [
-  { value: "project", label: "workspaceProject", description: "workspaceProjectDetail" },
-  { value: "worktree", label: "workspaceWorktree", description: "workspaceWorktreeDetail" },
-];
 
 /** The projects whose new threads start in a worktree of their own, as last chosen. */
 function loadWorktreeChoice(projectId: string): boolean {
@@ -204,9 +191,7 @@ export function DraftView({
           <h2 className="text-ui-26 leading-tight font-semibold tracking-tight text-balance">
             {noProject ? t("headingNoProject") : t("headingProject", { project: project.name })}
           </h2>
-          {noProject ? (
-            <span className="max-w-full text-ui-12 text-dim">{t("noProjectFolder")}</span>
-          ) : (
+          {noProject ? null : (
             <ul
               aria-label={t("folders")}
               // A project's folders are changed on the computer, not from a paired device.
@@ -328,7 +313,7 @@ export function DraftView({
             }
           }}
         >
-          <ProviderModelPicker
+          <RunSettings
             providers={providers}
             provider={provider}
             model={model}
@@ -350,11 +335,9 @@ export function DraftView({
                 defaultModels: { ...settings.defaultModels, [nextProvider]: nextModel },
               });
             }}
-          />
-          <EffortSelect
-            model={modelOption}
-            value={shownEffort}
-            onChange={(next) => {
+            modelOption={modelOption}
+            effort={shownEffort}
+            onEffortChange={(next) => {
               setEffort(next);
               const defaultEfforts = { ...settings.defaultEfforts };
               if (next) {
@@ -364,32 +347,29 @@ export function DraftView({
               }
               remember({ defaultEfforts });
             }}
+            approval={
+              IS_REMOTE && !settings.remoteAccess.allowApprovalChanges
+                ? undefined
+                : {
+                    value: approval,
+                    onChange: (next) => {
+                      setApproval(next);
+                      remember({ defaultApproval: next });
+                    },
+                  }
+            }
+            workspace={
+              canWorktree
+                ? {
+                    value: worktree ? "worktree" : "project",
+                    onChange: (next) => {
+                      setWorktreeChosen(next === "worktree");
+                      saveWorktreeChoice(project.id, next === "worktree");
+                    },
+                  }
+                : undefined
+            }
           />
-          {IS_REMOTE && !settings.remoteAccess.allowApprovalChanges ? null : (
-            <ApprovalSelect
-              value={approval}
-              onChange={(next) => {
-                setApproval(next);
-                remember({ defaultApproval: next });
-              }}
-            />
-          )}
-          {canWorktree ? (
-            <Picker
-              label={t("workspace")}
-              icon={<BranchIcon className="h-3.5 w-3.5" />}
-              value={worktree ? "worktree" : "project"}
-              options={WORKSPACE_OPTIONS.map((option) => ({
-                value: option.value,
-                label: t(option.label),
-                description: t(option.description),
-              }))}
-              onChange={(next) => {
-                setWorktreeChosen(next === "worktree");
-                saveWorktreeChoice(project.id, next === "worktree");
-              }}
-            />
-          ) : null}
         </Composer>
       </div>
     </div>

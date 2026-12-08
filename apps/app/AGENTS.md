@@ -102,6 +102,13 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
     The terms: thread スレッド, project プロジェクト, provider プロバイダー, approval 承認,
     worktree ワークツリー, pull request プルリクエスト, run 実行, turn ターン, rewind 巻き戻し,
     settings 設定, sign in サインイン, queue キュー, steer (send now) 今すぐ送信.
+- The message box's settings: `components/RunSettings.tsx` is one button and one menu for
+  the provider and model (`ProviderModelPicker`), with the reasoning effort
+  (`EffortTrack`), the approval mode and, in a new thread, the workspace (project folder
+  or worktree) in the menu's `footer`. Picking a model leaves the menu open unless
+  `Settings.closeModelMenuOnPick`. A thread's worktree, fixed once it is made, is the
+  branch icon in its top bar. Settings keeps the separate `ModelSelect`, `EffortSelect`
+  and `ApprovalSelect`.
 - Tooltips: give a DOM element `data-tooltip="…"`, never `title` (the system's tooltip).
   `TooltipLayer` (`components/Tooltip.tsx`, rendered once in `main.tsx`) shows it on hover
   and on keyboard focus; `\n` starts a new line. An icon-only button still needs its

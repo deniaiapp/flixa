@@ -23,8 +23,7 @@ import { threadMessages } from "../messages/thread";
 import { Composer } from "./Composer";
 import { ContextMeter } from "./ContextMeter";
 import { useContextMenu } from "./ContextMenu";
-import { ApprovalSelect, ProviderModelPicker, useModels } from "./Controls";
-import { EffortSelect } from "./EffortSelect";
+import { useModels } from "./Controls";
 import {
   ChatIcon,
   ArrowUpIcon,
@@ -38,6 +37,7 @@ import {
 import { MessageList } from "./Messages";
 import { GitContext, GitControls } from "./GitControls";
 import { RewindDialog } from "./RewindDialog";
+import { RunSettings } from "./RunSettings";
 import { OpenInMenu } from "./OpenInMenu";
 import { TerminalButton } from "./TerminalPanel";
 import { ProviderLogo } from "./ProviderLogo";
@@ -275,8 +275,12 @@ export function ThreadView({
           ) : null}
         </span>
         {thread.worktree ? (
+          // An icon only: the message box's menu sets where a new thread works, this says
+          // where this one does.
           <span
-            className="flex h-5 shrink-0 items-center gap-1 rounded-md bg-hover px-1.5 text-ui-11 text-dim @max-[34rem]/topbar:hidden"
+            role="img"
+            aria-label={t("worktree")}
+            className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-md border border-line px-[3px] text-dim"
             data-tooltip={
               thread.worktree.baseBranch
                 ? t("worktreeHintFrom", {
@@ -291,7 +295,6 @@ export function ThreadView({
             }
           >
             <BranchIcon className="h-3 w-3" />
-            {t("worktree")}
           </span>
         ) : null}
         <span
@@ -483,7 +486,7 @@ export function ThreadView({
         }}
         onStop={() => void api.stopRun(thread.id).catch(onError)}
       >
-        <ProviderModelPicker
+        <RunSettings
           providers={providers}
           provider={thread.provider}
           model={thread.model}
@@ -514,15 +517,15 @@ export function ThreadView({
               });
             }, onError);
           }}
+          modelOption={modelOption}
+          effort={thread.effort}
+          onEffortChange={(effort) => update({ effort: effort ?? null })}
+          approval={
+            IS_REMOTE && !settings.remoteAccess.allowApprovalChanges
+              ? undefined
+              : { value: thread.approval, onChange: (approval) => update({ approval }) }
+          }
         />
-        <EffortSelect
-          model={modelOption}
-          value={thread.effort}
-          onChange={(effort) => update({ effort: effort ?? null })}
-        />
-        {IS_REMOTE && !settings.remoteAccess.allowApprovalChanges ? null : (
-          <ApprovalSelect value={thread.approval} onChange={(approval) => update({ approval })} />
-        )}
         <ContextMeter context={threadContext(thread, modelOption)} providerKind={providerKind} />
       </Composer>
     </div>

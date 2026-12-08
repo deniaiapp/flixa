@@ -338,6 +338,17 @@ export function ShieldIcon(props: IconProps) {
   );
 }
 
+/** Stacked layers: a model's usage tier. */
+export function TierIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M12 3 3 7.5l9 4.5 9-4.5z" />
+      <path d="m3 12 9 4.5 9-4.5" />
+      <path d="m3 16.5 9 4.5 9-4.5" />
+    </Icon>
+  );
+}
+
 export function KeyboardIcon(props: IconProps) {
   return (
     <Icon {...props}>

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type Ref } from "react";
 import type { ModelOption } from "../../shared/types";
 import { sortEfforts } from "../lib/efforts";
 import { useMessages } from "../lib/i18n";
@@ -74,32 +74,11 @@ export function EffortSelect(props: {
     };
   }, [open]);
 
-  // A provider that names its levels itself (an ACP agent) also gives them in its order.
-  const names = props.model?.effortLabels;
-  const efforts = names
-    ? [...new Set(props.model?.efforts ?? [])]
-    : sortEfforts(props.model?.efforts ?? []);
-  // A level the app has no name for is shown as the provider wrote it.
-  const nameOf = (effort: string) => {
-    const key = EFFORT_LABELS[effort];
-    return names?.[effort] ?? (key ? t(key) : effort.charAt(0).toUpperCase() + effort.slice(1));
-  };
-  if (efforts.length === 0) {
+  const levels = useEffortLevels(props.model, props.value, props.onChange);
+  if (!levels) {
     return null;
   }
-  const defaultEffort = props.model?.defaultEffort;
-  const current = props.value ?? defaultEffort;
-  // -1 while the level in use is unknown (no setting, and the provider names no default).
-  const index = current === undefined ? -1 : efforts.indexOf(current);
-  // No level set and no default known: the provider or model decides, and does not say which.
-  const label = current ? nameOf(current) : t("modelDefault");
-
-  const pick = (position: number) => {
-    const effort = efforts[position];
-    if (effort !== undefined && effort !== current) {
-      props.onChange(effort);
-    }
-  };
+  const { label } = levels;
 
   const toggle = () => {
     const rect = buttonRef.current?.getBoundingClientRect();
@@ -179,48 +158,9 @@ export function EffortSelect(props: {
             <span>{t("smarter")}</span>
           </div>
 
-          <div className="relative mt-1.5 h-9 rounded-xl bg-hover has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent/70">
-            <div className="pointer-events-none absolute inset-1">
-              {index > 0 ? (
-                <div
-                  className="effort-fill absolute inset-y-0 left-0 rounded-lg"
-                  style={{ width: stopOffset(index, efforts.length, "center") }}
-                />
-              ) : null}
-              {efforts.map((effort, position) => (
-                <span
-                  key={effort}
-                  className="absolute top-1/2 h-1 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-fg/35"
-                  style={{ left: stopOffset(position, efforts.length, "center") }}
-                />
-              ))}
-              {index === -1 ? null : (
-                <span
-                  className="absolute inset-y-0 rounded-lg bg-white shadow-[0_1px_3px_rgb(0_0_0/0.35),0_0_0_0.5px_rgb(0_0_0/0.12)] transition-[left] duration-150 ease-out"
-                  style={{ left: stopOffset(index, efforts.length, "left"), width: THUMB }}
-                />
-              )}
-            </div>
-            <input
-              ref={sliderRef}
-              type="range"
-              min={0}
-              max={efforts.length - 1}
-              step={1}
-              value={Math.max(0, index)}
-              disabled={efforts.length < 2}
-              aria-label={t("reasoningEffort")}
-              aria-valuetext={label}
-              onChange={(event) => pick(Number(event.target.value))}
-              // With no level in use the slider rests at 0, so a click there changes nothing.
-              onClick={(event) => {
-                if (index === -1) pick(Number(event.currentTarget.value));
-              }}
-              className="absolute inset-0 m-0 h-full w-full opacity-0"
-            />
-          </div>
+          <EffortTrack levels={levels} inputRef={sliderRef} className="mt-1.5 h-9" />
 
-          {defaultEffort === undefined ? (
+          {levels.defaultEffort === undefined ? (
             // The provider names no default: the level is sent only once picked, and can
             // be handed back to the model.
             <div className="mt-2.5 flex items-center justify-between gap-3 text-ui-11.5 leading-snug text-faint">
@@ -237,6 +177,117 @@ export function EffortSelect(props: {
           ) : null}
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/** The levels a model accepts, the one in use, and how to name and pick one. */
+export interface EffortLevels {
+  efforts: string[];
+  /** The model's own default, when the provider names one. */
+  defaultEffort: string | undefined;
+  /** The level in use: the one set, else the model's default. */
+  current: string | undefined;
+  /** Position of `current` in `efforts`; -1 while the level in use is unknown. */
+  index: number;
+  /** The name of the level in use, or "Model default" when it is unknown. */
+  label: string;
+  nameOf: (effort: string) => string;
+  pick: (position: number) => void;
+}
+
+/**
+ * The reasoning levels of `model`, or null when it has none to choose from. With no level
+ * set, the model's default (`ModelOption.defaultEffort`) is the one in use.
+ */
+export function useEffortLevels(
+  model: ModelOption | undefined,
+  value: string | undefined,
+  onChange: (value: string | undefined) => void,
+): EffortLevels | null {
+  const t = useMessages(modelsMessages);
+  // A provider that names its levels itself (an ACP agent) also gives them in its order.
+  const names = model?.effortLabels;
+  const efforts = names ? [...new Set(model?.efforts ?? [])] : sortEfforts(model?.efforts ?? []);
+  if (efforts.length === 0) {
+    return null;
+  }
+  // A level the app has no name for is shown as the provider wrote it.
+  const nameOf = (effort: string) => {
+    const key = EFFORT_LABELS[effort];
+    return names?.[effort] ?? (key ? t(key) : effort.charAt(0).toUpperCase() + effort.slice(1));
+  };
+  const defaultEffort = model?.defaultEffort;
+  const current = value ?? defaultEffort;
+  const index = current === undefined ? -1 : efforts.indexOf(current);
+  return {
+    efforts,
+    defaultEffort,
+    current,
+    index,
+    // No level set and no default known: the provider or model decides, and does not say which.
+    label: current ? nameOf(current) : t("modelDefault"),
+    nameOf,
+    pick: (position) => {
+      const effort = efforts[position];
+      if (effort !== undefined && effort !== current) {
+        onChange(effort);
+      }
+    },
+  };
+}
+
+/** The slider itself: one stop per level, filled up to the level in use. */
+export function EffortTrack(props: {
+  levels: EffortLevels;
+  /** Height and spacing, e.g. `h-9`. */
+  className: string;
+  inputRef?: Ref<HTMLInputElement>;
+}) {
+  const t = useMessages(modelsMessages);
+  const { efforts, index, label, pick } = props.levels;
+  return (
+    <div
+      className={`relative rounded-xl bg-hover has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent/70 ${props.className}`}
+    >
+      <div className="pointer-events-none absolute inset-1">
+        {index > 0 ? (
+          <div
+            className="effort-fill absolute inset-y-0 left-0 rounded-lg"
+            style={{ width: stopOffset(index, efforts.length, "center") }}
+          />
+        ) : null}
+        {efforts.map((effort, position) => (
+          <span
+            key={effort}
+            className="absolute top-1/2 h-1 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-fg/35"
+            style={{ left: stopOffset(position, efforts.length, "center") }}
+          />
+        ))}
+        {index === -1 ? null : (
+          <span
+            className="absolute inset-y-0 rounded-lg bg-white shadow-[0_1px_3px_rgb(0_0_0/0.35),0_0_0_0.5px_rgb(0_0_0/0.12)] transition-[left] duration-150 ease-out"
+            style={{ left: stopOffset(index, efforts.length, "left"), width: THUMB }}
+          />
+        )}
+      </div>
+      <input
+        ref={props.inputRef}
+        type="range"
+        min={0}
+        max={efforts.length - 1}
+        step={1}
+        value={Math.max(0, index)}
+        disabled={efforts.length < 2}
+        aria-label={t("reasoningEffort")}
+        aria-valuetext={label}
+        onChange={(event) => pick(Number(event.target.value))}
+        // With no level in use the slider rests at 0, so a click there changes nothing.
+        onClick={(event) => {
+          if (index === -1) pick(Number(event.currentTarget.value));
+        }}
+        className="absolute inset-0 m-0 h-full w-full opacity-0"
+      />
     </div>
   );
 }

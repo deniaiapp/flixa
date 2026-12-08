@@ -37,8 +37,6 @@ export const licensesMessages = defineMessages({
     newestVersion: "You have the newest version.",
     versionAvailable: "Version {version} is available.",
     versionAvailableReleased: "Version {version} is available (released {date}).",
-    updateCheckText:
-      "The app never checks by itself. A click asks GitHub for the public list of releases and sends nothing about you. To update, install the new version from the release page.",
 
     installerFailed: "The installer failed.",
     installerHint:
@@ -79,8 +77,6 @@ export const licensesMessages = defineMessages({
     newestVersion: "最新バージョンです。",
     versionAvailable: "バージョン {version} が利用できます。",
     versionAvailableReleased: "バージョン {version} が利用できます ({date} リリース)。",
-    updateCheckText:
-      "アプリが自動で確認することはありません。ボタンを押すと GitHub の公開リリース一覧を取得します。あなたに関する情報は送りません。アップデートは、リリースページから新しいバージョンをインストールしてください。",
 
     installerFailed: "インストーラーが失敗しました。",
     installerHint:

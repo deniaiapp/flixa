@@ -865,6 +865,11 @@ export interface Settings {
   preferredEditor: string;
   /** Which key sends a message: Enter, or Ctrl/Cmd+Enter (Enter then starts a new line). */
   sendShortcut: SendShortcut;
+  /**
+   * Close the message box's model menu when a model is picked. Off: it stays open, so the
+   * effort and approval under the list can be set for the new model at once.
+   */
+  closeModelMenuOnPick: boolean;
   /** The user's own keyboard shortcuts; actions not listed keep their default. */
   keybindings: KeybindingOverrides;
   /**
@@ -1044,6 +1049,7 @@ export const DEFAULT_SETTINGS: Settings = {
   notifications: true,
   preferredEditor: "",
   sendShortcut: "enter",
+  closeModelMenuOnPick: false,
   keybindings: {},
   generateTitles: true,
   confirmDelete: true,

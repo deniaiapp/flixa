@@ -13,8 +13,6 @@ export const draftMessages = defineMessages({
     newThread: "New thread",
     headingNoProject: "What can I help with?",
     headingProject: "What should we build in {project}?",
-    noProjectFolder:
-      "No project folder. Files the agent writes go to a scratch folder shared by these threads.",
     folders: "Folders of this project",
     mainFolderHint: "{path}\nThe main folder: agents start here, and git and @ mentions use it.",
     makeMainFolder: "Make main folder",
@@ -46,8 +44,6 @@ export const draftMessages = defineMessages({
     newThread: "新しいスレッド",
     headingNoProject: "何をお手伝いしましょうか?",
     headingProject: "{project} で何を作りましょうか?",
-    noProjectFolder:
-      "プロジェクトのフォルダーはありません。エージェントが書き出すファイルは、プロジェクトなしのスレッドが共有する作業用フォルダーに保存されます。",
     folders: "このプロジェクトのフォルダー",
     mainFolderHint:
       "{path}\nメインフォルダー: エージェントはここで開始し、git と @ メンションもここを使います。",

@@ -8,12 +8,13 @@ import { Picker, type PickerOption } from "./Picker";
 type ModelsKey = keyof typeof modelsMessages.en;
 
 /** Message keys of each approval mode's name and what it does. */
-const APPROVAL_OPTIONS: Record<ApprovalLevel, { label: ModelsKey; description: ModelsKey }> = {
-  manual: { label: "approvalManual", description: "approvalManualDescription" },
-  safe: { label: "approvalSafe", description: "approvalSafeDescription" },
-  auto: { label: "approvalAuto", description: "approvalAutoDescription" },
-  full: { label: "approvalFull", description: "approvalFullDescription" },
-};
+export const APPROVAL_OPTIONS: Record<ApprovalLevel, { label: ModelsKey; description: ModelsKey }> =
+  {
+    manual: { label: "approvalManual", description: "approvalManualDescription" },
+    safe: { label: "approvalSafe", description: "approvalSafeDescription" },
+    auto: { label: "approvalAuto", description: "approvalAutoDescription" },
+    full: { label: "approvalFull", description: "approvalFullDescription" },
+  };
 
 export { useModels } from "../lib/use-models";
 

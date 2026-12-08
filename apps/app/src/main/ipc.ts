@@ -217,6 +217,7 @@ const SETTINGS_KEYS: ReadonlySet<keyof Settings> = new Set([
   "notifications",
   "preferredEditor",
   "sendShortcut",
+  "closeModelMenuOnPick",
   "keybindings",
   "generateTitles",
   "confirmDelete",
@@ -283,6 +284,7 @@ const BOOLEAN_SETTINGS = [
   "showUsage",
   "turnSnapshots",
   "diffIgnoreWhitespace",
+  "closeModelMenuOnPick",
 ] as const satisfies readonly (keyof Settings)[];
 
 function assertOneOf<T>(value: unknown, allowed: readonly T[], name: string): asserts value is T {

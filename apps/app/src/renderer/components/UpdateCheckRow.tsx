@@ -79,7 +79,6 @@ export function UpdateCheckRow({ onError }: { onError: (error: unknown) => void 
           ) : null}
         </span>
       </div>
-      <p className="text-ui-12 leading-relaxed text-dim">{t("updateCheckText")}</p>
     </div>
   );
 }

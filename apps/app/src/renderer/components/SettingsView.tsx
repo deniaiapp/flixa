@@ -1844,6 +1844,12 @@ export function SettingsView(props: {
             options={SEND_SHORTCUTS.map((value) => ({ value, label: SEND_LABELS[value] }))}
             onChange={(sendShortcut) => updateSettings({ sendShortcut })}
           />
+          <Toggle
+            label={t("closeModelMenu")}
+            hint={t("closeModelMenuHint")}
+            checked={settings.closeModelMenuOnPick}
+            onChange={(closeModelMenuOnPick) => updateSettings({ closeModelMenuOnPick })}
+          />
         </Section>
 
         <Section title={t("transcript")}>

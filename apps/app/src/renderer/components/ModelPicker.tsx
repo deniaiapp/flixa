@@ -22,7 +22,7 @@ import { isTouchScreen } from "../lib/platform";
 import { usePresence } from "../lib/use-presence";
 import { useModels } from "../lib/use-models";
 import { modelsMessages } from "../messages/models";
-import { CheckIcon, ChevronDownIcon, SearchIcon } from "./Icons";
+import { CheckIcon, ChevronDownIcon, SearchIcon, TierIcon } from "./Icons";
 import { hasProviderLogo, ProviderLogo } from "./ProviderLogo";
 
 type ModelsKey = keyof typeof modelsMessages.en;
@@ -69,11 +69,26 @@ interface ModelPickerProps {
   /** Shown before the model's name on the button: the logo of the provider in use. */
   icon?: ReactNode;
   providerSide?: ProviderSide;
+  /** Button's name in place of "Model", when it sets more than the model. */
+  label?: string;
+  /** Shown on the button right after the model's name, before its tier: e.g. the effort. */
+  modelSuffix?: ReactNode;
+  /** Shown on the button after the tier: the other settings the panel holds. */
+  summary?: ReactNode;
+  /**
+   * More settings under the list (effort, approval, workspace). The menu stays open while
+   * they change.
+   */
+  footer?: ReactNode;
+  /** Picking a model leaves the menu open (with a `footer`, to set what is under the list). */
+  keepOpenOnPick?: boolean;
 }
 
 /** With a side column: a fixed size, so switching entries or typing never resizes the menu. */
 const WIDE = { width: 500, height: 480 };
 const NARROW = { width: 340, height: 380 };
+/** With settings under the list: taller, so the list keeps its room. */
+const WITH_FOOTER = { width: 520, height: 600 };
 /** Space kept between the menu and the window's edges, and between the menu and its button. */
 const MARGIN = 8;
 const GAP = 6;
@@ -132,7 +147,9 @@ export function ModelPicker(props: ModelPickerProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const footerRef = useRef<HTMLDivElement>(null);
   const listId = useId();
+  const hasFooter = Boolean(props.footer);
 
   const selected = providerSide ? providerSide.selected : models.find(({ id }) => id === value);
   const vendorGroups = groupModels(filterModels(models, query)).filter(
@@ -182,7 +199,7 @@ export function ModelPicker(props: ModelPickerProps) {
     if (!rect) {
       return;
     }
-    setPlacement(placeMenu(rect, hasSide ? WIDE : NARROW));
+    setPlacement(placeMenu(rect, hasFooter ? WITH_FOOTER : hasSide ? WIDE : NARROW));
     setQuery("");
     setVendorId(ALL_GROUP);
     setActive(
@@ -256,7 +273,9 @@ export function ModelPicker(props: ModelPickerProps) {
     if (!model || (isLocked(model) && model.id !== value)) {
       return;
     }
-    close(true);
+    if (!props.keepOpenOnPick) {
+      close(true);
+    }
     if (model.id !== value) {
       props.onChange(model.id);
     }
@@ -264,6 +283,11 @@ export function ModelPicker(props: ModelPickerProps) {
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.nativeEvent.isComposing) {
+      return;
+    }
+    // The settings under the list keep their own keys (the slider's arrows, Enter on a
+    // button); only Escape closes from there.
+    if (event.key !== "Escape" && footerRef.current?.contains(event.target as Node)) {
       return;
     }
     switch (event.key) {
@@ -300,21 +324,27 @@ export function ModelPicker(props: ModelPickerProps) {
         close(true);
         break;
       case "Tab":
-        close(false);
+        // With settings under the list, Tab moves into them; the menu closes when the
+        // focus leaves it (`onBlur` below).
+        if (!hasFooter) {
+          close(false);
+        }
         break;
     }
   };
 
   const multiplier = selected?.usageMultiplier;
-  // The tier next to the model's name; Tier 1 (1x) needs no reminder.
-  const chip =
-    selected?.usageTier !== undefined
-      ? selected.usageTier > 1
-        ? t("tier", { tier: selected.usageTier })
-        : null
+  // The tier next to the model's name, as an icon and its number (the multiplier where
+  // the model has no tier); Tier 1 (1x) needs no reminder. `chip` names it in full.
+  const tier = selected?.usageTier;
+  const [chip, chipValue] =
+    tier !== undefined
+      ? tier > 1
+        ? [t("tier", { tier }), String(tier)]
+        : [null, null]
       : multiplier !== undefined && multiplier !== 1
-        ? t("multiplier", { multiplier })
-        : null;
+        ? [t("multiplier", { multiplier }), t("multiplier", { multiplier })]
+        : [null, null];
   const display =
     providerSide?.display ??
     (props.loading ? t("loadingModels") : (selected?.label ?? (value || t("noModels"))));
@@ -322,11 +352,22 @@ export function ModelPicker(props: ModelPickerProps) {
 
   let rowIndex = -1;
   return (
-    <div ref={rootRef} className="relative inline-flex min-w-0">
+    <div
+      ref={rootRef}
+      className="relative inline-flex min-w-0"
+      onBlur={(event) => {
+        // The focus went somewhere else in the window (not to the page: a click on the
+        // menu's background leaves no element focused).
+        const next = event.relatedTarget;
+        if (open && next instanceof Node && !rootRef.current?.contains(next)) {
+          setOpen(false);
+        }
+      }}
+    >
       <button
         ref={buttonRef}
         type="button"
-        aria-label={t("model")}
+        aria-label={props.label ?? t("model")}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
@@ -339,23 +380,26 @@ export function ModelPicker(props: ModelPickerProps) {
         }`}
       >
         {props.icon}
-        {/* Baseline-aligned, so the smaller chip sits on the label's text line. */}
-        <span className="flex min-w-0 items-baseline gap-1.5">
-          <span className="max-w-64 truncate">{display}</span>
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span className={`truncate ${props.summary ? "max-w-48" : "max-w-64"}`}>{display}</span>
+          {props.modelSuffix}
           {showChip ? (
             // Not on a phone, where the model's name needs the room; the menu shows the tier.
             <span
-              className="shrink-0 rounded border border-line-strong px-1 text-ui-10.5 leading-[14px] font-medium tabular-nums max-sm:hidden"
+              aria-label={chip ?? undefined}
+              className="flex shrink-0 items-center gap-0.5 rounded border border-line-strong px-1 text-ui-10.5 leading-[14px] font-medium tabular-nums max-sm:hidden"
               data-tooltip={
                 multiplier === undefined || chip === null
-                  ? undefined
+                  ? (chip ?? undefined)
                   : t("multiplierHint", { chip, multiplier })
               }
             >
-              {chip}
+              <TierIcon className="h-2.5 w-2.5" />
+              {chipValue}
             </span>
           ) : null}
         </span>
+        {props.summary}
         <ChevronDownIcon className="h-3 w-3 opacity-70" />
       </button>
 
@@ -536,6 +580,11 @@ export function ModelPicker(props: ModelPickerProps) {
               ))}
             </div>
           </div>
+          {props.footer ? (
+            <div ref={footerRef} className="shrink-0 border-t border-line bg-sidebar">
+              {props.footer}
+            </div>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -573,6 +622,14 @@ export function ProviderModelPicker(props: {
   version: unknown;
   /** `model` is null when the provider was picked without one (it lists no models). */
   onPick: (provider: ProviderId, model: string | null) => void;
+  /** See `ModelPicker`: the button's name, the other settings on it, and their controls. */
+  label?: string;
+  modelSuffix?: ReactNode;
+  summary?: ReactNode;
+  footer?: ReactNode;
+  /** More lines for the button's tooltip, after the provider and the model. */
+  details?: string[];
+  keepOpenOnPick?: boolean;
 }) {
   const t = useMessages(modelsMessages);
   // The provider whose models the open menu lists; the one in use until another is clicked.
@@ -635,12 +692,17 @@ export function ProviderModelPicker(props: {
       onChange={(model) => props.onPick(browsed, model)}
       plan={browsed === "flixa" ? props.plan : undefined}
       icon={<ProviderLogo id={props.provider} />}
+      label={props.label}
+      modelSuffix={props.modelSuffix}
+      summary={props.summary}
+      footer={props.footer}
+      keepOpenOnPick={props.keepOpenOnPick}
       providerSide={{
         items,
         current: browsed,
         onSelect: (id) => setBrowsed(id as ProviderId),
         display: modelLabel,
-        title: `${providerLabel} · ${modelLabel}`,
+        title: [`${providerLabel} · ${modelLabel}`, ...(props.details ?? [])].join("\n"),
         selected: props.loading ? undefined : selected,
         onUseProvider: () => props.onPick(browsed, null),
         onClosed: () => setBrowsed(null),
