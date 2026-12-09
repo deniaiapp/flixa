@@ -1,10 +1,17 @@
 name: CI
 
+# Runs on pushes to main and on pull requests (a pull request's branch is not run twice).
+# The `changes` job decides which jobs a change needs:
+# - workspace: anything but Markdown and LICENSE (skills/**/SKILL.md counts: the OpenClaw
+#   check reads it). A change of Markdown only runs `docs` (format check) instead.
+# - cli-windows: the CLI, the OpenClaw plugin, the shared packages, skills, workspace config.
+# - sandbox-helper: native/sandbox-windows and the core's sandbox code.
+# A manual run, or a push whose diff cannot be read, runs every job.
 on:
   pull_request:
   push:
     branches:
-      - "**"
+      - main
   workflow_dispatch:
 
 concurrency:
@@ -15,8 +22,95 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+      windows: ${{ steps.filter.outputs.windows }}
+      sandbox: ${{ steps.filter.outputs.sandbox }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Classify the changed files
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          all() {
+            echo "Running every job: $1"
+            { echo "code=true"; echo "windows=true"; echo "sandbox=true"; } >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+
+          case "$EVENT" in
+            pull_request)
+              files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" --jq '.[].filename') ||
+                all "the pull request's files could not be listed" ;;
+            push)
+              [[ "$BEFORE" =~ ^0+$ ]] && all "a new branch"
+              git fetch --no-tags --depth=1 origin "$BEFORE" ||
+                all "the previous commit could not be fetched"
+              files=$(git diff --name-only "$BEFORE" "$AFTER") ||
+                all "the diff could not be read" ;;
+            *) all "a $EVENT run" ;;
+          esac
+
+          echo "Changed files:"
+          echo "$files"
+          echo
+
+          # Markdown (but a skill's own files) and LICENSE need only the format check.
+          code=$( { grep -vE '\.md$|^LICENSE$' <<< "$files"; grep -E '^skills/' <<< "$files"; } | sort -u | grep -v '^$' || true)
+          has() { grep -qE "$1" <<< "$code" && echo true || echo false; }
+
+          {
+            echo "code=$([ -n "$code" ] && echo true || echo false)"
+            echo "windows=$(has '^(apps/cli/|apps/openclaw-flixa/|packages/|skills/|native/sandbox-windows/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|tsconfig\.base\.json$|\.oxlintrc\.json$|\.github/workflows/ci\.yml$)')"
+            echo "sandbox=$(has '^(native/sandbox-windows/|packages/core/src/node/(sandbox|scope)|packages/core/src/util|packages/core/package\.json$|pnpm-lock\.yaml$|\.github/workflows/(ci|sandbox-helper)\.yml$)')"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  # A change of Markdown only: the format check, which covers Markdown too.
+  docs:
+    name: Docs (format check)
+    needs: changes
+    if: needs.changes.outputs.code != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: "26"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Format check
+        run: pnpm run format:check
+
   workspace:
     name: Workspace (typecheck, lint, format, test, build)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
 
@@ -66,12 +160,16 @@ jobs:
 
   # Builds the Windows sandbox helper and runs its probe and the core's sandbox tests.
   sandbox-helper:
+    needs: changes
+    if: needs.changes.outputs.sandbox == 'true'
     uses: ./.github/workflows/sandbox-helper.yml
     with:
       check: true
 
   cli-windows:
     name: Flixa CLI (windows-latest)
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
     runs-on: windows-latest
     timeout-minutes: 15
 

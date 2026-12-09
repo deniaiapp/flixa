@@ -194,7 +194,12 @@ from the repository root: `docker build -f apps/backend/Dockerfile .`
 ## Releases and CI
 
 - `.github/workflows/ci.yml` — typecheck, lint, format check, tests, builds, VSIX package
-  (no publish); the CLI also runs on Windows.
+  (no publish); the CLI also runs on Windows. Runs on pushes to `main`, pull requests and
+  manual runs. Its `changes` job picks the jobs a change needs: Markdown and `LICENSE`
+  alone run only the format check (`skills/**` counts as code), the Windows CLI job runs
+  for the CLI, the OpenClaw plugin, `packages/`, `skills/` and workspace config, and the
+  sandbox helper for `native/sandbox-windows` and the core's sandbox code. A manual run
+  runs every job.
 - `publish-cli.yml` — CLI + OpenClaw plugin + Flixa Ship skill: canary on `main` pushes
   touching them, stable on `cli-v*` tags. A push to `main` whose commit already carries a
   `cli-v*` tag (the daily catalog refresh, or a release pushed with `git push --atomic`)
