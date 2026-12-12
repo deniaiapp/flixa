@@ -487,7 +487,7 @@ describe("Responses route streaming", () => {
         body: JSON.stringify({ model: "openai/gpt-6.2-sol", input: "hello" }),
       });
       assert.equal(response.status, 200);
-      // Deni AI API sends GPT-6.2 Sol on to AgentRouter itself.
+      // Deni AI API sends GPT-6.2 Sol on to its gateway itself.
       assert.equal(upstreamUrl, "https://api.deniai.app/v1/responses");
       assert.equal(JSON.parse(String(upstreamInit?.body)).model, "openai/gpt-6.2-sol");
       assert.equal(

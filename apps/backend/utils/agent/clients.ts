@@ -3,7 +3,7 @@ import type { ClientResult } from "./types";
 
 /**
  * Deni AI API (https://api.deniai.app/v1) is the one upstream of every model. It routes each
- * model on (OpenAI models to their gateway, GPT-6.2 Sol and DeepSeek to AgentRouter,
+ * model on (OpenAI models and DeepSeek to the Lolipop gateway,
  * Anthropic models to Anthropic's own API, on /v1/messages only), so nothing here knows
  * those upstreams.
  */

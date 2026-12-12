@@ -22,6 +22,7 @@ describe("getClient", () => {
   test("routes every model to Deni AI API, which routes each on", () => {
     for (const model of [
       "openai/gpt-6-luna",
+      "openai/gpt-6.3-astra",
       "openai/gpt-6.2-astra",
       "openai/gpt-6.2-sol",
       "deepseek/deepseek-v4.1-flash",

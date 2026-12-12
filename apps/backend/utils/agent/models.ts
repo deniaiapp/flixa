@@ -104,23 +104,38 @@ export interface AnthropicModelDefinition {
 // multiplier of twice its standard input price per 1M tokens, and takes the tier at or
 // just under that value: up to $0.50 = Tier 1 (1x), $1 = Tier 2 (2x), $2 = Tier 3 (4x),
 // $4 = Tier 4 (8x), $8 = Tier 5 (16x). Chat and Flixa use the same tier for a model.
-// Only the current model of each line is offered.
+// Only the current model of each line is offered, and GPT-6.2 Astra next to GPT-6.3 Astra.
 // Rates checked 2026-11-25 against:
 // https://developers.openai.com/api/docs/pricing
 // https://platform.claude.com/docs/en/about-claude/pricing
 // https://api-docs.deepseek.com/quick_start/pricing (checked 2026-12-01)
 export const MODEL_DEFINITIONS: ModelDefinition[] = [
-  // GPT-6.2 Astra / Sol and GPT-6.1 Terra standard rates verified 2026-11-25:
-  // Astra $8 / $40, Sol $2 / $10, Terra $1 / $5 per 1M input / output tokens, with the
-  // 272K long-context band. Astra and Sol reject `reasoning.effort: "none"`; Terra
-  // accepts it. Astra is Tier 5, Sol Tier 3, Terra Tier 2.
+  // GPT-6.3 Astra, GPT-6.2 Astra / Sol and GPT-6.1 Terra standard rates (GPT-6.3 Astra
+  // verified 2026-12-12, the others 2026-11-25): both Astra models $8 / $40, Sol $2 / $10,
+  // Terra $1 / $5 per 1M input / output tokens, with the 272K long-context band. The Astra
+  // models and Sol reject `reasoning.effort: "none"`; Terra accepts it. The Astra models
+  // are Tier 5, Sol Tier 3, Terra Tier 2.
+  // Deni AI API serves all of them through the Lolipop gateway.
   // https://developers.openai.com/api/docs/pricing
   // https://developers.openai.com/api/docs/models
+  // https://developers.openai.com/api/docs/models/gpt-6.3-astra
+  {
+    id: "openai/gpt-6.3-astra",
+    usageTier: 5,
+    label: "GPT-6.3 Astra",
+    description: "OpenAI's flagship for the hardest work.",
+    tags: ["general", "reasoning", "agentic", "long-context"],
+    efforts: OPENAI_GPT_6_EFFORTS,
+    ...OPENAI_1M_CONTEXT,
+    ...OPENAI_1M_LONG_CONTEXT,
+    images: true,
+    tier: "plus",
+  },
   {
     id: "openai/gpt-6.2-astra",
     usageTier: 5,
     label: "GPT-6.2 Astra",
-    description: "OpenAI's flagship for the hardest work.",
+    description: "OpenAI's flagship before GPT-6.3 Astra.",
     tags: ["general", "reasoning", "agentic", "long-context"],
     efforts: OPENAI_GPT_6_EFFORTS,
     ...OPENAI_1M_CONTEXT,
@@ -166,12 +181,14 @@ export const MODEL_DEFINITIONS: ModelDefinition[] = [
   },
   // DeepSeek V4.1 Flash standard (peak) rates verified 2026-12-01: $0.30 / 1M input and
   // $1.20 / 1M output tokens (half of that off-peak); 1M context, up to 384K output.
-  // Tier 1. Deni AI API serves it through AgentRouter, on the OpenAI-style endpoints.
+  // Tier 2 (2x), above what the price alone gives: Tier 1 was a campaign rate (until
+  // 2026-12-11).
+  // Deni AI API serves it through the Lolipop gateway, on the OpenAI-style endpoints.
   // https://api-docs.deepseek.com/quick_start/pricing
   // https://api-docs.deepseek.com/guides/thinking_mode
   {
     id: "deepseek/deepseek-v4.1-flash",
-    usageTier: 1,
+    usageTier: 2,
     label: "DeepSeek V4.1 Flash",
     description: "DeepSeek's fast, low-cost reasoning model.",
     tags: ["general", "reasoning", "fast", "lightweight", "long-context"],

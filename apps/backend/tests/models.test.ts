@@ -127,6 +127,22 @@ describe("Codex long-context model support", () => {
     assert.equal(getModelTokenUsageMultiplier("gpt-6.2-astra"), 16);
   });
 
+  test("registers GPT-6.3 Astra as GPT-6.2 Astra: same tier, limits and efforts", () => {
+    const definition = getModelDefinition("gpt-6.3-astra");
+    const previous = getModelDefinition("openai/gpt-6.2-astra");
+
+    assert.equal(definition?.id, "openai/gpt-6.3-astra");
+    assert.equal(definition?.label, "GPT-6.3 Astra");
+    assert.equal(definition?.usageTier, 5);
+    assert.equal(definition?.tier, "plus");
+    assert.equal(definition?.images, true);
+    assert.equal(getModelTokenUsageMultiplier("gpt-6.3-astra"), 16);
+    assert.equal(definition?.contextWindow, previous?.contextWindow);
+    assert.equal(definition?.maxOutputTokens, previous?.maxOutputTokens);
+    assert.equal(definition?.longContextThreshold, 272_000);
+    assert.deepEqual(definition?.efforts, previous?.efforts);
+  });
+
   test("registers GPT-6.2 Sol and GPT-6 Luna with current context limits", () => {
     for (const slug of ["gpt-6.2-sol", "gpt-6-luna"]) {
       const definition = getModelDefinition(slug);
@@ -153,7 +169,7 @@ describe("Codex long-context model support", () => {
     assert.equal(getLongContextUsageMultiplier("gpt-6.1-terra", { input_tokens: 272_000 }), 1);
   });
 
-  test("registers DeepSeek V4.1 Flash as a Tier 1 free model without a long-context surcharge", () => {
+  test("registers DeepSeek V4.1 Flash as a Tier 2 free model without a long-context surcharge", () => {
     const model = getModelDefinition("deepseek-v4.1-flash");
 
     assert.equal(model?.id, "deepseek/deepseek-v4.1-flash");
@@ -162,7 +178,9 @@ describe("Codex long-context model support", () => {
     assert.equal(model?.maxOutputTokens, 384_000);
     assert.deepEqual(model?.efforts, ["low", "high", "max"]);
     assert.equal(resolveAvailableModelId("deepseek-v4.1-flash"), "deepseek/deepseek-v4.1-flash");
-    assert.equal(getModelTokenUsageMultiplier("deepseek-v4.1-flash"), 1);
+    assert.equal(model?.usageTier, 2);
+    assert.equal(getModelTokenUsageMultiplier("deepseek-v4.1-flash"), 2);
+    assert.equal(getModelTokenUsageMultiplier("deepseek-v4.1-flash", "free"), 2);
     assert.equal(
       getLongContextUsageMultiplier("deepseek-v4.1-flash", { input_tokens: 500_000 }),
       1,
@@ -186,7 +204,7 @@ describe("Codex long-context model support", () => {
     }
   });
 
-  test("offers only the current model of each line", () => {
+  test("offers the current model of each line, and GPT-6.2 Astra", () => {
     assert.deepEqual(MODEL_DEFINITIONS.map((model) => model.id).sort(), [
       "anthropic/claude-fable-5.2",
       "anthropic/claude-haiku-5.5",
@@ -197,6 +215,7 @@ describe("Codex long-context model support", () => {
       "openai/gpt-6.1-terra",
       "openai/gpt-6.2-astra",
       "openai/gpt-6.2-sol",
+      "openai/gpt-6.3-astra",
     ]);
     assert.equal(getModelDefinition("anthropic/claude-fable-5.1"), undefined);
     assert.equal(getModelDefinition("claude-fable-5-1"), undefined);
