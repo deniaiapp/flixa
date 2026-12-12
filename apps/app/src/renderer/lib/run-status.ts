@@ -1,4 +1,4 @@
-import type { AssistantMessage } from "../../shared/types";
+import { toolAwaitsUser, type AssistantMessage } from "../../shared/types";
 import { commonMessages } from "../messages/common";
 import { messagesFor } from "./i18n";
 
@@ -20,7 +20,8 @@ export function runActivity(message: Pick<AssistantMessage, "parts">): string {
     case "compaction":
       return last.status === "running" ? t("compacting") : t("working");
     case "tool":
-      if (last.status === "pending_approval") {
+      // A call of a sub-agent's waits inside the call that started it.
+      if (last.status === "pending_approval" || (!last.questions && toolAwaitsUser(last))) {
         return t("waitingForApproval");
       }
       // The model is still writing the call; then the tool itself runs.

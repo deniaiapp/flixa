@@ -15,6 +15,9 @@ describe("noticeOf", () => {
       }),
     ).toBe("Which one?");
     expect(noticeOf({ type: "run_finished", status: "completed" })).toBe("The run finished.");
+    expect(noticeOf({ type: "run_finished", status: "completed", summary: "Fixed it." })).toBe(
+      "Fixed it.",
+    );
     expect(noticeOf({ type: "run_finished", status: "failed", error: "x" })).toBe(
       "The run failed.",
     );

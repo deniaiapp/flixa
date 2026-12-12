@@ -235,9 +235,11 @@ export interface AppApi {
   disconnectExternalTool(tool: ExternalToolId): Promise<ExternalToolStatus[]>;
   /**
    * How much of its plan's limits an agent's account has used (Codex, Claude Code, and
-   * the ones added again); null when the provider does not report any.
+   * the ones added again); null when the provider does not report any. With `refresh`,
+   * the agent reads it now (the user asked): Claude Code otherwise gives what it last
+   * reported.
    */
-  agentUsage(provider: ProviderId): Promise<AgentUsage | null>;
+  agentUsage(provider: ProviderId, refresh?: boolean): Promise<AgentUsage | null>;
   /**
    * Opens Codex's own ChatGPT sign-in in the browser; resolves when it finishes.
    * `provider`: Codex, or a Codex added again, which signs in on its own.

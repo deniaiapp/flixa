@@ -219,6 +219,9 @@ export const settingsAgentsMessages = defineMessages({
     allowClaudeTelemetry: "Allow Claude Code telemetry",
     allowClaudeTelemetryHint:
       "For every Claude Code provider. On, Claude Code may send usage data to Anthropic and lists older models too. Flixa App itself collects nothing.",
+    claudeUsageNotice:
+      "Plan usage is read from Anthropic by a Claude Code that runs with fewer limits on its traffic.",
+    learnMore: "Learn more",
   },
   ja: {
     pathPlaceholder: "{program} のパス (空欄 = 自動検出)",
@@ -267,6 +270,9 @@ export const settingsAgentsMessages = defineMessages({
     allowClaudeTelemetry: "Claude Code のテレメトリを許可",
     allowClaudeTelemetryHint:
       "すべての Claude Code プロバイダーに共通です。オンにすると、Claude Code が利用データを Anthropic に送信することがあり、古いモデルも表示されます。Flixa App 自体は何も収集しません。",
+    claudeUsageNotice:
+      "プラン使用量は、通信の制限をゆるめた Claude Code が Anthropic から読み込みます。",
+    learnMore: "詳しく見る",
   },
 });
 

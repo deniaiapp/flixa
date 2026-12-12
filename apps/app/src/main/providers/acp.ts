@@ -256,6 +256,30 @@ function textOf(content: acp.ContentBlock | undefined): string {
   return content?.type === "text" ? content.text : "";
 }
 
+/**
+ * The command of a call that runs one, where the agent gives it as `command` in the
+ * call's raw input (a string, or the program and its arguments). Agents need not.
+ */
+export function acpCommand(kind: string | null | undefined, rawInput: unknown): string | undefined {
+  if (kind !== "execute" || typeof rawInput !== "object" || rawInput === null) {
+    return undefined;
+  }
+  const command = (rawInput as Record<string, unknown>)["command"];
+  const text =
+    typeof command === "string"
+      ? command
+      : Array.isArray(command) && command.every((word) => typeof word === "string")
+        ? command.join(" ")
+        : "";
+  return text.trim() ? text : undefined;
+}
+
+/** `input` of a `tool_started` event, when the call has a command to show. */
+function commandInput(kind: string | null | undefined, rawInput: unknown): { input?: string } {
+  const command = acpCommand(kind, rawInput);
+  return command === undefined ? {} : { input: command };
+}
+
 function toolContentText(content: acp.ToolCallContent[] | null | undefined): string | undefined {
   if (!content || content.length === 0) {
     return undefined;
@@ -717,6 +741,7 @@ export class AcpProvider implements Provider {
           callId: update.toolCallId,
           name: update.kind ?? "tool",
           title: update.title,
+          ...commandInput(update.kind, update.rawInput),
         });
         if (update.status === "completed" || update.status === "failed") {
           context.emit({
@@ -733,6 +758,7 @@ export class AcpProvider implements Provider {
           callId: update.toolCallId,
           name: update.kind ?? "tool",
           title: update.title ?? update.toolCallId,
+          ...commandInput(update.kind, update.rawInput),
         });
         const output = toolContentText(update.content);
         if (update.status === "completed" || update.status === "failed") {
@@ -770,6 +796,7 @@ export class AcpProvider implements Provider {
       callId: call.toolCallId,
       name: call.kind ?? "tool",
       title: call.title ?? call.toolCallId,
+      ...commandInput(call.kind, call.rawInput),
     });
     const allowed = AUTO_ALLOWED[context.thread.approval];
     const autoAllow = allowed === "all" || (call.kind ? allowed.has(call.kind) : false);

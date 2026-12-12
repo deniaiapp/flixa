@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { applyRunEvent, deriveThreadTitle } from "./reducer";
-import type { AssistantMessage, RunEvent } from "./types";
+import { applyRunEvent, deriveThreadTitle, replySummary } from "./reducer";
+import { toolAwaitsUser, type AssistantMessage, type RunEvent, type ToolPart } from "./types";
 
 function message(): AssistantMessage {
   return {
@@ -204,6 +204,108 @@ describe("applyRunEvent", () => {
       { type: "usage", inputTokens: 10, contextTokens: 1_500 },
     ]);
     expect(result.usage).toMatchObject({ contextTokens: 1_500, contextWindow: 200_000 });
+  });
+});
+
+describe("a sub-agent's conversation", () => {
+  const task: RunEvent = {
+    type: "tool_started",
+    callId: "task",
+    name: "Task",
+    title: "Task look",
+    input: "Look around.",
+  };
+
+  it("goes into the call that started it, and the reply's own text stays apart", () => {
+    const result = apply([
+      { type: "text_delta", delta: "I will ask." },
+      task,
+      { type: "reasoning_delta", delta: "Hm", parentCallId: "task" },
+      { type: "text_delta", delta: "Read", parentCallId: "task" },
+      { type: "text_delta", delta: "ing.", parentCallId: "task" },
+      { type: "tool_started", callId: "c1", name: "Bash", title: "Bash: ls", parentCallId: "task" },
+      { type: "tool_output", callId: "c1", output: "a" },
+      { type: "text_delta", delta: " Meanwhile." },
+      { type: "tool_finished", callId: "c1", status: "done", output: "a\nb" },
+      { type: "tool_finished", callId: "task", status: "done", output: "Report." },
+    ]);
+    expect(result.parts).toMatchObject([
+      { type: "text", text: "I will ask." },
+      {
+        type: "tool",
+        callId: "task",
+        status: "done",
+        input: "Look around.",
+        output: "Report.",
+        transcript: [
+          { type: "reasoning", text: "Hm" },
+          { type: "text", text: "Reading." },
+          { type: "tool", callId: "c1", status: "done", output: "a\nb" },
+        ],
+      },
+      { type: "text", text: " Meanwhile." },
+    ]);
+  });
+
+  it("asks for an approval inside it, and moves a call that was shown too early", () => {
+    const result = apply([
+      task,
+      // Asked about before the sub-agent's message said whose call it is.
+      { type: "tool_started", callId: "c1", name: "Bash", title: "Bash: rm x" },
+      { type: "approval_requested", approvalId: "a1", callId: "c1", note: "Run it?" },
+      {
+        type: "tool_started",
+        callId: "c1",
+        name: "Bash",
+        title: "Bash: rm x",
+        input: "rm x",
+        parentCallId: "task",
+      },
+    ]);
+    expect(result.parts).toHaveLength(1);
+    const call = result.parts[0] as ToolPart;
+    expect(call.transcript).toMatchObject([
+      { callId: "c1", status: "pending_approval", approvalId: "a1", input: "rm x" },
+    ]);
+    expect(toolAwaitsUser(call)).toBe(true);
+
+    const stopped = applyRunEvent(result, { type: "run_finished", status: "cancelled" });
+    expect(stopped.parts).toMatchObject([
+      { callId: "task", status: "failed", transcript: [{ callId: "c1", status: "failed" }] },
+    ]);
+    expect(toolAwaitsUser(stopped.parts[0] as ToolPart)).toBe(false);
+  });
+
+  it("leaves out what a sub-agent of another reply says and does", () => {
+    const result = apply([
+      { type: "text_delta", delta: "Hi", parentCallId: "gone" },
+      { type: "tool_started", callId: "c1", name: "Read", title: "Read a", parentCallId: "gone" },
+      { type: "tool_finished", callId: "c1", status: "done", output: "x" },
+    ]);
+    expect(result.parts).toEqual([]);
+  });
+});
+
+describe("replySummary", () => {
+  it("is the reply's last text, without its Markdown, on one line", () => {
+    const result = apply([
+      { type: "text_delta", delta: "I will look." },
+      { type: "tool_started", callId: "c1", name: "Bash", title: "ls" },
+      { type: "tool_finished", callId: "c1", status: "done", output: "" },
+      {
+        type: "text_delta",
+        delta:
+          "## Done\n\n**Fixed** the `login` bug in [auth.ts](src/auth.ts).\n\n```ts\nconst a = 1;\n```\n\n- Tests pass",
+      },
+    ]);
+    expect(replySummary(result)).toBe("Done Fixed the login bug in auth.ts. Tests pass");
+  });
+
+  it("is shortened, and empty for a reply that ended without text", () => {
+    expect(replySummary(apply([{ type: "text_delta", delta: "x".repeat(300) }]))).toHaveLength(200);
+    expect(
+      replySummary(apply([{ type: "tool_started", callId: "c1", name: "Bash", title: "ls" }])),
+    ).toBe("");
   });
 });
 

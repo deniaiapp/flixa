@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyRunEvent, deriveThreadTitle } from "../shared/reducer";
+import { applyRunEvent, deriveThreadTitle, replySummary } from "../shared/reducer";
 import { Attachments, MAX_IMAGES_PER_MESSAGE, type ImageRefs } from "./attachments";
 import type {
   AssistantMessage,
@@ -47,7 +47,14 @@ interface PendingQuestions {
 
 /** Something the user may want to hear about while the window is in the background. */
 export type RunNotice =
-  | { kind: "finished"; threadId: string; title: string; status: Exclude<RunStatus, "running"> }
+  | {
+      kind: "finished";
+      threadId: string;
+      title: string;
+      status: Exclude<RunStatus, "running">;
+      /** What the reply of a completed run ended with (`replySummary`), when it has text. */
+      summary?: string;
+    }
   | { kind: "approval"; threadId: string; title: string; note: string };
 
 /** Starts, streams, stops, and saves agent runs; one run per thread at a time. */
@@ -431,6 +438,8 @@ export class RunManager {
     };
 
     let finalStatus: Exclude<RunStatus, "running"> = "failed";
+    /** What the reply ended with, for the notification of a completed run. */
+    let summary = "";
     void provider
       .run(context)
       .then(
@@ -442,7 +451,12 @@ export class RunManager {
           }
           finalStatus = outcome.status;
           await snapshotAfter();
-          emit({ type: "run_finished", status: outcome.status });
+          const reply = stored.thread.messages.find((message) => message.id === assistant.id);
+          summary =
+            outcome.status === "completed" && reply?.role === "assistant"
+              ? replySummary(reply)
+              : "";
+          emit({ type: "run_finished", status: outcome.status, ...(summary ? { summary } : {}) });
         },
         async (error: unknown) => {
           finalStatus = run.controller.signal.aborted ? "cancelled" : "failed";
@@ -473,6 +487,7 @@ export class RunManager {
             threadId,
             title: stored.thread.title,
             status: finalStatus,
+            ...(summary ? { summary } : {}),
           });
         }
       });

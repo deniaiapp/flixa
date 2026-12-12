@@ -13,6 +13,7 @@ import {
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { RunEvent } from "../../shared/types";
+import { toolInputText } from "./tool-input";
 
 /**
  * Flixa's tools for a Claude Code session ("Flixa's tools and rules" in Settings): Claude
@@ -74,7 +75,14 @@ export async function callFlixaTool(
   if (!tool) {
     return refuse(`Unknown tool ${name}.`);
   }
-  turn.emit({ type: "tool_started", callId, name, title: tool.title?.(input) ?? summary });
+  const full = toolInputText(name, input);
+  turn.emit({
+    type: "tool_started",
+    callId,
+    name,
+    title: tool.title?.(input) ?? summary,
+    ...(full === undefined ? {} : { input: full }),
+  });
 
   const decision = needsApproval(tool, input, deps.mode);
   if (decision.action === "deny") {

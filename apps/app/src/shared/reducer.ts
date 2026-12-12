@@ -12,14 +12,138 @@ function appendText(
   return [...parts, { type, text: delta }];
 }
 
+/** A tool call of the reply, or of a sub-agent's conversation inside one. */
+function findTool(parts: AssistantPart[], callId: string): ToolPart | undefined {
+  for (const part of parts) {
+    if (part.type !== "tool") {
+      continue;
+    }
+    if (part.callId === callId) {
+      return part;
+    }
+    const inner = part.transcript ? findTool(part.transcript, callId) : undefined;
+    if (inner) {
+      return inner;
+    }
+  }
+  return undefined;
+}
+
+/** Change a tool call wherever it is. The same array comes back when it is nowhere. */
 function updateTool(
   parts: AssistantPart[],
   callId: string,
   update: (part: ToolPart) => ToolPart,
 ): AssistantPart[] {
-  return parts.map((part) =>
-    part.type === "tool" && part.callId === callId ? update(part) : part,
+  let changed = false;
+  const next = parts.map((part) => {
+    if (part.type !== "tool") {
+      return part;
+    }
+    if (part.callId === callId) {
+      changed = true;
+      return update(part);
+    }
+    if (!part.transcript) {
+      return part;
+    }
+    const transcript = updateTool(part.transcript, callId, update);
+    if (transcript === part.transcript) {
+      return part;
+    }
+    changed = true;
+    return { ...part, transcript };
+  });
+  return changed ? next : parts;
+}
+
+function removeTool(parts: AssistantPart[], callId: string): AssistantPart[] {
+  return parts
+    .filter((part) => part.type !== "tool" || part.callId !== callId)
+    .map((part) =>
+      part.type === "tool" && part.transcript
+        ? { ...part, transcript: removeTool(part.transcript, callId) }
+        : part,
+    );
+}
+
+type ToolStarted = Extract<RunEvent, { type: "tool_started" }>;
+
+function startTool(parts: AssistantPart[], event: ToolStarted): AssistantPart[] {
+  const existing = findTool(parts, event.callId);
+  const parent =
+    event.parentCallId && event.parentCallId !== event.callId
+      ? findTool(parts, event.parentCallId)
+      : undefined;
+  if (!existing) {
+    // A sub-agent that is not in this reply (one left in the background by an earlier
+    // turn): its calls are not the reply's own.
+    if (event.parentCallId && !parent) {
+      return parts;
+    }
+    const started: ToolPart = {
+      type: "tool",
+      callId: event.callId,
+      name: event.name,
+      title: event.title,
+      status: "running",
+      ...(event.writing ? { writing: true } : {}),
+      ...(event.input === undefined ? {} : { input: event.input }),
+    };
+    return parent
+      ? updateTool(parts, parent.callId, (part) => ({
+          ...part,
+          transcript: [...(part.transcript ?? []), started],
+        }))
+      : [...parts, started];
+  }
+  // A call shown while it was being written gets its name and title as they settle.
+  let next = updateTool(parts, event.callId, (part) => ({
+    ...part,
+    ...(part.writing
+      ? { name: event.name, title: event.title, writing: event.writing ? true : undefined }
+      : {}),
+    ...(event.input === undefined ? {} : { input: event.input }),
+  }));
+  // Shown before its sub-agent was known (an approval asked early): it moves to it.
+  const inPlace = parent?.transcript?.some(
+    (part) => part.type === "tool" && part.callId === event.callId,
   );
+  if (parent && !inPlace && !findTool([existing], parent.callId)) {
+    const moved = findTool(next, event.callId);
+    if (moved) {
+      next = updateTool(removeTool(next, event.callId), parent.callId, (part) => ({
+        ...part,
+        transcript: [...(part.transcript ?? []), moved],
+      }));
+    }
+  }
+  return next;
+}
+
+/** A run that stops while a tool waits or runs leaves that tool unfinished. */
+function settleTools(parts: AssistantPart[], completed: boolean): AssistantPart[] {
+  return parts.map((part) => {
+    if (part.type === "tool") {
+      const transcript = part.transcript ? settleTools(part.transcript, completed) : undefined;
+      if (part.status === "running" || part.status === "pending_approval") {
+        return {
+          ...part,
+          status: completed ? "done" : "failed",
+          approvalId: undefined,
+          questions: undefined,
+          writing: undefined,
+          ...(transcript ? { transcript } : {}),
+        };
+      }
+      return transcript ? { ...part, transcript } : part;
+    }
+    // The same goes for a compaction that was under way.
+    if (part.type === "compaction" && part.status === "running") {
+      return { ...part, status: completed ? "done" : "failed" };
+    }
+    return part;
+  });
 }
 
 /**
@@ -77,48 +201,22 @@ export function applyRunEvent(message: AssistantMessage, event: RunEvent): Assis
       if (!event.delta) {
         return message;
       }
-      return {
-        ...message,
-        parts: appendText(
-          message.parts,
-          event.type === "text_delta" ? "text" : "reasoning",
-          event.delta,
-        ),
-      };
-    case "tool_started": {
-      const existing = message.parts.find(
-        (part): part is ToolPart => part.type === "tool" && part.callId === event.callId,
-      );
-      if (existing) {
-        // A call shown while it was being written gets its name and title as they settle.
-        if (!existing.writing) {
-          return message;
-        }
+      {
+        const kind = event.type === "text_delta" ? "text" : "reasoning";
+        const { parentCallId, delta } = event;
         return {
           ...message,
-          parts: updateTool(message.parts, event.callId, (part) => ({
-            ...part,
-            name: event.name,
-            title: event.title,
-            writing: event.writing ? true : undefined,
-          })),
+          // A sub-agent's words stay in its call; without the call they are not the reply's.
+          parts: parentCallId
+            ? updateTool(message.parts, parentCallId, (part) => ({
+                ...part,
+                transcript: appendText(part.transcript ?? [], kind, delta),
+              }))
+            : appendText(message.parts, kind, delta),
         };
       }
-      return {
-        ...message,
-        parts: [
-          ...message.parts,
-          {
-            type: "tool",
-            callId: event.callId,
-            name: event.name,
-            title: event.title,
-            status: "running",
-            ...(event.writing ? { writing: true } : {}),
-          },
-        ],
-      };
-    }
+    case "tool_started":
+      return { ...message, parts: startTool(message.parts, event) };
     case "tool_output":
       return {
         ...message,
@@ -208,28 +306,34 @@ export function applyRunEvent(message: AssistantMessage, event: RunEvent): Assis
         ...message,
         status: event.status,
         error: event.error,
-        // A run that stops while a tool waits or runs leaves that tool unfinished.
-        parts: message.parts.map((part) => {
-          if (
-            part.type === "tool" &&
-            (part.status === "running" || part.status === "pending_approval")
-          ) {
-            return {
-              ...part,
-              status: event.status === "completed" ? "done" : "failed",
-              approvalId: undefined,
-              questions: undefined,
-              writing: undefined,
-            };
-          }
-          // The same goes for a compaction that was under way.
-          if (part.type === "compaction" && part.status === "running") {
-            return { ...part, status: event.status === "completed" ? "done" : "failed" };
-          }
-          return part;
-        }),
+        parts: settleTools(message.parts, event.status === "completed"),
       };
   }
+}
+
+/** How much of a reply a notification shows. */
+const SUMMARY_LIMIT = 200;
+
+/**
+ * The start of what a reply ended with (its last text, after the last tool call), as
+ * plain text on one line: what a notification says of a finished run. Empty when the
+ * reply ended without text.
+ */
+export function replySummary(message: AssistantMessage): string {
+  const last = message.parts.findLast((part) => part.type === "text" && part.text.trim() !== "");
+  if (!last || last.type !== "text") {
+    return "";
+  }
+  const text = last.text
+    // Code blocks and tables say little in a line of text.
+    .replace(/^\s*(```|~~~)[\s\S]*?^\s*\1.*$/gm, " ")
+    .replace(/^\s*\|.*\|\s*$/gm, " ")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/^\s*(?:#{1,6}|>|[-*+]|\d+[.)])\s+/gm, "")
+    .replace(/(\*\*|__|~~|`)/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return text.length > SUMMARY_LIMIT ? `${text.slice(0, SUMMARY_LIMIT - 1)}…` : text;
 }
 
 /** First non-empty line of the first prompt, shortened, as a thread title. */

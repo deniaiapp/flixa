@@ -191,10 +191,17 @@ class TurnHandler implements TurnSink {
     return this.failure;
   }
 
-  private startTool(id: string, name: string, title: string): void {
+  /** `input`: what the call was given in full, where the title shortens it (a command). */
+  private startTool(id: string, name: string, title: string, input?: string): void {
     if (!this.started.has(id)) {
       this.started.add(id);
-      this.context.emit({ type: "tool_started", callId: id, name, title });
+      this.context.emit({
+        type: "tool_started",
+        callId: id,
+        name,
+        title,
+        ...(input?.trim() ? { input } : {}),
+      });
     }
   }
 
@@ -283,7 +290,7 @@ class TurnHandler implements TurnSink {
   private itemStarted(item: CodexItem): void {
     switch (item.type) {
       case "commandExecution":
-        this.startTool(item.id, "Bash", `$ ${firstLine(item.command ?? "")}`);
+        this.startTool(item.id, "Bash", `$ ${firstLine(item.command ?? "")}`, item.command);
         return;
       case "fileChange":
         this.startTool(
@@ -359,7 +366,7 @@ class TurnHandler implements TurnSink {
     const reason = typeof params["reason"] === "string" ? params["reason"] : undefined;
     if (method === "item/commandExecution/requestApproval") {
       const command = typeof params["command"] === "string" ? params["command"] : "";
-      this.startTool(itemId, "Bash", `$ ${firstLine(command)}`);
+      this.startTool(itemId, "Bash", `$ ${firstLine(command)}`, command);
       const approved = await this.context.requestApproval(
         itemId,
         reason ?? `Run: ${command}`,

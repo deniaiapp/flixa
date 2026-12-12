@@ -50,6 +50,7 @@ import {
   type Settings,
 } from "../../shared/types";
 import { api, describeError } from "../lib/api";
+import { helpUrl } from "../lib/help";
 import { splitArgs } from "../lib/args";
 import { formatEnv, parseEnv } from "../lib/env";
 import { formatTokens } from "../lib/format";
@@ -741,6 +742,21 @@ function ClaudeCodeSection(props: {
         checked={props.settings.claudeCodeTelemetry}
         onChange={(claudeCodeTelemetry) => props.onSettings({ claudeCodeTelemetry })}
       />
+      {/* What the plan usage meter makes Claude Code ask Anthropic, said where its traffic is set. */}
+      <p className="mt-3 text-ui-12 leading-relaxed text-dim">
+        {ta("claudeUsageNotice")}{" "}
+        <button
+          type="button"
+          className="underline hover:text-fg"
+          onClick={() =>
+            void api
+              .openExternal(helpUrl(ta.locale, "flixa/app/usage#claude-code-plan-usage"))
+              .catch(props.onError)
+          }
+        >
+          {ta("learnMore")}
+        </button>
+      </p>
     </Section>
   );
 }
@@ -1699,7 +1715,7 @@ export function SettingsView(props: {
     localStorage.setItem(TAB_KEY, next);
   };
 
-  const flixaUsage = useFlixaUsage(statuses.flixa?.state === "ready", providersVersion);
+  const { usage: flixaUsage } = useFlixaUsage(statuses.flixa?.state === "ready", providersVersion);
   const editor = settings.preferredEditor || "file-manager";
   // The terminal is opened by its own shortcut, not as "the editor".
   const openers = editors.filter((item) => item.kind !== "terminal");

@@ -9,6 +9,7 @@ import { defineMessages } from "../../shared/i18n";
 export const transcriptMessages = defineMessages({
   en: {
     copyCode: "Copy code",
+    copyInput: "Copy input",
     copyReply: "Copy reply",
     copyMessage: "Copy message",
     statusNeedsApproval: "Needs approval",
@@ -50,6 +51,7 @@ export const transcriptMessages = defineMessages({
   },
   ja: {
     copyCode: "コードをコピー",
+    copyInput: "入力をコピー",
     copyReply: "回答をコピー",
     copyMessage: "メッセージをコピー",
     statusNeedsApproval: "承認が必要",

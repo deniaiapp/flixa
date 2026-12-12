@@ -201,8 +201,8 @@ export function ThreadView({
         secondary={onCloseSplit !== undefined}
         actions={
           <>
-            <UsageMeter usage={usage} />
-            <AgentUsageMeter usage={agentUsage} label={providerLabel} />
+            <UsageMeter read={usage} />
+            <AgentUsageMeter read={agentUsage} provider={thread.provider} label={providerLabel} />
             <GitControls />
             {/* The terminal belongs to the main pane, like the changes panel. */}
             {project && !onCloseSplit && !IS_REMOTE ? <TerminalButton /> : null}
@@ -492,7 +492,7 @@ export function ThreadView({
           model={thread.model}
           models={models}
           loading={loading}
-          plan={usage?.plan}
+          plan={usage.usage?.plan}
           projectId={thread.projectId}
           version={providersVersion}
           onPick={(provider, model) => {

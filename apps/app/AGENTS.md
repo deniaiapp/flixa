@@ -10,6 +10,17 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
   method there, in `src/main/ipc.ts` (with input checks), and it is exposed automatically.
 - `src/shared/reducer.ts` — `applyRunEvent`, used by both the main process (saved thread)
   and the renderer (live view). Change run events here first.
+- A tool call's row, opened, shows all of the call: `ToolPart.input` (what it was given
+  in full where the title shortens it: a whole command, a sub-agent's task; from
+  `tool_started`'s `input`, `providers/tool-input.ts`), `ToolPart.transcript`, and its
+  output. `transcript` is a sub-agent's own conversation, in the call that started it: a
+  provider sends the sub-agent's `text_delta`, `reasoning_delta` and `tool_started` with
+  `parentCallId` (that call's id), and the reducer puts them there. Every other event
+  finds a call by its `callId` wherever it is, so approvals and questions of a
+  sub-agent's call work as in the reply, and its row opens by itself while one waits
+  (`toolAwaitsUser`). Claude Code's come from the messages with `parent_tool_use_id`,
+  Flixa's from core's `onSubagentEvent`, the API-key providers' from `runSubagent`.
+  Codex and ACP agents give a command as `input` and have no sub-agent conversation.
 - Context size: providers report it in `usage` events (`MessageUsage.contextTokens`, and
   `contextWindow` when they know the limit; Flixa gives its compaction threshold). Nothing
   else is stored: `threadContext` (`src/renderer/lib/context.ts`) reads the latest reply
@@ -30,10 +41,16 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
   `AgentUsageMeter` beside Flixa's `UsageMeter`. Codex answers from
   `account/rateLimits/read` and its `account/rateLimits/updated` notices; Claude Code from
   the `rate_limit_event` messages of its turns (`unifiedWindows` is not in the SDK's types)
-  and, at the end of each turn, from the SDK's experimental usage call (`readPlanUsage`,
-  `claudePlanUsage`): only that has `model_scoped`, the weekly limit of a model with its
-  own (Fable), which becomes a `UsageWindow` with a `label`. `providers/usage.ts`
-  reads both shapes.
+  and from the SDK's experimental usage call (`readPlanUsage`, `claudePlanUsage`): only
+  that has `model_scoped`, the weekly limit of a model with its own (Fable), which becomes
+  a `UsageWindow` with a `label`. `providers/usage.ts` reads both shapes. The call is
+  made at the end of each turn and when the user clicks a meter (`agentUsage` with
+  `refresh`; the hooks' `UsageRead.refresh`, which reads Flixa's and Codex's again too).
+  It needs a process of its own, with no prompt and with `claudeUsageEnv`: under
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, which every other process the app starts
+  has, Claude Code does not ask Anthropic and answers with no limits. That process keeps
+  the switches the one stands for by their own names; never give a thread's process, or
+  any process that gets a prompt, that environment.
 - Compaction: a provider reports one with `compaction` events (same `id` from `running` to
   `done` or `failed`), which become a `CompactionPart` in the reply. Flixa's come from
   core's `compaction_started` / `compacted` / `compaction_failed`, at
@@ -50,7 +67,9 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
   user choosing that in so many words.
 - `src/main/runs.ts` — one run per thread, approvals, throttled saves, the in-memory queue
   of follow-ups (`queue_changed` events; `Thread.queued` is filled in by `ipc.ts` and never
-  saved; a completed run sends the whole queue as one message, `sendQueue`), and the notices `index.ts` turns into system notifications.
+  saved; a completed run sends the whole queue as one message, `sendQueue`), and the notices `index.ts` turns into system notifications. A completed run's says what
+  the reply ended with (`replySummary` in `src/shared/reducer.ts`, also `summary` of
+  `run_finished` for a paired device's notification).
 - Steering: `sendQueued` on a running thread calls `Provider.steer`; the message stays
   queued with `steering` until the provider calls `RunContext.steered`, which puts a
   `steer` part into the reply (`steered` event). A message the agent did not take is sent
@@ -94,6 +113,10 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
     names of tools and commands (`Bash`, `/compact`), branch names, paths, key names
     (`Ctrl`), what an agent or the main process writes itself (tool output, an error's
     own text), and `keywords` of palette items (add Japanese ones beside the English).
+  - Length: a hint or a notice is a line or two. What takes more to say (what a
+    process sends where, how to turn it off) goes to the help center, in both languages
+    (a page of `content/docs/flixa/app/` in `apps/support` of the deni-ai repository,
+    with its `.ja.mdx` beside it), and the app links to it with `helpUrl` (`src/renderer/lib/help.ts`).
   - Dates and numbers: `toLocaleDateString(t.locale, …)`, never `undefined` (the
     system's language can differ from the app's).
   - Japanese: plain polite form (です・ます) for sentences, noun phrases for buttons and

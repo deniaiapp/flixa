@@ -63,6 +63,7 @@ import { modelMessagesContextParts } from "./context-parts";
 import { detectReasoning } from "./reasoning";
 import { ThreadShells } from "./shells";
 import { SteerInbox } from "./steer";
+import { toolInputText } from "./tool-input";
 import { cleanTitle, pickLightModel, TITLE_INSTRUCTIONS, titleRequest } from "../titles";
 import {
   errorMessage,
@@ -537,6 +538,8 @@ export class ApiProvider implements Provider {
             ownTools.map((tool) => tool.name),
           ),
         );
+        // Its conversation shows inside the Task call it works for.
+        const parentCallId = request.callId;
         const report = await runSubagent({
           model,
           system: [definition.systemPrompt, system].join("\n\n"),
@@ -544,8 +547,9 @@ export class ApiProvider implements Provider {
           tools: ownTools.filter((tool) => allowed.has(tool.name)),
           effort: thread.effort,
           signal: taskSignal ?? signal,
+          emit: (event) => context.emit({ ...event, ...(parentCallId ? { parentCallId } : {}) }),
           execute: (call, input, tools) =>
-            executeTool(call, input, { mode, context, host, tools, features }),
+            executeTool(call, input, { mode, context, host, tools, features, parentCallId }),
         });
         return runSubagentStopHooks(features.guards, definition.name, report, taskSignal ?? signal);
       }),
@@ -774,8 +778,8 @@ export class ApiProvider implements Provider {
 
 /**
  * A sub-agent's turn: a conversation that holds only its task, run to its last answer.
- * Its tool calls go through `execute` (and so show in the thread, under the user's rules
- * and approvals); its text is the report, and is not shown.
+ * Its tool calls go through `execute` (under the user's rules and approvals) and what it
+ * writes goes to `emit`, so both show in the thread; its last text is the report.
  */
 async function runSubagent(options: {
   model: LanguageModel;
@@ -784,6 +788,7 @@ async function runSubagent(options: {
   tools: readonly AgentTool[];
   effort: string | undefined;
   signal: AbortSignal;
+  emit: (event: { type: "text_delta" | "reasoning_delta"; delta: string }) => void;
   execute: (
     call: { toolCallId: string; toolName: string },
     input: Record<string, unknown>,
@@ -807,6 +812,15 @@ async function runSubagent(options: {
       abortSignal: options.signal,
       maxRetries: 2,
     });
+    for await (const part of result.fullStream) {
+      if (part.type === "text-delta") {
+        options.emit({ type: "text_delta", delta: part.text });
+      } else if (part.type === "reasoning-delta") {
+        options.emit({ type: "reasoning_delta", delta: part.text });
+      } else if (part.type === "error") {
+        throw part.error;
+      }
+    }
     report = await result.text;
     const calls = await result.toolCalls;
     messages = [...messages, ...((await result.response).messages as ModelMessage[])];
@@ -847,19 +861,30 @@ async function executeTool(
     host,
     tools,
     features,
+    parentCallId,
   }: {
     mode: ApprovalMode;
     context: RunContext;
     host: ToolHost;
     tools: readonly AgentTool[];
     features: AgentFeatures;
+    /** The `Task` call of the sub-agent that makes this call. */
+    parentCallId?: string;
   },
 ): Promise<ToolResult> {
   const { toolCallId: callId, toolName: name } = call;
   const coreTool = tools.find((candidate) => candidate.name === name);
   const summary = summarizeToolCall(name, JSON.stringify(input));
   const title = coreTool?.title?.(input) ?? summary;
-  context.emit({ type: "tool_started", callId, name, title });
+  const full = toolInputText(name, input);
+  context.emit({
+    type: "tool_started",
+    callId,
+    name,
+    title,
+    ...(full === undefined ? {} : { input: full }),
+    ...(parentCallId ? { parentCallId } : {}),
+  });
 
   const finish = (result: ToolResult, denied: boolean, note?: string): ToolResult => {
     context.emit({

@@ -183,7 +183,7 @@ export function noticeOf(event: ThreadEvent["event"]): string | null {
     return event.questions[0]?.question ?? t("agentHasQuestion");
   }
   if (event.type === "run_finished" && event.status !== "cancelled") {
-    return t(event.status === "completed" ? "notifyFinished" : "notifyFailed");
+    return event.status === "completed" ? event.summary || t("notifyFinished") : t("notifyFailed");
   }
   return null;
 }

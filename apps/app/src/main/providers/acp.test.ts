@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type * as acp from "@agentclientprotocol/sdk";
 import type { Project, ProviderState, RunEvent, Thread } from "../../shared/types";
 import {
+  acpCommand,
   AcpProvider,
   configuredAgent,
   findSelect,
@@ -297,5 +298,15 @@ describe("AcpProvider", () => {
     );
     expect((await provider.status()).state).toBe("unavailable");
     expect(await provider.listModels()).toEqual([{ id: "default", label: "Agent default" }]);
+  });
+});
+
+describe("the command of an ACP tool call", () => {
+  it("is read from the raw input of a call that runs one, and from nothing else", () => {
+    expect(acpCommand("execute", { command: "pnpm test\necho done" })).toBe("pnpm test\necho done");
+    expect(acpCommand("execute", { command: ["git", "status"] })).toBe("git status");
+    expect(acpCommand("read", { command: "x" })).toBeUndefined();
+    expect(acpCommand("execute", { command: 1 })).toBeUndefined();
+    expect(acpCommand("execute", null)).toBeUndefined();
   });
 });

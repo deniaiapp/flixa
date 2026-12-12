@@ -93,6 +93,43 @@ describe("sub-agents", () => {
     expect(text.join("")).toBe("It says 42.");
   });
 
+  test("a client that asks for it gets the sub-agent's whole turn, by its Task call", async () => {
+    const { project, events, options, scope } = setup([
+      task({ description: "read the notes", prompt: "Read notes.txt.", subagent_type: "reader" }),
+      streamedTurn({
+        calls: [
+          { id: "call_read", name: "Read", args: { file_path: "notes.txt", reason: "asked" } },
+        ],
+      }),
+      streamedTurn({ text: "notes.txt says the answer is 42." }),
+      streamedTurn({ text: "It says 42." }),
+    ]);
+    const inside: Array<{ event: AgentEvent; taskCallId: string }> = [];
+    await runAgentLoop(
+      withSubagents(
+        {
+          ...options,
+          onSubagentEvent: (event, taskCallId) => void inside.push({ event, taskCallId }),
+        },
+        project,
+        scope,
+      ),
+    );
+
+    expect(new Set(inside.map((entry) => entry.taskCallId))).toEqual(new Set(["call_task"]));
+    const subText = inside.flatMap(({ event }) =>
+      event.type === "text_delta" ? [event.delta] : [],
+    );
+    expect(subText.join("")).toBe("notes.txt says the answer is 42.");
+    expect(
+      inside.flatMap(({ event }) => (event.type === "tool_call_started" ? [event.call.name] : [])),
+    ).toEqual(["Read"]);
+    // The turn's own events hold none of the sub-agent's.
+    expect(
+      events.flatMap((event) => (event.type === "tool_call_started" ? [event.call.name] : [])),
+    ).toEqual(["Task"]);
+  });
+
   test("an unknown kind of sub-agent is an error the agent is told about", async () => {
     const { project, scripted, options, scope } = setup([
       task({ description: "x", prompt: "Do it.", subagent_type: "nobody" }),

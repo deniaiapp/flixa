@@ -15,6 +15,8 @@ export interface SubagentRequest {
   subagentType: string;
   description: string;
   prompt: string;
+  /** The id of the `Task` call that asks, when the caller has one. */
+  callId?: string;
 }
 
 export const TASK_TOOL_NAME = "Task";
@@ -59,7 +61,10 @@ export function createTaskTool(
       const prompt = getRequiredString(input, "prompt");
       const description = getOptionalString(input, "description") ?? "sub-agent task";
       const subagentType = getOptionalString(input, "subagent_type") ?? "general-purpose";
-      const result = await runSubagent({ subagentType, description, prompt }, context.signal);
+      const result = await runSubagent(
+        { subagentType, description, prompt, callId: context.callId },
+        context.signal,
+      );
       return {
         ok: true,
         output: JSON.stringify(
@@ -73,7 +78,10 @@ export function createTaskTool(
   };
 }
 
-/** What a client sees of a sub-agent's turn: its tool calls, not its text. */
+/**
+ * What a client sees of a sub-agent's turn through `onEvent`: its tool calls, not its
+ * text. A client with `onSubagentEvent` gets all of it there instead.
+ */
 const SUBAGENT_EVENTS: ReadonlySet<AgentEvent["type"]> = new Set([
   "tool_call_streaming",
   "tool_call_started",
@@ -122,6 +130,10 @@ export function createSubagentRunner(
       // Messages sent to the turn are the parent's.
       pendingInput: undefined,
       onEvent: async (event) => {
+        if (parent.onSubagentEvent && request.callId) {
+          await parent.onSubagentEvent(event, request.callId);
+          return;
+        }
         if (SUBAGENT_EVENTS.has(event.type)) {
           await parent.onEvent?.(event);
         }

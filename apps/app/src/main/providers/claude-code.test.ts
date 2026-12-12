@@ -2,14 +2,16 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import { describe, expect, it } from "vitest";
-import type { BackgroundTask, RunEvent } from "../../shared/types";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { applyRunEvent } from "../../shared/reducer";
+import type { AssistantMessage, BackgroundTask, RunEvent } from "../../shared/types";
 import type { RunContext } from "./types";
 import {
   BackgroundTaskList,
   ClaudeCodeProvider,
   type StartQuery,
   claudeCodeEnv,
+  claudeUsageEnv,
   claudeModelOptions,
   describeClaudeTool,
   CLAUDE_NOT_FOUND,
@@ -286,6 +288,64 @@ describe("claudeModelOptions", () => {
   });
 });
 
+describe("the plan's usage", () => {
+  const answer = {
+    subscription_type: "max",
+    rate_limits_available: true,
+    rate_limits: {
+      five_hour: { utilization: 12, resets_at: "2999-01-01T00:00:00Z" },
+      seven_day: { utilization: 40, resets_at: "2999-01-02T00:00:00Z" },
+    },
+  };
+
+  it("is read when it is asked for, by a process of its own that may ask Anthropic", async () => {
+    // The tests may run in a terminal of Claude Code's own, which sets the switch.
+    vi.stubEnv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "");
+    onTestFinished(() => void vi.unstubAllEnvs());
+    const claude = fakeClaudeCode();
+    claude.usage.answer = answer;
+    const provider = new ClaudeCodeProvider(
+      async () => process.execPath,
+      async () => false,
+      async () => claude.query,
+    );
+    // Nothing was reported yet, and nothing is read unasked.
+    expect(await provider.planUsage()).toBeNull();
+    expect(claude.usage.reads).toBe(0);
+
+    const usage = await provider.planUsage({ refresh: true });
+    expect(usage?.plan).toBe("max");
+    expect(usage?.windows.map((window) => window.usedPercent)).toEqual([12, 40]);
+    expect(claude.usage.reads).toBe(1);
+    // No thread's process was started for it.
+    expect(claude.starts()).toBe(0);
+    expect(claude.usage.env?.["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]).toBeUndefined();
+    expect(claude.usage.env?.["DISABLE_TELEMETRY"]).toBe("1");
+
+    // What was read stays when a later read has no answer.
+    claude.usage.answer = null;
+    expect((await provider.planUsage({ refresh: true }))?.plan).toBe("max");
+    expect(claude.usage.reads).toBe(2);
+  });
+
+  it("keeps the telemetry switches, and the user's own switch for every request", () => {
+    expect(claudeUsageEnv(false, { PATH: "x" })).toEqual({
+      PATH: "x",
+      DO_NOT_TRACK: "1",
+      DISABLE_TELEMETRY: "1",
+      DISABLE_ERROR_REPORTING: "1",
+      DISABLE_BUG_COMMAND: "1",
+      DISABLE_AUTOUPDATER: "1",
+      CLAUDE_AGENT_SDK_CLIENT_APP: "flixa-app",
+    });
+    expect(
+      claudeUsageEnv(false, { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" })[
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
+      ],
+    ).toBe("1");
+  });
+});
+
 describe("claudeCodeEnv", () => {
   it("turns Claude Code's telemetry off unless the user allowed it", () => {
     expect(claudeCodeEnv(false, { PATH: "x" })).toEqual({
@@ -324,7 +384,7 @@ describe("a tool call Claude is still writing", () => {
       streamed: new Set<string>(),
       deniedCalls: new Set<string>(),
       writing: new Map(),
-      subagentSteps: new Map(),
+      subagentMessages: new Map<string, string>(),
     };
     const stream = (event: unknown) =>
       handleMessage(
@@ -370,7 +430,7 @@ describe("the context Claude Code reports", () => {
       streamed: new Set<string>(),
       deniedCalls: new Set<string>(),
       writing: new Map(),
-      subagentSteps: new Map<string, string[]>(),
+      subagentMessages: new Map<string, string>(),
     };
     const handle = (message: unknown) =>
       handleMessage(message as SDKMessage, context, seen, "msg_1");
@@ -405,7 +465,7 @@ describe("the context Claude Code reports", () => {
       streamed: new Set<string>(),
       deniedCalls: new Set<string>(),
       writing: new Map(),
-      subagentSteps: new Map<string, string[]>(),
+      subagentMessages: new Map<string, string>(),
     };
     const handle = (message: unknown) =>
       handleMessage(message as SDKMessage, context, seen, "msg_1");
@@ -476,37 +536,61 @@ describe("the context Claude Code reports", () => {
 });
 
 describe("a subagent at work", () => {
-  it("shows its tool calls inside its Agent call, and keeps them above its report", () => {
+  it("shows its conversation inside its Agent call: its text and its tool calls", () => {
     const events: RunEvent[] = [];
     const context = { emit: (event: RunEvent) => events.push(event) } as unknown as RunContext;
     const seen = {
       streamed: new Set<string>(),
       deniedCalls: new Set<string>(),
       writing: new Map(),
-      subagentSteps: new Map<string, string[]>(),
+      subagentMessages: new Map<string, string>(),
     };
     const handle = (message: unknown) =>
       handleMessage(message as SDKMessage, context, seen, "msg_1");
-    const subagentCall = (id: string, name: string, input: Record<string, unknown>) =>
-      handle({
-        type: "assistant",
-        parent_tool_use_id: "toolu_agent",
-        message: {
-          id: `msg_${id}`,
-          content: [
-            { type: "text", text: "Looking around." },
-            { type: "tool_use", id, name, input },
-          ],
-        },
-      });
+    const command = `pnpm test -- ${"x".repeat(120)}\necho done`;
 
-    subagentCall("toolu_a", "Grep", { pattern: "Running" });
-    subagentCall("toolu_b", "Read", { file_path: "src/a.ts" });
-    // The subagent's tool result belongs to it, not to the transcript.
+    handle({
+      type: "assistant",
+      parent_tool_use_id: null,
+      message: {
+        id: "msg_1",
+        content: [
+          {
+            type: "tool_use",
+            id: "toolu_agent",
+            name: "Agent",
+            input: { description: "find it", prompt: "Find where runs start.\nReport the file." },
+          },
+        ],
+      },
+    });
+    // Text that came piece by piece is not repeated by the whole message.
+    const stream = (event: unknown) =>
+      handle({ type: "stream_event", parent_tool_use_id: "toolu_agent", event });
+    stream({ type: "message_start", message: { id: "msg_s1", model: "m", usage: {} } });
+    stream({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Look" } });
+    stream({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ing." } });
+    handle({
+      type: "assistant",
+      parent_tool_use_id: "toolu_agent",
+      message: {
+        id: "msg_s1",
+        content: [
+          { type: "text", text: "Looking." },
+          { type: "tool_use", id: "toolu_a", name: "Bash", input: { command } },
+        ],
+      },
+    });
     handle({
       type: "user",
       parent_tool_use_id: "toolu_agent",
-      message: { content: [{ type: "tool_result", tool_use_id: "toolu_b", content: "x" }] },
+      message: { content: [{ type: "tool_result", tool_use_id: "toolu_a", content: "ok" }] },
+    });
+    // A message that was not streamed gives its text whole.
+    handle({
+      type: "assistant",
+      parent_tool_use_id: "toolu_agent",
+      message: { id: "msg_s2", content: [{ type: "text", text: "It is in runs.ts." }] },
     });
     handle({
       type: "user",
@@ -517,16 +601,67 @@ describe("a subagent at work", () => {
     });
 
     expect(events).toEqual([
-      { type: "tool_output", callId: "toolu_agent", output: "Grep Running" },
-      { type: "tool_output", callId: "toolu_agent", output: "Grep Running\nRead src/a.ts" },
       {
-        type: "tool_finished",
+        type: "tool_started",
         callId: "toolu_agent",
+        name: "Agent",
+        title: "Agent find it",
+        input: "Find where runs start.\nReport the file.",
+      },
+      { type: "text_delta", delta: "Look", parentCallId: "toolu_agent" },
+      { type: "text_delta", delta: "ing.", parentCallId: "toolu_agent" },
+      {
+        type: "tool_started",
+        callId: "toolu_a",
+        name: "Bash",
+        title: `Bash: ${command.slice(0, 77)}…`,
+        // The whole command, which the title shortens to a line.
+        input: command,
+        parentCallId: "toolu_agent",
+      },
+      { type: "tool_finished", callId: "toolu_a", status: "done", output: "ok" },
+      { type: "text_delta", delta: "It is in runs.ts.", parentCallId: "toolu_agent" },
+      { type: "tool_finished", callId: "toolu_agent", status: "done", output: "Found it." },
+    ]);
+
+    const reply = events.reduce(applyRunEvent, {
+      id: "m1",
+      role: "assistant",
+      provider: "claude-code",
+      providerLabel: "Claude Code",
+      model: "m",
+      parts: [],
+      status: "running",
+      createdAt: 0,
+    } as AssistantMessage);
+    expect(reply.parts).toEqual([
+      {
+        type: "tool",
+        callId: "toolu_agent",
+        name: "Agent",
+        title: "Agent find it",
         status: "done",
-        output: "Grep Running\nRead src/a.ts\n\nFound it.",
+        input: "Find where runs start.\nReport the file.",
+        output: "Found it.",
+        questions: undefined,
+        note: undefined,
+        transcript: [
+          { type: "text", text: "Looking." },
+          {
+            type: "tool",
+            callId: "toolu_a",
+            name: "Bash",
+            title: `Bash: ${command.slice(0, 77)}…`,
+            status: "done",
+            input: command,
+            output: "ok",
+            questions: undefined,
+            note: undefined,
+          },
+          { type: "text", text: "It is in runs.ts." },
+        ],
       },
     ]);
-    expect(seen.subagentSteps.size).toBe(0);
   });
 });
 
@@ -557,7 +692,22 @@ function fakeClaudeCode() {
     }
   }
   let starts = 0;
-  const query = ((params: { prompt: AsyncIterable<SDKUserMessage> }) => {
+  const usage = { reads: 0, env: null as NodeJS.ProcessEnv | null, answer: null as unknown };
+  const query = ((params: {
+    prompt: AsyncIterable<SDKUserMessage>;
+    options?: { env?: NodeJS.ProcessEnv };
+  }) => {
+    // The process that only reads the plan's usage: it gets no prompt and is closed again.
+    if (params.options?.env?.["DISABLE_AUTOUPDATER"] === "1") {
+      usage.env = params.options.env;
+      return {
+        close: () => undefined,
+        usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => {
+          usage.reads += 1;
+          return usage.answer;
+        },
+      };
+    }
     starts += 1;
     // Like the real one, it exits when its input ends.
     void (async () => {
@@ -575,6 +725,8 @@ function fakeClaudeCode() {
     query,
     sent,
     stopped,
+    /** What Claude Code answers when asked for the plan's usage, and how it was asked. */
+    usage,
     starts: () => starts,
     /** Claude Code sends a message. */
     send: (message: Record<string, unknown>) => {

@@ -107,9 +107,10 @@ export interface Provider {
   steer?(threadId: string, message: SteerMessage): Promise<void>;
   /**
    * How much of the account's plan limits is used, for agents that report it. Null when
-   * it is not known (no plan limits, signed out, nothing reported yet).
+   * it is not known (no plan limits, signed out, nothing reported yet). With `refresh`,
+   * the agent is asked now, where what it last reported would be given otherwise.
    */
-  planUsage?(): Promise<AgentUsage | null>;
+  planUsage?(options?: { refresh?: boolean }): Promise<AgentUsage | null>;
   /** Stop one of the background tasks reported through `ProviderHost`. */
   stopBackgroundTask?(threadId: string, taskId: string): Promise<void>;
   /**

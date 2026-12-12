@@ -122,7 +122,8 @@ from the repository root: `docker build -f apps/backend/Dockerfile .`
   - `node/task.ts`: sub-agents. `withSubagents(loopOptions, workspaceRoot)` adds the `Task`
     tool and names the definitions there are; a task runs as a `runAgentLoop` of its own
     with the parent's client, host, mode and guards (`createSubagentRunner`), and the
-    client sees its tool calls but not its text. Used wherever a turn is one
+    client sees its tool calls but not its text (with `onSubagentEvent`, all of its
+    events instead, each with the id of its `Task` call: the app). Used wherever a turn is one
     `runAgentLoop` (the app's Flixa provider, the extension, Zed). The CLI and the app's
     API-key providers run the same `Task` tool (`createTaskTool`) on their own loops.
   - `node/memory.ts`: `/memory` (`runMemoryCommand`) and the one-line `# note`

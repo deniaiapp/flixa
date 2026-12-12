@@ -84,10 +84,18 @@ describe("RunManager queue", () => {
     // No notice between queued runs; one when the last run ends.
     expect(notices).toEqual([]);
 
+    // The notice says what the reply ended with.
+    pending[1]!.context.emit({ type: "text_delta", delta: "**Both** are done." });
     pending[1]!.finish({ state: {}, status: "completed" });
     await settle();
     expect(notices).toEqual([
-      { kind: "finished", threadId: "t", title: "first", status: "completed" },
+      {
+        kind: "finished",
+        threadId: "t",
+        title: "first",
+        status: "completed",
+        summary: "Both are done.",
+      },
     ]);
   });
 

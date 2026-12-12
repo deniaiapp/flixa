@@ -17,6 +17,7 @@ import type {
 import { completeStringArguments, CORE_TOOLS } from "@deniai/flixa-core";
 import { createNodeToolHost } from "@deniai/flixa-core/node";
 import { claudeContextParts } from "./context-parts";
+import { toolInputText } from "./tool-input";
 import { claudePlanUsage, claudeUsage, currentUsage, mergeUsage } from "./usage";
 import type {
   AgentCommand,
@@ -92,6 +93,30 @@ export function claudeCodeEnv(
     ([key]) => !(allowTelemetry && TELEMETRY_SWITCHES.includes(key)),
   );
   return { ...base, ...Object.fromEntries(privacy), CLAUDE_AGENT_SDK_CLIENT_APP: "flixa-app" };
+}
+
+/** The switch that stands for the others, and for every request Claude Code can do without. */
+const NONESSENTIAL_TRAFFIC = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC";
+
+/**
+ * The environment of the process that only reads the plan's usage. With
+ * `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, Claude Code does not ask Anthropic for it
+ * and answers with no limits, so this one process goes without that switch and with the
+ * ones it stands for, each by its own name. A user who set the switch for the app or the
+ * provider keeps it, and gets the limits Claude Code sends with its replies alone.
+ */
+export function claudeUsageEnv(
+  allowTelemetry: boolean,
+  base: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const env = claudeCodeEnv(allowTelemetry, base);
+  const own = Object.keys(base).some(
+    (key) => key.toUpperCase() === NONESSENTIAL_TRAFFIC && Boolean(base[key]),
+  );
+  if (!own) {
+    delete env[NONESSENTIAL_TRAFFIC];
+  }
+  return { ...env, DISABLE_AUTOUPDATER: "1" };
 }
 
 const PERMISSION_MODES: Readonly<Record<ApprovalLevel, PermissionMode>> = {
@@ -324,8 +349,10 @@ export class ClaudeCodeProvider implements Provider {
   /** Claude Code's model list, once read, and the read in progress. */
   private models: { options: ModelOption[]; readAt: number; startedWith: string } | null = null;
   private modelsRead: Promise<ModelOption[]> | null = null;
-  /** The plan limits Claude Code last reported with a reply. */
+  /** The plan limits Claude Code last reported: with a reply, or when asked. */
   private rateLimits: AgentUsage | null = null;
+  /** The read of the plan's usage in progress. */
+  private usageRead: Promise<void> | null = null;
   private host: ProviderHost | null = null;
   /** Thread id -> its Claude Code process: for one turn, or for as long as it has background tasks. */
   private readonly sessions = new Map<string, LiveSession>();
@@ -431,10 +458,14 @@ export class ClaudeCodeProvider implements Provider {
 
   /**
    * The claude.ai plan's limits as Claude Code last reported them: with its replies, and
-   * in its usage answer at the end of each turn (`readPlanUsage`). There are none before
-   * the first turn since the app started, and none at all with an API key.
+   * in its usage answer (`readPlanUsage`), asked for at the end of each turn and, with
+   * `refresh`, now. Without a read there are none before the first turn since the app
+   * started, and there are none at all with an API key.
    */
-  async planUsage(): Promise<AgentUsage | null> {
+  async planUsage(options?: { refresh?: boolean }): Promise<AgentUsage | null> {
+    if (options?.refresh) {
+      await this.readPlanUsage();
+    }
     return currentUsage(this.rateLimits);
   }
 
@@ -702,7 +733,7 @@ export class ClaudeCodeProvider implements Provider {
     const turn: Turn = {
       context,
       deniedCalls,
-      seen: { streamed: new Set(), deniedCalls, writing: new Map(), subagentSteps: new Map() },
+      seen: { streamed: new Set(), deniedCalls, writing: new Map(), subagentMessages: new Map() },
       currentMessageId: null,
       failure: null,
       end,
@@ -846,11 +877,13 @@ export class ClaudeCodeProvider implements Provider {
           if (!turn) {
             return { behavior: "deny", message: "The session was closed." };
           }
+          const full = toolInputText(toolName, input);
           turn.context.emit({
             type: "tool_started",
             callId: options.toolUseID,
             name: toolName,
             title: describeClaudeTool(toolName, input),
+            ...(full === undefined ? {} : { input: full }),
           });
           const note =
             options.title ?? options.decisionReason ?? `${toolName} needs your approval.`;
@@ -927,7 +960,11 @@ export class ClaudeCodeProvider implements Provider {
         if (message.type !== "result") {
           continue;
         }
-        await Promise.all([this.reportContext(session, turn), this.readPlanUsage(session)]);
+        await Promise.all([
+          this.reportContext(session, turn),
+          // The turn does not wait long for it: a late answer shows with the next read.
+          Promise.race([this.readPlanUsage(), delay(PLAN_USAGE_WAIT_MS)]),
+        ]);
         // A steer that came too late for this turn runs as a turn of its own, right after.
         if (session.steers.size > 0) {
           continue;
@@ -977,29 +1014,49 @@ export class ClaudeCodeProvider implements Provider {
   }
 
   /**
-   * Ask Claude Code for the plan's usage as a turn ends: the data behind its `/usage`,
-   * which has what the rate limit events leave out, the weekly limit of a model with one
-   * of its own (Fable). Claude Code reads it from Anthropic with its own sign-in. The call
-   * is experimental in the SDK: without an answer, what the events said stands.
+   * Ask Claude Code for the plan's usage: the data behind its `/usage`, which has what
+   * the rate limit events leave out, the weekly limit of a model with one of its own
+   * (Fable). Claude Code reads it from Anthropic with its own sign-in. A process of its
+   * own answers, one that gets no prompt (no tokens are spent) and has the environment
+   * the read needs (`claudeUsageEnv`): a thread's process does not ask Anthropic. One
+   * read at a time. The call is experimental in the SDK: without an answer, what the
+   * events said stands.
    */
-  private async readPlanUsage(session: LiveSession): Promise<void> {
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      const usage = await Promise.race([
-        session.query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({
-          // Only the limits: the rest is a scan of a week of transcripts.
-          skipBehaviors: true,
-        }),
-        new Promise<null>((resolve) => {
-          timer = setTimeout(() => resolve(null), PLAN_USAGE_TIMEOUT_MS);
-        }),
-      ]);
-      this.rateLimits = mergeUsage(this.rateLimits, claudePlanUsage(usage));
-    } catch {
-      // An older Claude Code, or no answer from Anthropic.
-    } finally {
-      clearTimeout(timer);
-    }
+  private readPlanUsage(): Promise<void> {
+    this.usageRead ??= (async () => {
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        const query = await this.loadQuery();
+        const session = query({
+          prompt: noPrompt(),
+          options: {
+            pathToClaudeCodeExecutable: await this.executable(),
+            settingSources: ["user"],
+            env: claudeUsageEnv(await this.allowTelemetry(), await this.baseEnv()),
+          },
+        });
+        try {
+          const usage = await Promise.race([
+            session.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({
+              // Only the limits: the rest is a scan of a week of transcripts.
+              skipBehaviors: true,
+            }),
+            new Promise<null>((resolve) => {
+              timer = setTimeout(() => resolve(null), PLAN_USAGE_TIMEOUT_MS);
+            }),
+          ]);
+          this.rateLimits = mergeUsage(this.rateLimits, claudePlanUsage(usage));
+        } finally {
+          session.close();
+        }
+      } catch {
+        // Not installed, an older Claude Code, or no answer from Anthropic.
+      } finally {
+        clearTimeout(timer);
+        this.usageRead = null;
+      }
+    })();
+    return this.usageRead;
   }
 
   /** The run that shows what Claude Code does now; null when the session closes first. */
@@ -1093,7 +1150,16 @@ export class ClaudeCodeProvider implements Provider {
 /** How long a turn's end waits for Claude Code's count of its context. */
 const CONTEXT_USAGE_TIMEOUT_MS = 2_000;
 /** How long a turn's end waits for the plan's usage, which Claude Code asks Anthropic for. */
-const PLAN_USAGE_TIMEOUT_MS = 3_000;
+const PLAN_USAGE_TIMEOUT_MS = 15_000;
+
+/** How long the end of a turn waits for that read. */
+const PLAN_USAGE_WAIT_MS = 3_000;
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms).unref();
+  });
+}
 
 /** How long a process with no turn and no background task left is kept. */
 const IDLE_SESSION_MS = 60_000;
@@ -1291,17 +1357,12 @@ type WritingCalls = Map<number, { id: string; name: string; json: string; title:
 /** How much of a call's input is read for its title while it is being written. */
 const WRITING_TITLE_LIMIT = 2_000;
 
-/** The tool calls a subagent has made so far, one title each, by its Agent call's ID. */
-type SubagentSteps = Map<string, string[]>;
-
-/** How many of a subagent's latest steps its Agent call shows. */
-const SUBAGENT_STEP_LIMIT = 200;
-
 export interface SeenMessages {
   streamed: Set<string>;
   deniedCalls: ReadonlySet<string>;
   writing: WritingCalls;
-  subagentSteps: SubagentSteps;
+  /** The message each subagent is writing, by its Agent call's ID. */
+  subagentMessages: Map<string, string>;
   /** The model request in progress: its model and what its prompt takes, cache included. */
   request?: { model: string; promptTokens: number };
   /** Compactions of the turn so far, and whether the last one is still under way. */
@@ -1357,14 +1418,31 @@ export function handleMessage(
   seen: SeenMessages,
   currentMessageId: string | null,
 ): HandledMessage {
-  const { streamed, deniedCalls, writing, subagentSteps } = seen;
+  const { streamed, deniedCalls, writing, subagentMessages } = seen;
   switch (message.type) {
     case "stream_event": {
-      // Subagent output stays inside its Task tool call.
+      const event = message.event;
+      // What a subagent writes goes into its Agent call, as it writes it. Its tool calls
+      // come whole, with its messages.
       if (message.parent_tool_use_id) {
+        const parentCallId = message.parent_tool_use_id;
+        if (event.type === "message_start") {
+          subagentMessages.set(parentCallId, event.message.id);
+        } else if (event.type === "content_block_delta") {
+          if (event.delta.type === "text_delta" && event.delta.text) {
+            context.emit({ type: "text_delta", delta: event.delta.text, parentCallId });
+          } else if (event.delta.type === "thinking_delta" && event.delta.thinking) {
+            context.emit({ type: "reasoning_delta", delta: event.delta.thinking, parentCallId });
+          } else {
+            return { currentMessageId };
+          }
+          const writingId = subagentMessages.get(parentCallId);
+          if (writingId) {
+            streamed.add(writingId);
+          }
+        }
         return { currentMessageId };
       }
-      const event = message.event;
       if (event.type === "message_start") {
         writing.clear();
         const prompt = promptTokens(event.message.usage);
@@ -1428,35 +1506,36 @@ export function handleMessage(
       return { currentMessageId };
     }
     case "assistant": {
-      // A subagent's own tool calls show inside its Agent call, so a long one is not a
-      // silent "Running". Its text stays out: the Agent call's result carries its report.
-      if (message.parent_tool_use_id) {
-        recordSubagentSteps(message.parent_tool_use_id, message.message.content, {
-          context,
-          subagentSteps,
-        });
-        return { currentMessageId };
-      }
+      // A subagent's conversation shows inside its Agent call: what it writes and the
+      // tool calls it makes.
+      const parentCallId = message.parent_tool_use_id ?? undefined;
+      const inSubagent = parentCallId ? { parentCallId } : {};
       const alreadyStreamed = streamed.has(message.message.id);
       for (const block of message.message.content) {
         if (block.type === "text" && !alreadyStreamed) {
           if (block.text) {
-            context.emit({ type: "text_delta", delta: block.text });
+            context.emit({ type: "text_delta", delta: block.text, ...inSubagent });
           }
         } else if (block.type === "thinking" && !alreadyStreamed) {
           if (block.thinking) {
-            context.emit({ type: "reasoning_delta", delta: block.thinking });
+            context.emit({ type: "reasoning_delta", delta: block.thinking, ...inSubagent });
           }
         } else if (block.type === "tool_use") {
           const input = isRecord(block.input) ? block.input : {};
           const name = flixaToolName(block.name);
+          const full = toolInputText(name, input);
           context.emit({
             type: "tool_started",
             callId: block.id,
             name,
             title: describeClaudeTool(name, input),
+            ...(full === undefined ? {} : { input: full }),
+            ...inSubagent,
           });
         }
+      }
+      if (parentCallId) {
+        return { currentMessageId };
       }
       if (message.error) {
         return { currentMessageId, failure: `Claude Code error: ${message.error}` };
@@ -1464,26 +1543,21 @@ export function handleMessage(
       return { currentMessageId };
     }
     case "user": {
-      if (message.parent_tool_use_id) {
-        return { currentMessageId };
-      }
+      // A subagent's tool results end its own calls (found by their IDs, inside its Agent
+      // call); the task it was given is that call's input.
       const content = message.message.content;
       if (!Array.isArray(content)) {
         return { currentMessageId };
       }
       for (const block of content) {
         if (block.type === "tool_result") {
-          const result = toolResultText(block.content);
-          const steps = subagentSteps.get(block.tool_use_id);
-          subagentSteps.delete(block.tool_use_id);
-          // A finished subagent keeps its steps above its report.
-          const output = steps?.length ? `${steps.join("\n")}\n\n${result}` : result;
+          subagentMessages.delete(block.tool_use_id);
           const denied = deniedCalls.has(block.tool_use_id);
           context.emit({
             type: "tool_finished",
             callId: block.tool_use_id,
             status: denied ? "denied" : block.is_error ? "failed" : "done",
-            output,
+            output: toolResultText(block.content),
           });
         }
       }
@@ -1557,29 +1631,6 @@ export function handleMessage(
     default:
       return { currentMessageId };
   }
-}
-
-/** Add a subagent's new tool calls to its Agent call's steps and show them there. */
-function recordSubagentSteps(
-  parentCallId: string,
-  content: unknown,
-  { context, subagentSteps }: { context: RunContext; subagentSteps: SubagentSteps },
-): void {
-  if (!Array.isArray(content)) {
-    return;
-  }
-  const titles = content
-    .filter(
-      (block): block is { type: "tool_use"; name: string; input: unknown } =>
-        isRecord(block) && block["type"] === "tool_use" && typeof block["name"] === "string",
-    )
-    .map((block) => describeClaudeTool(block.name, isRecord(block.input) ? block.input : {}));
-  if (titles.length === 0) {
-    return;
-  }
-  const steps = [...(subagentSteps.get(parentCallId) ?? []), ...titles].slice(-SUBAGENT_STEP_LIMIT);
-  subagentSteps.set(parentCallId, steps);
-  context.emit({ type: "tool_output", callId: parentCallId, output: steps.join("\n") });
 }
 
 function toolResultText(content: unknown): string {

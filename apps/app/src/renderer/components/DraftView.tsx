@@ -175,8 +175,8 @@ export function DraftView({
       <TopBar
         actions={
           <>
-            <UsageMeter usage={usage} />
-            <AgentUsageMeter usage={agentUsage} label={providerLabel} />
+            <UsageMeter read={usage} />
+            <AgentUsageMeter read={agentUsage} provider={provider} label={providerLabel} />
             <GitControls />
             {IS_REMOTE ? null : <TerminalButton />}
             {IS_REMOTE ? null : <OpenInMenu project={project} onError={onError} />}
@@ -319,7 +319,7 @@ export function DraftView({
             model={model}
             models={models}
             loading={loading}
-            plan={usage?.plan}
+            plan={usage.usage?.plan}
             projectId={project.id}
             version={providersVersion}
             onPick={(nextProvider, nextModel) => {

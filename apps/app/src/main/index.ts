@@ -397,7 +397,7 @@ async function main(): Promise<void> {
         notice.kind === "approval"
           ? tm("notifyApproval", { note: notice.note })
           : notice.status === "completed"
-            ? tm("notifyFinished")
+            ? notice.summary || tm("notifyFinished")
             : tm("notifyFailed");
       const notification = new Notification({ title: notice.title, body: body.slice(0, 200) });
       notification.on("click", () => {

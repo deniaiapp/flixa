@@ -417,6 +417,25 @@ export interface ToolPart {
   questions?: { id: string; items: ToolQuestion[] };
   /** The model is still writing the call; its name and title may yet change. */
   writing?: boolean;
+  /**
+   * What the call was given, in full, where its title shortens it: the whole command of
+   * a shell call, the task of a sub-agent.
+   */
+  input?: string;
+  /**
+   * A sub-agent's own conversation, in the call that started it: what it wrote, its
+   * reasoning and its tool calls, in order.
+   */
+  transcript?: AssistantPart[];
+}
+
+/** Whether a call, or one a sub-agent of it made, waits for the user. */
+export function toolAwaitsUser(part: ToolPart): boolean {
+  return (
+    part.status === "pending_approval" ||
+    part.questions !== undefined ||
+    (part.transcript ?? []).some((inner) => inner.type === "tool" && toolAwaitsUser(inner))
+  );
 }
 
 /**
@@ -757,14 +776,29 @@ export type RunEvent =
    * its own ended and it goes on from there.
    */
   | { type: "run_started"; userMessage?: UserMessage; message: AssistantMessage }
-  | { type: "text_delta"; delta: string }
-  | { type: "reasoning_delta"; delta: string }
+  /**
+   * Text and reasoning of the reply. With `parentCallId`, of the sub-agent that works for
+   * that tool call: it goes into the call's `transcript`.
+   */
+  | { type: "text_delta"; delta: string; parentCallId?: string }
+  | { type: "reasoning_delta"; delta: string; parentCallId?: string }
   /**
    * A tool call appears in the transcript. With `writing`, the model has only begun to
    * write it (a long edit takes a while): the event may repeat with a better title, and one
-   * without `writing` follows when the call is complete.
+   * without `writing` follows when the call is complete. With `parentCallId`, a sub-agent
+   * made the call: it belongs to that call's `transcript`, and moves there when it was
+   * shown before its sub-agent was known. Later events find a call by its `callId` alone.
    */
-  | { type: "tool_started"; callId: string; name: string; title: string; writing?: boolean }
+  | {
+      type: "tool_started";
+      callId: string;
+      name: string;
+      title: string;
+      writing?: boolean;
+      /** `ToolPart.input`. */
+      input?: string;
+      parentCallId?: string;
+    }
   | { type: "tool_output"; callId: string; output: string }
   | {
       type: "approval_requested";
@@ -799,7 +833,13 @@ export type RunEvent =
   /** The thread got a generated title. Not part of a message; may arrive after the run. */
   | { type: "title_changed"; title: string }
   | ({ type: "checkpoint" } & TurnCheckpoint)
-  | { type: "run_finished"; status: Exclude<RunStatus, "running">; error?: string };
+  | {
+      type: "run_finished";
+      status: Exclude<RunStatus, "running">;
+      error?: string;
+      /** What the reply ended with, for a notification (`replySummary`). Not saved. */
+      summary?: string;
+    };
 
 export interface ThreadEvent {
   threadId: string;

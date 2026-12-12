@@ -1,12 +1,13 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Markdown, { type Components } from "react-markdown";
-import type {
-  AssistantMessage,
-  AssistantPart,
-  ChatMessage,
-  CompactionPart,
-  ImageAttachment,
-  ToolPart,
+import {
+  toolAwaitsUser,
+  type AssistantMessage,
+  type AssistantPart,
+  type ChatMessage,
+  type CompactionPart,
+  type ImageAttachment,
+  type ToolPart,
 } from "../../shared/types";
 import { api } from "../lib/api";
 import { formatTokens } from "../lib/format";
@@ -197,6 +198,70 @@ function Questions({ questions }: { questions: NonNullable<ToolPart["questions"]
   );
 }
 
+/**
+ * A sub-agent's conversation, inside the call that started it: what it wrote, its
+ * reasoning and its tool calls, as in a reply.
+ */
+function SubagentTranscript({ parts, live }: { parts: AssistantPart[]; live: boolean }) {
+  const settings = useContext(SettingsContext);
+  const lastIndex = parts.length - 1;
+  return (
+    <div className="flex flex-col gap-2.5 px-3 py-2.5">
+      {groupParts(parts).map((block) => {
+        if (block.kind === "tools") {
+          return (
+            <ToolGroup
+              key={block.index}
+              parts={block.parts}
+              fold={
+                settings.collapseToolCalls &&
+                !live &&
+                block.parts.every((part) => part.status === "done" && !toolAwaitsUser(part))
+              }
+            />
+          );
+        }
+        if (block.part.type === "text") {
+          return (
+            <div key={block.index} className="markdown chat-text">
+              <Markdown remarkPlugins={MARKDOWN_PLUGINS} components={MARKDOWN_COMPONENTS}>
+                {block.part.text}
+              </Markdown>
+            </div>
+          );
+        }
+        if (block.part.type === "reasoning" && settings.showReasoning) {
+          return (
+            <Reasoning
+              key={block.index}
+              text={block.part.text}
+              live={live && block.index === lastIndex}
+            />
+          );
+        }
+        return null;
+      })}
+    </div>
+  );
+}
+
+/** What a call was given, in full: the whole command, the task of a sub-agent. */
+function ToolInput({ text }: { text: string }) {
+  const t = useMessages(transcriptMessages);
+  return (
+    <div className="group/code relative">
+      <pre className="code-text max-h-80 overflow-auto px-3 py-2.5 font-mono leading-relaxed whitespace-pre-wrap">
+        {text}
+      </pre>
+      <CopyButton
+        label={t("copyInput")}
+        getText={() => text}
+        className="absolute top-1.5 right-1.5 bg-raised opacity-0 group-focus-within/code:opacity-100 group-hover/code:opacity-100"
+      />
+    </div>
+  );
+}
+
 function ToolRow({ part }: { part: ToolPart }) {
   const t = useMessages(transcriptMessages);
   const [open, setOpen] = useState(false);
@@ -213,6 +278,13 @@ function ToolRow({ part }: { part: ToolPart }) {
     }
   };
   const hasOutput = Boolean(part.output?.trim());
+  const transcript = part.transcript ?? [];
+  // Opened, a row shows all there is of its call: its whole input, a sub-agent's
+  // conversation, and its output.
+  const canOpen = hasOutput || Boolean(part.input) || transcript.length > 0;
+  // A call of the sub-agent's that waits for the user shows without being opened.
+  const shown =
+    canOpen && (open || transcript.some((inner) => inner.type === "tool" && toolAwaitsUser(inner)));
   const pending = part.status === "pending_approval";
   // While the model writes the call, nothing runs yet. Not "Writing": that reads as
   // writing a file, and a Write call would show "Write … Writing".
@@ -228,16 +300,16 @@ function ToolRow({ part }: { part: ToolPart }) {
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
-        disabled={!hasOutput}
-        aria-expanded={hasOutput ? open : undefined}
+        disabled={!canOpen}
+        aria-expanded={canOpen ? shown : undefined}
         className="group/tool flex h-9 w-full items-center gap-2.5 px-3 text-left enabled:hover:bg-hover/60"
       >
         <StatusIcon status={part.status} />
         <span className="min-w-0 flex-1 truncate font-mono text-ui-12">{part.title}</span>
         {statusLabel ? <span className="shrink-0 text-ui-11 text-faint">{statusLabel}</span> : null}
-        {hasOutput ? (
+        {canOpen ? (
           <ChevronRightIcon
-            className={`h-3.5 w-3.5 text-faint transition-transform ${open ? "rotate-90" : ""}`}
+            className={`h-3.5 w-3.5 text-faint transition-transform ${shown ? "rotate-90" : ""}`}
           />
         ) : null}
       </button>
@@ -277,10 +349,18 @@ function ToolRow({ part }: { part: ToolPart }) {
       {part.status === "denied" && part.note ? (
         <p className="px-3 pb-2 pl-[2.375rem] text-ui-12 text-dim">{part.note}</p>
       ) : null}
-      {open && hasOutput ? (
-        <pre className="code-text max-h-80 overflow-auto border-t border-line bg-canvas px-3 py-2.5 font-mono leading-relaxed whitespace-pre-wrap text-dim">
-          {part.output}
-        </pre>
+      {shown ? (
+        <div className="divide-y divide-line border-t border-line bg-canvas">
+          {part.input ? <ToolInput text={part.input} /> : null}
+          {transcript.length > 0 ? (
+            <SubagentTranscript parts={transcript} live={part.status === "running"} />
+          ) : null}
+          {hasOutput ? (
+            <pre className="code-text max-h-80 overflow-auto px-3 py-2.5 font-mono leading-relaxed whitespace-pre-wrap text-dim">
+              {part.output}
+            </pre>
+          ) : null}
+        </div>
       ) : null}
     </div>
   );

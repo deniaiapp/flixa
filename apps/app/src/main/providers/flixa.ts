@@ -65,6 +65,7 @@ import { toDataUrl, type RunImage } from "../attachments";
 import { cleanTitle, TITLE_INSTRUCTIONS, titleRequest } from "../titles";
 import { ThreadShells } from "./shells";
 import { SteerInbox } from "./steer";
+import { toolInputText } from "./tool-input";
 import {
   errorMessage,
   type Provider,
@@ -456,6 +457,9 @@ export class FlixaProvider implements Provider {
             }),
           compaction: { thresholdTokens },
           beforeCompact: features.beforeCompact,
+          // A sub-agent's conversation shows inside the Task call it works for.
+          onSubagentEvent: (event, taskCallId) =>
+            forwardEvent(event, context, thresholdTokens, taskCallId),
           onEvent: (event) => {
             switch (event.type) {
               case "input_added":
@@ -623,14 +627,24 @@ function userItem(text: string, images: readonly RunImage[]): Record<string, unk
   };
 }
 
-/** `compactAt`: where the conversation is summarized, which is what its context holds. */
-function forwardEvent(event: AgentEvent, context: RunContext, compactAt: number): void {
+/**
+ * `compactAt`: where the conversation is summarized, which is what its context holds.
+ * With `parentCallId`, the event is of the sub-agent that works for that `Task` call: its
+ * text and tool calls go into the call, and its usage is not the thread's.
+ */
+function forwardEvent(
+  event: AgentEvent,
+  context: RunContext,
+  compactAt: number,
+  parentCallId?: string,
+): void {
+  const inSubagent = parentCallId ? { parentCallId } : {};
   switch (event.type) {
     case "text_delta":
-      context.emit({ type: "text_delta", delta: event.delta });
+      context.emit({ type: "text_delta", delta: event.delta, ...inSubagent });
       return;
     case "reasoning_delta":
-      context.emit({ type: "reasoning_delta", delta: event.delta });
+      context.emit({ type: "reasoning_delta", delta: event.delta, ...inSubagent });
       return;
     case "tool_call_streaming":
       context.emit({
@@ -639,16 +653,21 @@ function forwardEvent(event: AgentEvent, context: RunContext, compactAt: number)
         name: event.name,
         title: event.title,
         writing: true,
+        ...inSubagent,
       });
       return;
-    case "tool_call_started":
+    case "tool_call_started": {
+      const full = toolInputText(event.call.name, event.call.input);
       context.emit({
         type: "tool_started",
         callId: event.call.callId,
         name: event.call.name,
         title: event.call.title === event.call.name ? event.call.summary : event.call.title,
+        ...(full === undefined ? {} : { input: full }),
+        ...inSubagent,
       });
       return;
+    }
     case "safety_review_finished":
       if (!event.review.safe) {
         context.emit({
@@ -671,6 +690,9 @@ function forwardEvent(event: AgentEvent, context: RunContext, compactAt: number)
       });
       return;
     case "usage":
+      if (parentCallId) {
+        return;
+      }
       context.emit({
         type: "usage",
         inputTokens: event.usage.input_tokens,

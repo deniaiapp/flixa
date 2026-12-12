@@ -1208,9 +1208,15 @@ export function registerIpc(
       await restartProvidersOf(tool);
       return deps.flixa.externalTools();
     },
-    agentUsage: async (provider) => {
+    agentUsage: async (provider, refresh) => {
       assertProvider(provider);
-      return (await (await deps.providers.get(provider)).planUsage?.()) ?? null;
+      if (refresh !== undefined && typeof refresh !== "boolean") {
+        throw new Error("refresh must be a boolean.");
+      }
+      return (
+        (await (await deps.providers.get(provider)).planUsage?.({ refresh: refresh === true })) ??
+        null
+      );
     },
     startCodexLogin: async (provider) => {
       const login = await (await codexProvider(provider)).startLogin();

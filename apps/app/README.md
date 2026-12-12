@@ -162,8 +162,16 @@ Details:
   when each resets. Codex reads it from OpenAI with its own ChatGPT sign-in when the
   thread is shown and when a run starts or ends. Claude Code sends it with its replies, and
   at the end of each turn the app asks it for the data behind its `/usage` (Claude Code
-  reads that from Anthropic with its own sign-in), so it appears after the first turn since
-  the app started. An
+  reads that from Anthropic with its own sign-in). **Click a meter to read it again at
+  any time**, Deni AI's too; before Claude Code's first turn since the app started, its
+  meter is a button that reads it. For that read the app starts a Claude Code that gets
+  no prompt (no tokens are spent) and, unlike every other one it starts, goes without
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`: with that switch Claude Code does not ask
+  for its usage at all. Telemetry, error reporting and its updater stay off there by
+  their own switches, and a switch you set yourself is kept: set it to `1` in the
+  provider's environment variables to turn the read off. The app says so in a line
+  under Settings → Providers → Claude Code, with a link to the help center's account of
+  it. An
   account on an API key has no plan limits, and shows none.
 - **Compaction**: when Flixa, Codex, Claude Code, or an ACP agent summarizes the earlier
   conversation, a line across the reply shows where, with the context's size before and
@@ -197,8 +205,10 @@ Details:
   `FLIXA_TRUST_PROJECT_SETTINGS=1` / `FLIXA_TRUST_PROJECT_HOOKS=1`. This goes for the
   Flixa provider and the API-key providers. Both also have sub-agents: the
   agent hands a self-contained task to one (`Task`), built in or your own
-  (`agents/<name>.md` in the same folders), and gets back only its report; its tool calls
-  show in the thread. A one-line message that begins with `#` is saved as a note to the
+  (`agents/<name>.md` in the same folders), and gets back only its report. Open the
+  `Task` call in the thread to read the sub-agent's own conversation: its task, what it
+  wrote, and its tool calls (the same goes for Claude Code's `Agent` calls). An opened
+  shell call shows its whole command above its output. A one-line message that begins with `#` is saved as a note to the
   project's `AGENTS.md` instead of being sent, and `/memory` shows or adds notes.
   Flixa's own agent can search the web (`WebSearch`): it asks first unless the thread
   allows everything or an allow rule names `WebSearch`, and a search is paid from your
@@ -342,7 +352,7 @@ until you turn it on the app listens on nothing.
 
 ## Settings
 
-Settings (`Ctrl/Cmd+,`) has nine tabs:
+Settings (`Ctrl/Cmd+,`) has eight tabs:
 
 - **General**: theme, language (English or Japanese; **System** follows the system's
   language where the app has it), the fonts of the interface and of code (one or more installed fonts,
@@ -357,12 +367,12 @@ Settings (`Ctrl/Cmd+,`) has nine tabs:
   text-editing combinations (copy, paste, undo, select all) cannot be taken.
 - **Git**: per-turn snapshots (turn them off and new turns have no **Changes** and cannot
   restore files on rewind), and ignoring whitespace in the changes panel.
-- **Providers**: Deni AI Flixa, Codex, Claude Code, Antigravity, OpenCode, Grok Build, Pi, and ACP agents. Each provider can be
+- **Providers**: Deni AI Flixa, Codex, Claude Code, Antigravity, OpenCode, Grok Build, Pi, ACP agents, and the
+  API-key providers (Anthropic, OpenAI, Google Gemini, OpenRouter, and OpenAI-compatible servers). Each provider can be
   given a name of your own (**Name** on its page, **Rename** on an ACP agent): the model
   menu, threads, and replies then show it, earlier threads included. Renaming changes
   nothing else and ends nothing the provider has running; **Reset** brings a built-in
   provider's own name back.
-- **API keys**: Anthropic, OpenAI, Google Gemini, OpenRouter, and OpenAI-compatible servers.
 - **Remote access**: off by default; see [Remote access](#remote-access).
 - **Licenses**: the app's MIT license, and every open-source package shipped with it with
   its license text. The list is written when the app is built (`dist/licenses.json`), from

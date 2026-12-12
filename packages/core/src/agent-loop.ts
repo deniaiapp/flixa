@@ -135,6 +135,12 @@ export interface AgentLoopOptions {
   ) => Promise<string | null | undefined>;
   toolContext?: Pick<ToolContext, "allowShell" | "allowFileEdits" | "onBeforeFileChange">;
   onEvent?: (event: AgentEvent) => void | Promise<void>;
+  /**
+   * Every event of a sub-agent's turn (its text and reasoning too), with the id of the
+   * `Task` call it works for. Without it, `onEvent` gets the sub-agent's tool calls, with
+   * nothing that tells them from the turn's own.
+   */
+  onSubagentEvent?: (event: AgentEvent, taskCallId: string) => void | Promise<void>;
   signal?: AbortSignal;
   /** Defaults to 40 model requests per turn. */
   maxSteps?: number;

@@ -159,12 +159,20 @@ describe("an API-key provider with the user's setup for the agent", () => {
     expect(subMessages.filter((message) => message["role"] === "user")).toHaveLength(1);
     expect(JSON.stringify(subMessages)).toContain("Read notes.txt.");
     expect(JSON.stringify(subMessages)).not.toContain("what is in notes.txt?");
-    // The model gets the report; the thread shows both tool calls and only the answer's text.
+    // The model gets the report; the thread shows the sub-agent's conversation inside its
+    // Task call, and the answer as the reply's own text.
     expect(JSON.stringify(requests[3])).toContain("notes.txt says 42.");
-    const started = events.flatMap((event) => (event.type === "tool_started" ? [event.name] : []));
-    expect(started).toContain("Task");
-    expect(started).toContain("Read");
+    const started = events.flatMap((event) =>
+      event.type === "tool_started" && !event.writing
+        ? [{ name: event.name, input: event.input, parentCallId: event.parentCallId }]
+        : [],
+    );
+    expect(started).toEqual([
+      { name: "Task", input: "Read notes.txt.", parentCallId: undefined },
+      { name: "Read", input: undefined, parentCallId: "call_task" },
+    ]);
     expect(events.filter((event) => event.type === "text_delta")).toEqual([
+      { type: "text_delta", delta: "notes.txt says 42.", parentCallId: "call_task" },
       { type: "text_delta", delta: "It says 42." },
     ]);
   });
