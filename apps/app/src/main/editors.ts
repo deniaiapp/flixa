@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
-import { lstatSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { existsSync, lstatSync } from "node:fs";
+import { delimiter, join, win32 } from "node:path";
 import { shell } from "electron";
 import { FILE_MANAGER_ID, TERMINAL_ID, type EditorInfo } from "../shared/types";
 import { findOnPath } from "./executables";
@@ -10,6 +10,11 @@ interface EditorSpec {
   label: string;
   /** Command-line launcher name, without extension. */
   command: string;
+  /**
+   * Where its Windows installer puts the program, under %LOCALAPPDATA%, for an editor whose
+   * installer does not add it to PATH.
+   */
+  windowsInstall?: string;
 }
 
 const EDITORS: readonly EditorSpec[] = [
@@ -19,6 +24,7 @@ const EDITORS: readonly EditorSpec[] = [
   { id: "windsurf", label: "Windsurf", command: "windsurf" },
   { id: "zed", label: "Zed", command: "zed" },
   { id: "vscodium", label: "VSCodium", command: "codium" },
+  { id: "lumen", label: "Lumen", command: "lumen", windowsInstall: "Programs/Lumen/Lumen.exe" },
 ];
 
 function fileManagerLabel(): string {
@@ -26,10 +32,28 @@ function fileManagerLabel(): string {
   return process.platform === "win32" ? "File Explorer" : "File manager";
 }
 
-function findLauncher(command: string): string | null {
-  return process.platform === "win32"
-    ? findOnPath([`${command}.exe`, `${command}.cmd`])
-    : findOnPath([command]);
+/** An editor's program where its Windows installer puts it, when it is there. */
+export function installedEditor(
+  windowsInstall: string | undefined,
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  exists: (path: string) => boolean = existsSync,
+): string | null {
+  const localAppData = env["LOCALAPPDATA"];
+  if (platform !== "win32" || !windowsInstall || !localAppData) {
+    return null;
+  }
+  const program = win32.join(localAppData, windowsInstall);
+  return exists(program) ? program : null;
+}
+
+/** The editor's launcher on PATH, else the program its installer left off PATH. */
+function findLauncher(editor: EditorSpec): string | null {
+  const onPathLauncher =
+    process.platform === "win32"
+      ? findOnPath([`${editor.command}.exe`, `${editor.command}.cmd`])
+      : findOnPath([editor.command]);
+  return onPathLauncher ?? installedEditor(editor.windowsInstall);
 }
 
 /** How a terminal is started; the folder is also the working directory of its process. */
@@ -105,13 +129,13 @@ export function terminalLaunch(
   };
 }
 
-/** The file manager, the terminal, then every known editor whose launcher is on PATH. */
+/** The file manager, the terminal, then every known editor that is installed. */
 export function listEditors(): EditorInfo[] {
   const terminal = terminalLaunch("");
   return [
     { id: FILE_MANAGER_ID, label: fileManagerLabel(), kind: "files" },
     ...(terminal ? [{ id: TERMINAL_ID, label: terminal.label, kind: "terminal" as const }] : []),
-    ...EDITORS.filter((editor) => findLauncher(editor.command) !== null).map(({ id, label }) => ({
+    ...EDITORS.filter((editor) => findLauncher(editor) !== null).map(({ id, label }) => ({
       id,
       label,
       kind: "editor" as const,
@@ -183,9 +207,9 @@ export async function openFolderIn(folder: string, editorId: string): Promise<vo
     return;
   }
   const editor = EDITORS.find((candidate) => candidate.id === editorId);
-  const launcher = editor ? findLauncher(editor.command) : null;
+  const launcher = editor ? findLauncher(editor) : null;
   if (!editor || !launcher) {
-    throw new Error("That editor was not found on PATH.");
+    throw new Error("That editor was not found.");
   }
   const launch = editorCommand(launcher, folder);
   if (!launch) {

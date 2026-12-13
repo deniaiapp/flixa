@@ -189,7 +189,8 @@ Details:
   thread. ACP agents get them only if they report image support.
 - **Copy**: replies, your own messages, and code blocks have a copy button.
 - **Open in editor**: the top-bar button opens the project folder in the file manager, the
-  terminal, or an editor found on `PATH` (VS Code, Cursor, Windsurf, Zed, VSCodium);
+  terminal, or an editor found on `PATH` (VS Code, Cursor, Windsurf, Zed, VSCodium, Lumen; Lumen
+  also where its Windows installer puts it);
   `Ctrl/Cmd+O` opens the one used last.
 - **Your agent setup**: Flixa's own agent reads what the Flixa CLI reads, from `.flixa`
   and `.claude` folders in your home folder and the project: instruction files

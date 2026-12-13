@@ -2,7 +2,24 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("electron", () => ({ shell: {} }));
 
-const { editorCommand, terminalLaunch } = await import("./editors");
+const { editorCommand, installedEditor, terminalLaunch } = await import("./editors");
+
+describe("installedEditor", () => {
+  const env = { LOCALAPPDATA: "C:\\Users\\me\\AppData\\Local" };
+  const lumen = "C:\\Users\\me\\AppData\\Local\\Programs\\Lumen\\Lumen.exe";
+
+  it("finds an editor its Windows installer left off PATH", () => {
+    const exists = (path: string) => path === lumen;
+    expect(installedEditor("Programs/Lumen/Lumen.exe", "win32", env, exists)).toBe(lumen);
+  });
+
+  it("finds nothing when it is not installed, has no such place, or off Windows", () => {
+    expect(installedEditor("Programs/Lumen/Lumen.exe", "win32", env, () => false)).toBeNull();
+    expect(installedEditor("Programs/Lumen/Lumen.exe", "win32", {}, () => true)).toBeNull();
+    expect(installedEditor(undefined, "win32", env, () => true)).toBeNull();
+    expect(installedEditor("Programs/Lumen/Lumen.exe", "linux", env, () => true)).toBeNull();
+  });
+});
 
 describe("editorCommand", () => {
   it("starts an executable directly with the folder as its argument", () => {
