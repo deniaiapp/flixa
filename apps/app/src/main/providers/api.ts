@@ -581,10 +581,14 @@ export class ApiProvider implements Provider {
       return { state: context.state, status: "completed" };
     }
     if (command?.kind === "mcp") {
-      // The servers and their tools, or one approved or started again. Nothing is sent.
+      // The servers and their tools, or one approved, started again or signed in to
+      // (the sign-in's address is shown while the browser is open). Nothing is sent.
       context.emit({
         type: "text_delta",
-        delta: await runMcpCommand(command.args, project.path, { signal }),
+        delta: await runMcpCommand(command.args, project.path, {
+          signal,
+          onNotice: (text) => context.emit({ type: "text_delta", delta: `${text}\n\n` }),
+        }),
       });
       return { state: context.state, status: "completed" };
     }

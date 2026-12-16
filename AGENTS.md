@@ -137,7 +137,14 @@ from the repository root: `docker build -f apps/backend/Dockerfile .`
     `withMcpServers(features, workspaceRoot)` adds their tools (`mcp__<server>__<tool>`,
     category `mcp`) and what they say about themselves to a turn's features; connections
     stay open between turns in one pool per process (`closeMcpConnections` at shutdown).
-    `/mcp` is `runMcpCommand`. The app, the extension and Zed (which also passes the
+    `/mcp` is `runMcpCommand`. A remote server that answers 401 is listed as
+    `needs-auth`; `/mcp login <server>` (`node/mcp-auth.ts`, `signInToMcpServer`) runs
+    the OAuth flow of the MCP specification with the SDK's `auth()` (discovery, dynamic
+    registration or the definition's `oauth.clientId`, PKCE, a loopback callback on
+    127.0.0.1) and keeps the tokens in `~/.flixa/mcp-auth.json` by name and URL; a
+    connection sends and renews them, and never registers or opens a browser by itself.
+    A client passes `onNotice` (the address to open, while the command waits) and may
+    pass `openUrl`. The app, the extension and Zed (which also passes the
     editor's own servers as `clientServers`) use `withMcpServers`; the CLI calls
     `loadMcpFeatures` for both of its loops and asks through its own approval prompt.
     The `mcp` category asks the user in every mode but `ALL_APPROVE`; an allow rule that

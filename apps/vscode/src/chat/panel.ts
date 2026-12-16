@@ -629,7 +629,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         const root = this._workspaceRoot();
         this._pushSystemReply(
           root
-            ? await runMcpCommand(args.join(' '), root).catch(
+            ? await runMcpCommand(args.join(' '), root, {
+                // A sign-in (`/mcp login`) waits for the browser: its address is shown meanwhile.
+                onNotice: (text) => this._pushSystemReply(text),
+              }).catch(
                 (error: unknown) =>
                   `MCP: ${error instanceof Error ? error.message : String(error)}`,
               )

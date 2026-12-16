@@ -277,8 +277,15 @@ them under `mcpServers`, in the format Claude Code uses:
 - `type` is `stdio` (a `command`, the default), `http` or `sse` (a `url`).
   `${VAR}` and `${VAR:-default}` are filled in from your environment. A stdio
   server gets a minimal environment plus its `env`, not your whole shell's.
-  Servers that need an OAuth sign-in are not supported yet; pass a token in
-  `headers`.
+- An `http` or `sse` server that wants your account is listed as needing a
+  sign-in: `/mcp login <server>` opens the service's page in your browser and
+  waits for it on a loopback port (OAuth with PKCE), and `/mcp logout <server>`
+  forgets the sign-in. It is kept in `~/.flixa/mcp-auth.json` and renewed by
+  itself. A service that does not register clients (GitHub, Slack) needs an
+  OAuth app of yours in the definition:
+  `"oauth": { "clientId": "…", "callbackPort": 8765 }` (also `clientSecret`,
+  `scopes`), with the redirect URL `http://127.0.0.1:8765/callback`. A server
+  with an `Authorization` header in `headers` uses that token and no sign-in.
 - Tools are named `mcp__<server>__<tool>`. A call asks for your approval in every
   mode but yolo. An allow rule lifts that: `"mcp__github"` for a whole server, or
   `"mcp__github__list_issues"` for one tool. `deny` and `ask` rules and hook

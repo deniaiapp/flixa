@@ -177,7 +177,10 @@ const SLASH_COMMANDS: readonly SlashCommand[] = [
   { name: "/skills", description: "list available skills" },
   { name: "/permissions", description: "show allow/ask/deny permission rules" },
   { name: "/hooks", description: "show configured lifecycle hooks" },
-  { name: "/mcp", description: "show MCP servers and tools (/mcp [approve|reconnect <server>])" },
+  {
+    name: "/mcp",
+    description: "show MCP servers and tools (/mcp [approve|reconnect|login|logout <server>])",
+  },
   { name: "/ship", description: "run a guarded build mission", aliases: ["/run"] },
   {
     name: "/share",
@@ -1464,7 +1467,10 @@ function InteractiveChatApp({
         setInput("");
         setStatus("Checking MCP servers…");
         try {
-          appendSystemMessage(await runMcpCommand(commandArgs, cwdValue));
+          appendSystemMessage(
+            // A sign-in (`/mcp login`) waits for the browser: its address is shown meanwhile.
+            await runMcpCommand(commandArgs, cwdValue, { onNotice: appendSystemMessage }),
+          );
           setStatus("Ready");
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);

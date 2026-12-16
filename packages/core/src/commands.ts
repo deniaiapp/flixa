@@ -92,7 +92,7 @@ const BUILT_IN_COMMANDS: readonly BuiltInCommand[] = [
   {
     name: "mcp",
     description: "Show the MCP servers and their tools",
-    argumentHint: "[approve|reconnect <server>]",
+    argumentHint: "[approve|reconnect|login|logout <server>]",
   },
   {
     name: "init",

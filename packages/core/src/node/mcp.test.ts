@@ -332,7 +332,8 @@ describe("MCP tools", () => {
       const mcp = await loadMcpFeatures(project, { scope });
       expect(mcp.servers.map((entry) => [entry.name, entry.state])).toEqual([
         ["remote", "connected"],
-        ["locked", "failed"],
+        // It answered 401: what it wants is a sign-in.
+        ["locked", "needs-auth"],
       ]);
       expect(await call(mcp.tools, "mcp__remote__echo", { message: "over http" })).toMatchObject({
         ok: true,
@@ -341,6 +342,158 @@ describe("MCP tools", () => {
     } finally {
       server.kill();
     }
+  });
+});
+
+describe("signing in to a remote server", () => {
+  /** The fixture as its own authorization server, and a browser that says yes at once. */
+  async function oauthServer(...flags: string[]) {
+    const server = spawn(process.execPath, [FIXTURE, "--oauth", ...flags], {
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    const port = await firstLine(server).then(
+      (line) => (JSON.parse(line) as { port: number }).port,
+    );
+    const base = `http://127.0.0.1:${port}`;
+    const opened: string[] = [];
+    return {
+      server,
+      url: `${base}/mcp`,
+      opened,
+      post: (path: string) => fetch(`${base}${path}`, { method: "POST" }),
+      // Following the redirect is the browser coming back to Flixa's loopback port.
+      openUrl: async (url: string) => {
+        opened.push(url);
+        await fetch(url);
+      },
+    };
+  }
+  const stored = (home: string) =>
+    Object.values(
+      JSON.parse(readFileSync(join(home, ".flixa", "mcp-auth.json"), "utf-8")) as Record<
+        string,
+        { server: string; tokens?: { access_token: string }; client?: { client_id: string } }
+      >,
+    );
+
+  test("lists a server that wants a sign-in, signs in with the browser, and keeps the tokens", async () => {
+    const { home, project, write, scope } = folders();
+    const { server, url, opened, openUrl, post } = await oauthServer();
+    try {
+      write("home/.flixa/mcp.json", { remote: { type: "http", url } });
+      const before = await runMcpCommand("", project, { scope });
+      expect(before).toContain("- remote — needs you to sign in");
+      expect(before).toContain("/mcp login remote");
+      expect(opened).toEqual([]);
+
+      const notices: string[] = [];
+      const reply = await runMcpCommand("login remote", project, {
+        scope,
+        openUrl,
+        onNotice: (text) => notices.push(text),
+      });
+      expect(reply).toContain('Signed in to "remote".');
+      expect(reply).toContain("- remote — connected, 4 tools");
+      expect(opened).toHaveLength(1);
+      const asked = new URL(opened[0] ?? "");
+      expect(asked.searchParams.get("code_challenge_method")).toBe("S256");
+      expect(asked.searchParams.get("redirect_uri")).toMatch(
+        /^http:\/\/127\.0\.0\.1:\d+\/callback$/,
+      );
+      expect(notices.join("\n")).toContain(opened[0]);
+      expect(stored(home)).toMatchObject([
+        {
+          server: "remote",
+          tokens: { access_token: "access-1" },
+          client: { client_id: "client-1" },
+        },
+      ]);
+
+      // Another run of the client: the stored sign-in is sent, and nothing is opened.
+      await closeMcpConnections();
+      const mcp = await loadMcpFeatures(project, { scope });
+      expect(mcp.servers.map((entry) => entry.state)).toEqual(["connected"]);
+      expect(await call(mcp.tools, "mcp__remote__echo", { message: "signed in" })).toMatchObject({
+        output: "echo: signed in",
+      });
+
+      // The access token ran out: it is renewed with the refresh token, without the user.
+      await post("/expire");
+      expect(await call(mcp.tools, "mcp__remote__echo", { message: "renewed" })).toMatchObject({
+        output: "echo: renewed",
+      });
+      expect(stored(home)).toMatchObject([{ tokens: { access_token: "access-2" } }]);
+
+      // The service ended the sign-in: the user is told, and no browser opens by itself.
+      await post("/revoke");
+      await closeMcpConnections();
+      const ended = await loadMcpFeatures(project, { scope });
+      expect(ended.servers.map((entry) => entry.state)).toEqual(["needs-auth"]);
+      expect(opened).toHaveLength(1);
+
+      // Signing in again reuses Flixa's registration.
+      expect(await runMcpCommand("login remote", project, { scope, openUrl })).toContain(
+        "- remote — connected, 4 tools",
+      );
+      expect(stored(home)).toMatchObject([{ client: { client_id: "client-1" } }]);
+
+      const out = await runMcpCommand("logout remote", project, { scope });
+      expect(out).toContain('Signed out of "remote".');
+      expect(out).toContain("- remote — needs you to sign in");
+      expect(stored(home)).toEqual([]);
+    } finally {
+      server.kill();
+    }
+  });
+
+  test("uses the client of the definition where a service registers none", async () => {
+    const { home, project, write, scope } = folders();
+    const { server, url, openUrl } = await oauthServer("--no-register");
+    try {
+      write("home/.flixa/mcp.json", { remote: { type: "http", url } });
+      const refused = await runMcpCommand("login remote", project, { scope, openUrl });
+      expect(refused).toContain('Could not sign in to "remote"');
+      expect(refused).toContain('"oauth": { "clientId"');
+
+      write("home/.flixa/mcp.json", {
+        remote: { type: "http", url, oauth: { clientId: "preset", scopes: ["read", "write"] } },
+      });
+      const { servers } = loadMcpServerConfigs(project, scope);
+      expect(servers[0]?.config).toMatchObject({
+        oauth: { clientId: "preset", scopes: "read write" },
+      });
+      expect(await runMcpCommand("login remote", project, { scope, openUrl })).toContain(
+        "- remote — connected, 4 tools",
+      );
+      // The client is the definition's: only the tokens are kept.
+      expect(stored(home)[0]?.client).toBeUndefined();
+    } finally {
+      server.kill();
+    }
+  });
+
+  test("leaves a server with a token of its own, or without a URL, as it is", async () => {
+    const { project, write, scope } = folders();
+    write("home/.flixa/mcp.json", {
+      token: {
+        type: "http",
+        url: "http://127.0.0.1:9/mcp",
+        headers: { authorization: "Bearer mine" },
+      },
+      local: fixture(),
+      wrong: { type: "http", url: "http://127.0.0.1:9/mcp", oauth: { callbackPort: 0 } },
+    });
+    const openUrl = vi.fn();
+    expect(await runMcpCommand("login token", project, { scope, openUrl })).toContain(
+      "sends the Authorization header of its definition",
+    );
+    expect(await runMcpCommand("login local", project, { scope, openUrl })).toContain(
+      "has no sign-in",
+    );
+    expect(openUrl).not.toHaveBeenCalled();
+    expect(loadMcpServerConfigs(project, scope).problems.join("\n")).toContain(
+      'server "wrong" has an oauth.callbackPort that is not a port number',
+    );
   });
 });
 

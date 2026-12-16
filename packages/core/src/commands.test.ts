@@ -220,7 +220,7 @@ describe("commands of the agent", () => {
       {
         name: "mcp",
         description: "Show the MCP servers and their tools",
-        argumentHint: "[approve|reconnect <server>]",
+        argumentHint: "[approve|reconnect|login|logout <server>]",
       },
       { name: "init", description: "Create or improve AGENTS.md for this project" },
       { name: "deploy", description: "Deploy" },

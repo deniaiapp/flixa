@@ -24,11 +24,25 @@ export type McpServerConfig =
       /** Added to the environment the server inherits. */
       env: Record<string, string>;
     }
-  | {
-      type: "http" | "sse";
-      url: string;
-      headers: Record<string, string>;
-    };
+  | McpRemoteServerConfig;
+
+export interface McpRemoteServerConfig {
+  type: "http" | "sse";
+  url: string;
+  headers: Record<string, string>;
+  /** For the browser sign-in (`/mcp login`), when the server needs more than its URL. */
+  oauth?: McpOAuthConfig;
+}
+
+export interface McpOAuthConfig {
+  /** A client registered with the service beforehand, for one that does not register clients itself. */
+  clientId?: string;
+  clientSecret?: string;
+  /** The loopback port the sign-in comes back to, when the registered redirect URL fixes one. */
+  callbackPort?: number;
+  /** The scopes to ask for, separated by spaces, in place of the ones the server names. */
+  scopes?: string;
+}
 
 export interface McpServerEntry {
   name: string;
@@ -212,10 +226,12 @@ function parseServer(value: unknown): McpServerConfig | string {
       if (protocol !== "http:" && protocol !== "https:") {
         return `has a URL that is not http(s): ${url}`;
       }
+      const oauth = parseOAuth(value["oauth"]);
       return {
         type: type === "sse" ? "sse" : "http",
         url,
         headers: expandStringMap(value["headers"], "headers"),
+        ...(oauth ? { oauth } : {}),
       };
     }
     if (type && type !== "stdio") {
@@ -234,6 +250,38 @@ function parseServer(value: unknown): McpServerConfig | string {
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }
+}
+
+function parseOAuth(value: unknown): McpOAuthConfig | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (!isRecord(value)) {
+    throw new Error("has oauth that is not an object");
+  }
+  const oauth: McpOAuthConfig = {};
+  if (value["clientId"] !== undefined) {
+    oauth.clientId = expandString(value["clientId"], "oauth.clientId");
+  }
+  if (value["clientSecret"] !== undefined) {
+    oauth.clientSecret = expandString(value["clientSecret"], "oauth.clientSecret");
+  }
+  const port = value["callbackPort"];
+  if (port !== undefined) {
+    if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65_535) {
+      throw new Error("has an oauth.callbackPort that is not a port number");
+    }
+    oauth.callbackPort = port;
+  }
+  const scopes = value["scopes"];
+  if (scopes !== undefined) {
+    const list = Array.isArray(scopes) ? scopes : [scopes];
+    if (list.length === 0 || list.some((scope) => typeof scope !== "string" || !scope.trim())) {
+      throw new Error("has oauth.scopes that are not text");
+    }
+    oauth.scopes = list.map((scope: string) => scope.trim()).join(" ");
+  }
+  return Object.keys(oauth).length > 0 ? oauth : undefined;
 }
 
 function expandStringMap(value: unknown, what: string): Record<string, string> {

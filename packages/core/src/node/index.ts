@@ -13,9 +13,18 @@ export * from "./guards";
 export * from "./hooks";
 export * from "./mcp";
 export {
+  hasMcpSignIn,
+  signInToMcpServer,
+  signOutOfMcpServer,
+  type McpRemoteServerEntry,
+  type McpSignInOptions,
+} from "./mcp-auth";
+export {
   approveMcpServer,
   loadMcpServerConfigs,
   TRUST_PROJECT_MCP_ENV,
+  type McpOAuthConfig,
+  type McpRemoteServerConfig,
   type McpServerConfig,
   type McpServerConfigs,
   type McpServerEntry,

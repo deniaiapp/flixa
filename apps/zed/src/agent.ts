@@ -442,10 +442,15 @@ export class FlixaAgent {
         return { stopReason: 'end_turn' };
       }
       if (command?.kind === 'mcp') {
-        // The servers and their tools, or one approved or started again. Nothing is sent.
+        // The servers and their tools, or one approved, started again or signed in to
+        // (the sign-in's address is shown while the browser is open). Nothing is sent.
         const reply = await runMcpCommand(command.args, session.cwd, {
           clientServers: session.mcpServers,
           signal: controller.signal,
+          onNotice: (text) =>
+            void this.sendMessage(params.sessionId, client, `${text}\n\n`, 'agent').catch(
+              () => undefined,
+            ),
         });
         await this.sendMessage(params.sessionId, client, reply, 'agent');
         return { stopReason: 'end_turn' };

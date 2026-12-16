@@ -13,6 +13,14 @@ import {
 } from "../util";
 import type { AgentFeatures } from "./features";
 import {
+  hasMcpSignIn,
+  isRemoteServer,
+  savedMcpSignIn,
+  signInToMcpServer,
+  signOutOfMcpServer,
+  usesSignIn,
+} from "./mcp-auth";
+import {
   approveMcpServer,
   configHash,
   loadMcpServerConfigs,
@@ -30,7 +38,8 @@ import type { SearchScope } from "./scope";
  * answered. A tool is named `mcp__<server>__<tool>`, which is also the name permission
  * rules and hook matchers see. A server that failed stays failed until its definition
  * changes or the user asks for it again (`/mcp reconnect`), so a broken one does not hold
- * up every message.
+ * up every message. A remote server that wants the user's account is listed as needing a
+ * sign-in, which `/mcp login` does with the browser (`mcp-auth.ts`).
  */
 
 export const MCP_TOOL_PREFIX = "mcp__";
@@ -46,7 +55,7 @@ const MAX_INSTRUCTIONS_CHARS = 2_000;
 const MAX_STDERR_CHARS = 2_000;
 const MAX_TOOLS_PER_SERVER = 200;
 
-export type McpServerState = "connected" | "failed" | "needs-approval";
+export type McpServerState = "connected" | "failed" | "needs-approval" | "needs-auth";
 
 /** A server as a client lists it. */
 export interface McpServerStatus {
@@ -86,6 +95,10 @@ export interface McpOptions {
     source: string;
     servers: ReadonlyArray<{ name: string; config: McpServerConfig }>;
   };
+  /** For `/mcp login`: opens the sign-in page; the system's browser if unset. */
+  openUrl?: (url: string) => void | Promise<void>;
+  /** For `/mcp login`: what the user has to do while the command waits for them. */
+  onNotice?: (text: string) => void;
 }
 
 /** The servers of a workspace: the files', then the client's. */
@@ -124,6 +137,8 @@ interface Connection {
   entry: McpServerEntry;
   state: "connected" | "failed";
   error?: string;
+  /** It answered that it wants the user's account, and has none (or one that ran out). */
+  needsAuth?: boolean;
   client?: Client;
   /** The server's process, for a stdio server. */
   pid?: number | null;
@@ -179,8 +194,11 @@ async function connect(
   entry: McpServerEntry,
   workspaceRoot: string,
   key: string,
+  scope: SearchScope | undefined,
 ): Promise<Connection> {
   const connection: Connection = { entry, state: "failed", tools: [], closed: false };
+  // What the user signed in with before, sent and renewed by the transport.
+  const authProvider = savedMcpSignIn(entry, scope);
   let stderr = "";
   let client: Client | undefined;
   try {
@@ -211,12 +229,14 @@ async function connect(
       const { SSEClientTransport } = await import("@modelcontextprotocol/sdk/client/sse.js");
       transport = new SSEClientTransport(new URL(entry.config.url), {
         requestInit: { headers: entry.config.headers },
+        ...(authProvider ? { authProvider } : {}),
       });
     } else {
       const { StreamableHTTPClientTransport } =
         await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
       transport = new StreamableHTTPClientTransport(new URL(entry.config.url), {
         requestInit: { headers: entry.config.headers },
+        ...(authProvider ? { authProvider } : {}),
       });
     }
 
@@ -270,6 +290,12 @@ async function connect(
     connection.state = "connected";
   } catch (error) {
     connection.closed = true;
+    connection.needsAuth =
+      usesSignIn(entry) &&
+      (isRecord(error) && error["code"] === 401
+        ? true
+        : authProvider !== undefined &&
+          (authProvider.askedToSignIn || !hasMcpSignIn(entry, scope)));
     const detail = stderr.trim();
     connection.error = detail
       ? `${errorMessage(error)}\n${shorten(detail, MAX_STDERR_CHARS)}`
@@ -312,14 +338,18 @@ function killServerProcess(connection: Connection): void {
   }
 }
 
-function connectionFor(entry: McpServerEntry, workspaceRoot: string): Promise<Connection> {
+function connectionFor(
+  entry: McpServerEntry,
+  workspaceRoot: string,
+  scope: SearchScope | undefined,
+): Promise<Connection> {
   const key = connectionKey(entry, workspaceRoot);
   const existing = pool.get(key);
   if (existing) {
     return existing;
   }
   installExitHook();
-  const pending = connect(entry, workspaceRoot, key).then((connection) => {
+  const pending = connect(entry, workspaceRoot, key, scope).then((connection) => {
     if (connection.state === "connected") {
       settled.add(connection);
     }
@@ -448,7 +478,9 @@ function statusOf(entry: McpServerEntry, connection?: Connection): McpServerStat
       ? "needs-approval"
       : connection?.state === "connected" && !connection.closed
         ? "connected"
-        : "failed",
+        : connection?.needsAuth
+          ? "needs-auth"
+          : "failed",
     transport: entry.config.type,
     scope: entry.scope,
     source: entry.source,
@@ -487,7 +519,7 @@ export async function loadMcpFeatures(
   }
 
   const connections = await waitFor(
-    Promise.all(approved.map((entry) => connectionFor(entry, workspaceRoot))),
+    Promise.all(approved.map((entry) => connectionFor(entry, workspaceRoot, options.scope))),
     options.signal,
   );
   const byEntry = new Map(approved.map((entry, index) => [entry, connections[index]]));
@@ -549,6 +581,13 @@ function describeServer(server: McpServerStatus): string {
       `  This project defines it. Run \`/mcp approve ${server.name}\` to let it run.`,
     ].join("\n");
   }
+  if (server.state === "needs-auth") {
+    return [
+      `- ${server.name} — needs you to sign in (${where})`,
+      `  ${server.target}`,
+      `  Run \`/mcp login ${server.name}\` to sign in with your browser.`,
+    ].join("\n");
+  }
   if (server.state === "failed") {
     return [
       `- ${server.name} — failed (${where})`,
@@ -564,13 +603,17 @@ function describeServer(server: McpServerStatus): string {
   ].join("\n");
 }
 
-const USAGE = "Usage: /mcp | /mcp approve <server> | /mcp reconnect <server>";
+const USAGE =
+  "Usage: /mcp | /mcp approve <server> | /mcp reconnect <server> | /mcp login <server> | /mcp logout <server>";
+const ACTIONS = ["approve", "reconnect", "login", "logout"];
 const NO_SERVERS =
   'No MCP servers are set up. Define them under "mcpServers" in ~/.flixa/mcp.json, or in a .mcp.json at the project\'s root.';
 
 /**
  * `/mcp`: with nothing after it, the servers and their tools; `approve <server>` lets a
- * project's server run; `reconnect <server>` starts one again. Resolves to the reply.
+ * project's server run; `reconnect <server>` starts one again; `login <server>` signs in
+ * to a remote one with the browser (it waits for the user) and `logout <server>` forgets
+ * that sign-in. Resolves to the reply.
  */
 export async function runMcpCommand(
   args: string,
@@ -578,11 +621,7 @@ export async function runMcpCommand(
   options: McpOptions = {},
 ): Promise<string> {
   const [action = "", name = "", ...rest] = args.trim().split(/\s+/).filter(Boolean);
-  if (
-    rest.length > 0 ||
-    (action && !name) ||
-    (action && !["approve", "reconnect"].includes(action))
-  ) {
+  if (rest.length > 0 || (action && !name) || (action && !ACTIONS.includes(action))) {
     return USAGE;
   }
 
@@ -599,14 +638,42 @@ export async function runMcpCommand(
     } else if (!entry.approved) {
       return `"${name}" needs your approval first: /mcp approve ${name}`;
     }
+    let note = "";
+    if (action === "login" || action === "logout") {
+      if (!isRemoteServer(entry)) {
+        return `"${name}" is a local (stdio) server: it has no sign-in. What it needs goes in its "env".`;
+      }
+      if (!usesSignIn(entry)) {
+        return `"${name}" sends the Authorization header of its definition. Remove that header to sign in with your browser instead.`;
+      }
+      if (action === "logout") {
+        note = signOutOfMcpServer(entry, options.scope)
+          ? `Signed out of "${name}".`
+          : `There was no sign-in for "${name}".`;
+      } else {
+        try {
+          await signInToMcpServer(entry, {
+            scope: options.scope,
+            signal: options.signal,
+            openUrl: options.openUrl,
+            onNotice: options.onNotice,
+          });
+          note = `Signed in to "${name}".`;
+        } catch (error) {
+          if (options.signal?.aborted) {
+            throw error;
+          }
+          return `Could not sign in to "${name}": ${errorMessage(error)}`;
+        }
+      }
+    }
     await closeConnection(connectionKey(entry, workspaceRoot));
+    const { servers: now } = await loadMcpFeatures(workspaceRoot, options);
+    const server = now.find((candidate) => candidate.name === name);
+    return [note, server ? describeServer(server) : USAGE].filter(Boolean).join("\n");
   }
 
   const { servers, problems } = await loadMcpFeatures(workspaceRoot, options);
-  if (action) {
-    const server = servers.find((candidate) => candidate.name === name);
-    return server ? describeServer(server) : USAGE;
-  }
   return [
     servers.length > 0 ? servers.map(describeServer).join("\n") : NO_SERVERS,
     ...(problems.length > 0
