@@ -1,6 +1,6 @@
 {
   "name": "@deniai/openclaw-flixa",
-  "version": "0.13.4",
+  "version": "0.13.5",
   "description": "Run Flixa Ship as an OpenClaw CLI backend.",
   "repository": {
     "type": "git",
