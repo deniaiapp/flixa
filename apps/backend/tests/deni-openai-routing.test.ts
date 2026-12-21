@@ -26,6 +26,8 @@ describe("getClient", () => {
       "openai/gpt-6.2-astra",
       "openai/gpt-6.2-sol",
       "deepseek/deepseek-v4.1-flash",
+      "anthropic/claude-opus-5.6",
+      "anthropic/claude-sonnet-5.6",
       "anthropic/claude-sonnet-5.5",
     ]) {
       const result = getClient(model);

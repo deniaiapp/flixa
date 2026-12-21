@@ -88,6 +88,78 @@ describe("Claude Sonnet 5.5 model support", () => {
   });
 });
 
+describe("Claude Opus 5.6 and Claude Sonnet 5.6 model support", () => {
+  test("registers Claude Opus 5.6 as Claude Opus 5.5: same tier, plan, limits and efforts", () => {
+    const model = getModelDefinition("claude-opus-5-6");
+    const previous = getModelDefinition("claude-opus-5-5");
+
+    assert.equal(model?.id, "anthropic/claude-opus-5.6");
+    assert.equal(model?.tier, "plus");
+    assert.equal(getRequiredTierForModel("claude-opus-5-6"), "plus");
+    assert.equal(model?.usageTier, 4);
+    assert.equal(getModelTokenUsageMultiplier("claude-opus-5-6"), 8);
+    for (const key of [
+      "usageTier",
+      "tier",
+      "contextWindow",
+      "maxOutputTokens",
+      "efforts",
+    ] as const) {
+      assert.deepEqual(model?.[key], previous?.[key], key);
+    }
+    assert.equal(resolveAvailableModelId("anthropic/claude-opus-5-6"), "anthropic/claude-opus-5.6");
+    // The v8 launch promotion was Claude Opus 5.5's alone.
+    assert.equal(
+      getUsagePromotionFactor("claude-opus-5-6", new Date("2026-11-20T12:00:00+09:00")),
+      1,
+    );
+  });
+
+  test("registers Claude Sonnet 5.6 as Claude Sonnet 5.5: same tier, plan, limits and efforts", () => {
+    const model = getModelDefinition("claude-sonnet-5-6");
+    const previous = getModelDefinition("claude-sonnet-5-5");
+
+    assert.equal(model?.id, "anthropic/claude-sonnet-5.6");
+    assert.equal(model?.tier, "free");
+    assert.equal(getModelCategory("claude-sonnet-5-6"), "basic");
+    assert.equal(getRequiredTierForModel("claude-sonnet-5-6"), null);
+    assert.equal(getModelTokenUsageMultiplier("claude-sonnet-5-6"), 4);
+    assert.equal(getModelTokenUsageMultiplier("claude-sonnet-5-6", "free"), 4);
+    for (const key of [
+      "usageTier",
+      "tier",
+      "contextWindow",
+      "maxOutputTokens",
+      "efforts",
+    ] as const) {
+      assert.deepEqual(model?.[key], previous?.[key], key);
+    }
+    assert.equal(
+      resolveAvailableModelId("anthropic/claude-sonnet-5-6"),
+      "anthropic/claude-sonnet-5.6",
+    );
+  });
+
+  test("lists both in Anthropic's format, with thinking that cannot be given a budget", () => {
+    for (const [id, name] of [
+      ["claude-opus-5-6", "Claude Opus 5.6"],
+      ["claude-sonnet-5-6", "Claude Sonnet 5.6"],
+    ] as const) {
+      const anthropicModel = ANTHROPIC_MODEL_DEFINITIONS.find((entry) => entry.id === id);
+      assert.partialDeepStrictEqual(anthropicModel, {
+        display_name: name,
+        max_input_tokens: 1_000_000,
+        max_tokens: 128_000,
+      });
+      assert.deepEqual(anthropicModel?.capabilities.effort.xhigh, { supported: true });
+      assert.deepEqual(anthropicModel?.capabilities.thinking.types, {
+        enabled: { supported: false },
+        adaptive: { supported: true },
+      });
+    }
+  });
+});
+
 describe("Claude Haiku 5.5 model support", () => {
   test("registers the official model id, limits, pricing tier, and efforts", () => {
     const model = getModelDefinition("claude-haiku-5-5");
@@ -204,12 +276,14 @@ describe("Codex long-context model support", () => {
     }
   });
 
-  test("offers the current model of each line, and GPT-6.2 Astra", () => {
+  test("offers the current model of each line, and the one before it of three", () => {
     assert.deepEqual(MODEL_DEFINITIONS.map((model) => model.id).sort(), [
       "anthropic/claude-fable-5.2",
       "anthropic/claude-haiku-5.5",
       "anthropic/claude-opus-5.5",
+      "anthropic/claude-opus-5.6",
       "anthropic/claude-sonnet-5.5",
+      "anthropic/claude-sonnet-5.6",
       "deepseek/deepseek-v4.1-flash",
       "openai/gpt-6-luna",
       "openai/gpt-6.1-terra",
@@ -252,13 +326,14 @@ describe("Codex long-context model support", () => {
     );
   });
 
-  test("allows only GPT-6 Luna, GPT-6.1 Terra, DeepSeek V4.1 Flash, Haiku 5.5, and Sonnet 5.5 on the free plan and flags it as default", () => {
+  test("allows only GPT-6 Luna, GPT-6.1 Terra, DeepSeek V4.1 Flash, Haiku 5.5, and Sonnet 5.6 / 5.5 on the free plan and flags it as default", () => {
     const free = MODEL_DEFINITIONS.filter((model) => model.tier === "free");
     const defaults = listModelDefinitions().filter((model) => model.default);
 
     assert.deepEqual(free.map((model) => model.id).sort(), [
       "anthropic/claude-haiku-5.5",
       "anthropic/claude-sonnet-5.5",
+      "anthropic/claude-sonnet-5.6",
       "deepseek/deepseek-v4.1-flash",
       "openai/gpt-6-luna",
       "openai/gpt-6.1-terra",
