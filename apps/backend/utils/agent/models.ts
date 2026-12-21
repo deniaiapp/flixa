@@ -56,7 +56,7 @@ const OPENAI_GPT_5_6_EFFORTS: ReasoningEffort[] = ["none", "low", "medium", "hig
 const DEEPSEEK_EFFORTS: ReasoningEffort[] = ["low", "high", "max"];
 
 const ANTHROPIC_FABLE_OPUS_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
-const ANTHROPIC_SONNET_5_5_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
+const ANTHROPIC_SONNET_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
 const ANTHROPIC_HAIKU_5_5_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
 
 interface AnthropicCapabilityFlag {
@@ -104,7 +104,8 @@ export interface AnthropicModelDefinition {
 // multiplier of twice its standard input price per 1M tokens, and takes the tier at or
 // just under that value: up to $0.50 = Tier 1 (1x), $1 = Tier 2 (2x), $2 = Tier 3 (4x),
 // $4 = Tier 4 (8x), $8 = Tier 5 (16x). Chat and Flixa use the same tier for a model.
-// Only the current model of each line is offered, and GPT-6.2 Astra next to GPT-6.3 Astra.
+// Only the current model of each line is offered, and next to it the model it follows
+// where that one is still asked for: GPT-6.2 Astra, Claude Opus 5.5 and Claude Sonnet 5.5.
 // Rates checked 2026-11-25 against:
 // https://developers.openai.com/api/docs/pricing
 // https://platform.claude.com/docs/en/about-claude/pricing
@@ -215,16 +216,31 @@ export const MODEL_DEFINITIONS: ModelDefinition[] = [
     images: true,
     tier: "free",
   },
-  // Claude Sonnet 5.5 standard rates verified 2026-09-28:
-  // $2 / 1M input tokens and $10 / 1M output tokens.
+  // Claude Sonnet 5.6 and Claude Sonnet 5.5 standard rates verified 2026-12-21: both
+  // $2 / 1M input tokens and $10 / 1M output tokens, 1M context, 128K output. Tier 3.
+  // Claude Sonnet 5.6 always thinks (adaptive only) and its default effort is `medium`.
+  // https://platform.claude.com/docs/en/models/sonnet-5-6/overview
   // https://platform.claude.com/docs/en/models/sonnet-5-5/overview
+  // https://platform.claude.com/docs/en/about-claude/pricing
+  {
+    id: "anthropic/claude-sonnet-5.6",
+    usageTier: 3,
+    label: "Claude Sonnet 5.6",
+    description: "Balanced for everyday coding and agents.",
+    tags: ["balanced", "coding", "agentic", "long-context"],
+    efforts: ANTHROPIC_SONNET_EFFORTS,
+    contextWindow: 1_000_000,
+    maxOutputTokens: 128_000,
+    images: true,
+    tier: "free",
+  },
   {
     id: "anthropic/claude-sonnet-5.5",
     usageTier: 3,
     label: "Claude Sonnet 5.5",
-    description: "Balanced for everyday coding and agents.",
+    description: "Anthropic's balanced model before Claude Sonnet 5.6.",
     tags: ["balanced", "coding", "agentic", "long-context"],
-    efforts: ANTHROPIC_SONNET_5_5_EFFORTS,
+    efforts: ANTHROPIC_SONNET_EFFORTS,
     contextWindow: 1_000_000,
     maxOutputTokens: 128_000,
     images: true,
@@ -245,11 +261,29 @@ export const MODEL_DEFINITIONS: ModelDefinition[] = [
     images: true,
     tier: "plus",
   },
+  // Claude Opus 5.6 and Claude Opus 5.5 standard rates verified 2026-12-21: both
+  // $4 / 1M input tokens and $20 / 1M output tokens, 1M context, 128K output. Tier 4.
+  // Claude Opus 5.6's default effort is `medium`, and Anthropic serves it only to
+  // organizations with 30-day data retention.
+  // https://platform.claude.com/docs/en/models/opus-5-6/overview
+  // https://platform.claude.com/docs/en/about-claude/pricing
+  {
+    id: "anthropic/claude-opus-5.6",
+    usageTier: 4,
+    label: "Claude Opus 5.6",
+    description: "Powerful for demanding coding and agents.",
+    tags: ["powerful", "agentic"],
+    efforts: ANTHROPIC_FABLE_OPUS_EFFORTS,
+    contextWindow: 1_000_000,
+    maxOutputTokens: 128_000,
+    images: true,
+    tier: "plus",
+  },
   {
     id: "anthropic/claude-opus-5.5",
     usageTier: 4,
     label: "Claude Opus 5.5",
-    description: "Powerful for demanding coding and agents.",
+    description: "Anthropic's Opus before Claude Opus 5.6.",
     tags: ["powerful", "agentic"],
     efforts: ANTHROPIC_FABLE_OPUS_EFFORTS,
     contextWindow: 1_000_000,
@@ -335,8 +369,12 @@ const MODEL_ALIASES: ReadonlyMap<string, string> = new Map([
   ["openai/gpt-5.6", "openai/gpt-5.6-sol"],
   ["claude-fable-5-2", "anthropic/claude-fable-5.2"],
   ["anthropic/claude-fable-5-2", "anthropic/claude-fable-5.2"],
+  ["claude-opus-5-6", "anthropic/claude-opus-5.6"],
+  ["anthropic/claude-opus-5-6", "anthropic/claude-opus-5.6"],
   ["claude-opus-5-5", "anthropic/claude-opus-5.5"],
   ["anthropic/claude-opus-5-5", "anthropic/claude-opus-5.5"],
+  ["claude-sonnet-5-6", "anthropic/claude-sonnet-5.6"],
+  ["anthropic/claude-sonnet-5-6", "anthropic/claude-sonnet-5.6"],
   ["claude-sonnet-5-5", "anthropic/claude-sonnet-5.5"],
   ["anthropic/claude-sonnet-5-5", "anthropic/claude-sonnet-5.5"],
   ["claude-haiku-5-5", "anthropic/claude-haiku-5.5"],
@@ -420,10 +458,10 @@ const ANTHROPIC_SONNET_5_5_CAPABILITIES: AnthropicCapabilities = {
 };
 
 /**
- * Claude Fable 5.2: thinking is always on (`enabled` with a budget is rejected;
- * adaptive only) and effort goes up to xhigh / max.
+ * Claude Fable 5.2, Claude Opus 5.6 and Claude Sonnet 5.6: thinking is always on
+ * (`enabled` with a budget is rejected; adaptive only) and effort goes up to xhigh / max.
  */
-const ANTHROPIC_FABLE_5_2_CAPABILITIES: AnthropicCapabilities = {
+const ANTHROPIC_ADAPTIVE_ONLY_CAPABILITIES: AnthropicCapabilities = {
   ...ANTHROPIC_SONNET_5_5_CAPABILITIES,
   thinking: {
     supported: true,
@@ -442,7 +480,25 @@ export const ANTHROPIC_MODEL_DEFINITIONS: AnthropicModelDefinition[] = [
     created_at: "2026-11-09T00:00:00Z",
     max_input_tokens: 1000000,
     max_tokens: 128000,
-    capabilities: ANTHROPIC_FABLE_5_2_CAPABILITIES,
+    capabilities: ANTHROPIC_ADAPTIVE_ONLY_CAPABILITIES,
+  },
+  {
+    type: "model",
+    id: "claude-opus-5-6",
+    display_name: "Claude Opus 5.6",
+    created_at: "2026-12-21T00:00:00Z",
+    max_input_tokens: 1000000,
+    max_tokens: 128000,
+    capabilities: ANTHROPIC_ADAPTIVE_ONLY_CAPABILITIES,
+  },
+  {
+    type: "model",
+    id: "claude-sonnet-5-6",
+    display_name: "Claude Sonnet 5.6",
+    created_at: "2026-12-21T00:00:00Z",
+    max_input_tokens: 1000000,
+    max_tokens: 128000,
+    capabilities: ANTHROPIC_ADAPTIVE_ONLY_CAPABILITIES,
   },
   {
     type: "model",

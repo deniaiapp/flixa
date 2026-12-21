@@ -423,6 +423,15 @@ describe("Claude's reply as a Responses response", () => {
     assert.deepEqual(declined.incomplete_details, { reason: "content_filter" });
   });
 
+  test("a reply that never matched the request's schema is incomplete", () => {
+    const unmatched = claudeMessageToResponse(
+      { ...REPLY, stop_reason: "schema_enforcement_failed" },
+      contextOf(),
+    );
+    assert.equal(unmatched.status, "incomplete");
+    assert.deepEqual(unmatched.incomplete_details, { reason: "max_output_tokens" });
+  });
+
   test("usage with nothing reported is all zeros", () => {
     assert.equal(toResponsesUsage(undefined).total_tokens, 0);
   });

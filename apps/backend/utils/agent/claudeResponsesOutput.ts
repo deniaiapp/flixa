@@ -77,7 +77,14 @@ function statusOf(stopReason: unknown): {
   status: "completed" | "incomplete";
   incomplete_details: Responses.Response.IncompleteDetails | null;
 } {
-  if (stopReason === "max_tokens" || stopReason === "model_context_window_exceeded") {
+  // `schema_enforcement_failed` (Claude Opus 5.6 and Claude Sonnet 5.6): the output never
+  // matched the request's JSON schema and stops short like a cut one, so it is not to be
+  // parsed. Responses has no reason of its own for it.
+  if (
+    stopReason === "max_tokens" ||
+    stopReason === "model_context_window_exceeded" ||
+    stopReason === "schema_enforcement_failed"
+  ) {
     return { status: "incomplete", incomplete_details: { reason: "max_output_tokens" } };
   }
   if (stopReason === "refusal") {
