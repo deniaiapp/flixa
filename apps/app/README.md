@@ -26,27 +26,31 @@ MIT licensed. No telemetry.
 
 ## Privacy: no telemetry
 
-The app collects nothing. There is no analytics, usage tracking, crash reporting, error
-reporting, or auto-update ping, and `pnpm test` fails if such a package or call is added
-(`scripts/check-no-telemetry.mjs`). The app does not update itself and does not look for
-updates by itself: **Settings → About → Check for updates** asks GitHub when you click it,
-and links to the release page when there is a newer version.
+The app collects nothing. There is no analytics, usage tracking, crash reporting or error
+reporting, and `pnpm test` fails if such a package or call is added
+(`scripts/check-no-telemetry.mjs`). It looks for updates when you click **Settings →
+Updates → Check for updates**. Two switches there, both off until you turn them on, make it
+look by itself when it starts and once a day: one for the app, one for the coding agents.
+Nothing is ever installed without your click.
 
 Network traffic is limited to what you ask for:
 
-| When                                      | Goes to                                                                                                                            |
-| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| Flixa sign-in, models, usage, runs        | `deniai.app` (device login), `flixa-api.deniai.app`                                                                                |
-| API-key threads and models                | That provider only (`api.anthropic.com`, `api.openai.com`, `generativelanguage.googleapis.com`, `openrouter.ai`, or your server)   |
-| Codex, Claude Code, Antigravity, ACP      | Whatever that agent itself calls (OpenCode, Grok Build and Pi are such agents)                                                     |
-| You open the pull requests                | GitHub, through your own GitHub CLI (`gh`) and its sign-in; the app holds no GitHub token                                          |
-| You click **Push and create**             | The repository's remote, through your own `git` (`git push` of that one branch), then GitHub through `gh` (`gh pr create`)         |
-| You click **Install Claude Code**         | `claude.ai` and `downloads.claude.ai`: Anthropic's own installer, which downloads Claude Code and checks it; the app sends nothing |
-| You click **Check for updates**           | `api.github.com`: one anonymous read of the repository's public release list; no version, identifier, or token is sent             |
-| You click a link                          | Your default browser                                                                                                               |
-| You turn on **Remote access**             | Nothing: the app then listens on the one address you pick, and the devices you paired connect to it. It calls no service for this  |
-| You click **Get a Tailscale certificate** | Whatever your own Tailscale calls for `tailscale cert`: its service and Let's Encrypt. The app itself sends nothing                |
-| You click **Create and use** (HTTPS)      | Nothing: the app makes the certificate (and its own authority) on this computer                                                    |
+| When                                      | Goes to                                                                                                                                                                                                              |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Flixa sign-in, models, usage, runs        | `deniai.app` (device login), `flixa-api.deniai.app`                                                                                                                                                                  |
+| API-key threads and models                | That provider only (`api.anthropic.com`, `api.openai.com`, `generativelanguage.googleapis.com`, `openrouter.ai`, or your server)                                                                                     |
+| Codex, Claude Code, Antigravity, ACP      | Whatever that agent itself calls (OpenCode, Grok Build and Pi are such agents)                                                                                                                                       |
+| You open the pull requests                | GitHub, through your own GitHub CLI (`gh`) and its sign-in; the app holds no GitHub token                                                                                                                            |
+| You click **Push and create**             | The repository's remote, through your own `git` (`git push` of that one branch), then GitHub through `gh` (`gh pr create`)                                                                                           |
+| You click **Install Claude Code**         | `claude.ai` and `downloads.claude.ai`: Anthropic's own installer, which downloads Claude Code and checks it; the app sends nothing                                                                                   |
+| A check for app updates                   | `api.github.com`: one anonymous read of the repository's public release list; no version, identifier, or token is sent                                                                                               |
+| A check for agent updates                 | `registry.npmjs.org` (the newest version of each npm package an installed agent comes in), Google's release list of Antigravity, and Grok Build's own `grok update --check`; no installed version is sent by the app |
+| You click **Install and restart**         | `github.com`: the release's installer                                                                                                                                                                                |
+| You click **Update** at an agent          | Whatever the command shown there calls: npm, pnpm or Bun, or the agent's own updater                                                                                                                                 |
+| You click a link                          | Your default browser                                                                                                                                                                                                 |
+| You turn on **Remote access**             | Nothing: the app then listens on the one address you pick, and the devices you paired connect to it. It calls no service for this                                                                                    |
+| You click **Get a Tailscale certificate** | Whatever your own Tailscale calls for `tailscale cert`: its service and Let's Encrypt. The app itself sends nothing                                                                                                  |
+| You click **Create and use** (HTTPS)      | Nothing: the app makes the certificate (and its own authority) on this computer                                                                                                                                      |
 
 Details:
 
@@ -353,7 +357,7 @@ until you turn it on the app listens on nothing.
 
 ## Settings
 
-Settings (`Ctrl/Cmd+,`) has eight tabs:
+Settings (`Ctrl/Cmd+,`) has nine tabs:
 
 - **General**: theme, language (English or Japanese; **System** follows the system's
   language where the app has it), the fonts of the interface and of code (one or more installed fonts,
@@ -375,6 +379,15 @@ Settings (`Ctrl/Cmd+,`) has eight tabs:
   nothing else and ends nothing the provider has running; **Reset** brings a built-in
   provider's own name back.
 - **Remote access**: off by default; see [Remote access](#remote-access).
+- **Updates**: the app's version and the coding agents installed on this computer with
+  theirs. **Check for updates** looks for newer ones; the buttons beside what it found
+  install them. For the app, it downloads the release's installer from GitHub, compares it
+  with the size and SHA-256 GitHub lists, puts it in place of this copy and starts the app
+  again (a copy that cannot replace itself, such as one run from its disk image, links to
+  the release page instead). For an agent, it runs the command shown under its name: the
+  package manager it was installed with, or the agent's own updater. Neither starts while a
+  thread it would interrupt is running. The switches that let the app check by itself are
+  off by default; when a check found something, the sidebar says so above **Settings**.
 - **Licenses**: the app's MIT license, and every open-source package shipped with it with
   its license text. The list is written when the app is built (`dist/licenses.json`), from
   what the bundlers actually included. Chromium's notices open from Electron's own file.

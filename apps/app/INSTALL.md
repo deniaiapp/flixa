@@ -51,10 +51,15 @@ AppImages need FUSE 2 (`libfuse2` on Debian and Ubuntu). Without it, run the fil
 
 ## Updating
 
-The app does not update itself and never checks for updates by itself. **Settings → About
-→ Check for updates** asks GitHub for a newer release when you click it (versions after
-0.1.0-beta.2) and links to its page. To update, install a newer release over the one you
-have; your threads, projects and settings stay.
+From version 0.15.0 on, **Settings → Updates → Check for updates** looks for a newer release
+on GitHub, and **Install and restart** downloads it, checks it and puts it in place of the
+one you have. The app checks by itself only when you turn that on there (off by default), and
+installs nothing without your click. With an older version, or when the button is not
+offered, install a newer release over the one you have. Your threads, projects and settings
+stay either way.
+
+The same page shows the coding agents on your computer (Codex, Claude Code and the others)
+and updates them.
 
 ## Removing
 
@@ -111,9 +116,13 @@ AppImage には FUSE 2（Debian / Ubuntu では `libfuse2`）が必要です。�
 
 ## アップデートと削除
 
-アプリは自動更新せず、自分から更新を確認することもありません。**Settings → About → Check for
-updates** を押したときだけ GitHub に新しいリリースを問い合わせ、あればそのページへのリンクを
-表示します（0.1.0-beta.2 より後のバージョン）。新しいリリースを上書きインストールすれば、
-スレッド・プロジェクト・設定はそのまま残ります。削除は通常のアプリと同じです。データは
+0.15.0 以降では、**設定 → アップデート → アップデートを確認** で GitHub の新しいリリースを
+探し、**インストールして再起動** でダウンロード・検証・置き換えまで行います。アプリが自分から
+確認するのは同じ画面でオンにしたときだけで（デフォルトはオフ）、クリックするまでインストールは
+しません。それより前のバージョンや、ボタンが表示されない場合は、新しいリリースを上書き
+インストールしてください。どちらの方法でもスレッド・プロジェクト・設定はそのまま残ります。
+同じ画面で、Codex や Claude Code などのコーディングエージェントの更新も確認・実行できます。
+
+削除は通常のアプリと同じです。データは
 **Settings → About → Open the data folder** で開くフォルダにあり、消すとスレッド・設定・保存した
 API キーも消えます。

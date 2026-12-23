@@ -1,8 +1,8 @@
 import { defineMessages } from "../../shared/i18n";
 
 /**
- * The licenses panel, the update check, and the button that installs an agent
- * (`components/LicensesPanel.tsx`, `lib/licenses.ts`, `UpdateCheckRow.tsx`, `InstallAgent.tsx`).
+ * The licenses panel and the button that installs an agent
+ * (`components/LicensesPanel.tsx`, `lib/licenses.ts`, `InstallAgent.tsx`).
  */
 export const licensesMessages = defineMessages({
   en: {
@@ -30,13 +30,6 @@ export const licensesMessages = defineMessages({
     chromiumText:
       "Notices of Chromium, Node.js, and other components, in one file that opens in your browser.",
     openNotices: "Open the notices",
-
-    checkForUpdates: "Check for updates",
-    openDownloadPage: "Open the download page",
-    askingGitHub: "Asking GitHub…",
-    newestVersion: "You have the newest version.",
-    versionAvailable: "Version {version} is available.",
-    versionAvailableReleased: "Version {version} is available (released {date}).",
 
     installerFailed: "The installer failed.",
     installerHint:
@@ -70,13 +63,6 @@ export const licensesMessages = defineMessages({
     chromiumText:
       "Chromium、Node.js などのライセンス表示です。1 つのファイルとしてブラウザーで開きます。",
     openNotices: "ライセンス表示を開く",
-
-    checkForUpdates: "アップデートを確認",
-    openDownloadPage: "ダウンロードページを開く",
-    askingGitHub: "GitHub に問い合わせています…",
-    newestVersion: "最新バージョンです。",
-    versionAvailable: "バージョン {version} が利用できます。",
-    versionAvailableReleased: "バージョン {version} が利用できます ({date} リリース)。",
 
     installerFailed: "インストーラーが失敗しました。",
     installerHint:

@@ -36,7 +36,9 @@ import {
   isFontList,
   MAX_FONTS,
   ACP_PRESET_IDS,
+  AGENT_PROGRAM_IDS,
   EXTERNAL_TOOL_IDS,
+  BUILTIN_PROVIDER_LABELS,
   baseProviderId,
   isAcpPresetId,
   isAgentProvider,
@@ -81,7 +83,7 @@ import type { FlixaProvider } from "./providers/flixa";
 import type { ProviderRegistry } from "./providers/registry";
 import { chromiumNoticesFile, loadLicenses } from "./licenses";
 import { tm } from "./messages";
-import { checkForUpdate } from "./updates";
+import type { UpdateService } from "./update-service";
 import { moveStoredThread, rewindStoredThread, stateForNewProvider } from "./rewind";
 import { cleanRemoteSettings } from "./remote/policy";
 import type { RemoteAccess } from "./remote/service";
@@ -119,6 +121,8 @@ export interface IpcDependencies {
     | "makeCertificate"
     | "deleteAuthority"
   >;
+  /** Newer versions of the app and of the agents (Settings → Updates). */
+  updates: UpdateService;
   /** True when the IPC sender is this app's own renderer. */
   isTrustedSender: (event: IpcMainInvokeEvent) => boolean;
   pushFlixaLogin: (event: Parameters<Parameters<AppApi["onFlixaLogin"]>[0]>[0]) => void;
@@ -236,6 +240,8 @@ const SETTINGS_KEYS: ReadonlySet<keyof Settings> = new Set([
   "flixaCompactAt",
   "providerNames",
   "remoteAccess",
+  "autoCheckAppUpdates",
+  "autoCheckAgentUpdates",
 ]);
 
 /** Names for built-in providers from the renderer; an empty one means the provider's label. */
@@ -285,6 +291,8 @@ const BOOLEAN_SETTINGS = [
   "turnSnapshots",
   "diffIgnoreWhitespace",
   "closeModelMenuOnPick",
+  "autoCheckAppUpdates",
+  "autoCheckAgentUpdates",
 ] as const satisfies readonly (keyof Settings)[];
 
 function assertOneOf<T>(value: unknown, allowed: readonly T[], name: string): asserts value is T {
@@ -366,6 +374,25 @@ export function registerIpc(
    * Providers taken out of Settings leave nothing behind: their key and environment
    * variables are deleted, and the settings that named them forget them.
    */
+  /** A provider to read from, once no update replaces its agent's program: it would start it. */
+  const settledProvider = async (id: ProviderId) => {
+    const base = baseProviderId(id);
+    if (base) {
+      await deps.updates.agents.settled(base);
+    }
+    return providers.get(id);
+  };
+  /** Refuse a message for an agent whose program is being replaced. */
+  const assertNotUpdating = async (threadId: string): Promise<void> => {
+    const stored = await store.getThread(threadId);
+    if (!stored) {
+      throw new Error("Thread not found.");
+    }
+    const base = baseProviderId(stored.thread.provider);
+    if (base && deps.updates.agents.isUpdating(base)) {
+      throw new Error(`${BUILTIN_PROVIDER_LABELS[base]} is being updated. Try again in a moment.`);
+    }
+  };
   /**
    * A tool whose settings changed under it (it was pointed at Flixa, or taken off it) is
    * started anew, the ones added again for it too: a running process still has the old ones.
@@ -494,7 +521,28 @@ export function registerIpc(
         throw new Error(failure);
       }
     },
-    checkForUpdate: () => checkForUpdate(app.getVersion()),
+    updatesState: async () => deps.updates.state(),
+    checkForUpdate: async () => {
+      await deps.updates.app.check();
+      return deps.updates.state();
+    },
+    installUpdate: async () => {
+      await deps.updates.app.install();
+      return deps.updates.state();
+    },
+    readAgentVersions: async () => {
+      await deps.updates.agents.readVersions();
+      return deps.updates.state();
+    },
+    checkAgentUpdates: async () => {
+      await deps.updates.agents.check();
+      return deps.updates.state();
+    },
+    updateAgent: async (id) => {
+      assertOneOf(id, AGENT_PROGRAM_IDS, "agent");
+      await deps.updates.agents.update(id);
+      return deps.updates.state();
+    },
     listEditors: async () => listEditors(),
     openProjectIn: async (projectId, editorId, folder) => {
       assertString(projectId, "projectId");
@@ -932,9 +980,7 @@ export function registerIpc(
     sendMessage: async (threadId, text, images) => {
       assertString(threadId, "threadId");
       assertString(text, "text");
-      if (!(await store.getThread(threadId))) {
-        throw new Error("Thread not found.");
-      }
+      await assertNotUpdating(threadId);
       await runs.submit(threadId, text, await deps.attachments.save(threadId, images));
     },
     readAttachment: async (threadId, imageId) => {
@@ -1001,6 +1047,7 @@ export function registerIpc(
     sendQueuedMessage: async (threadId, messageId) => {
       assertString(threadId, "threadId");
       assertString(messageId, "messageId");
+      await assertNotUpdating(threadId);
       await runs.sendQueued(threadId, messageId);
     },
     stopBackgroundTask: async (threadId, taskId) => {
@@ -1158,19 +1205,19 @@ export function registerIpc(
     listProviders: () => providers.list(),
     providerStatus: async (provider) => {
       assertProvider(provider);
-      return (await providers.get(provider)).status();
+      return (await settledProvider(provider)).status();
     },
     listModels: async (provider, projectId) => {
       assertProvider(provider);
       if (projectId !== undefined) assertString(projectId, "projectId");
       const project = projectId ? await store.getProject(projectId) : undefined;
-      return (await providers.get(provider)).listModels({ projectPath: project?.path });
+      return (await settledProvider(provider)).listModels({ projectPath: project?.path });
     },
     listCommands: async (provider, projectId) => {
       assertProvider(provider);
       if (projectId !== undefined) assertString(projectId, "projectId");
       const project = projectId ? await store.getProject(projectId) : undefined;
-      const agent = await providers.get(provider);
+      const agent = await settledProvider(provider);
       return (await agent.listCommands?.({ projectPath: project?.path })) ?? [];
     },
     startFlixaLogin: async () => {
@@ -1214,8 +1261,7 @@ export function registerIpc(
         throw new Error("refresh must be a boolean.");
       }
       return (
-        (await (await deps.providers.get(provider)).planUsage?.({ refresh: refresh === true })) ??
-        null
+        (await (await settledProvider(provider)).planUsage?.({ refresh: refresh === true })) ?? null
       );
     },
     startCodexLogin: async (provider) => {

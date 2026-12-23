@@ -30,7 +30,8 @@ import type {
   Thread,
   ThreadEvent,
   ThreadSummary,
-  UpdateCheck,
+  AgentProgramId,
+  UpdatesState,
 } from "./types";
 import type { MadeCertificateKind, RemoteState } from "./remote";
 
@@ -92,11 +93,27 @@ export interface AppApi {
   openChromiumLicenses(): Promise<void>;
   /** Show the folder that holds threads, settings, and attachments in the file manager. */
   openDataFolder(): Promise<void>;
+  /** What is known of newer versions of the app and of the agents. Asks nobody. */
+  updatesState(): Promise<UpdatesState>;
   /**
-   * Ask GitHub whether a newer release exists. Only for the user's own click: the app
-   * never checks by itself, and nothing is downloaded or installed.
+   * Ask GitHub whether a newer release of the app exists. Nothing is downloaded. The answer,
+   * or why there is none, is in the state it resolves with.
    */
-  checkForUpdate(): Promise<UpdateCheck>;
+  checkForUpdate(): Promise<UpdatesState>;
+  /**
+   * Download the release the last check found, compare it with its checksum, install it
+   * over this copy, and restart. Only on the user's click; refused while a thread runs.
+   */
+  installUpdate(): Promise<UpdatesState>;
+  /** Look which agents are installed, and their versions. Nothing goes to the network. */
+  readAgentVersions(): Promise<UpdatesState>;
+  /** The same, and ask where each agent's versions are published for the newest one. */
+  checkAgentUpdates(): Promise<UpdatesState>;
+  /**
+   * Run an agent's own update command (`AgentProgram.command`). Only on the user's click;
+   * refused while one of the agent's threads runs.
+   */
+  updateAgent(id: AgentProgramId): Promise<UpdatesState>;
   /** The file manager, the terminal, and the editors found on PATH. */
   listEditors(): Promise<EditorInfo[]>;
   /**
@@ -290,6 +307,8 @@ export interface AppApi {
   onResync?(listener: () => void): () => void;
   /** Remote access started or stopped, or a device paired, connected or left. */
   onRemoteChanged(listener: () => void): () => void;
+  /** `updatesState` changed: a check or an update began, went on, or ended. */
+  onUpdatesChanged(listener: (state: UpdatesState) => void): () => void;
 
   onThreadEvent(listener: (event: ThreadEvent) => void): () => void;
   onThreadsChanged(listener: () => void): () => void;
@@ -310,6 +329,7 @@ export const PUSH_CHANNELS = {
   settingsChanged: "flixa:settings-changed",
   terminalEvent: "flixa:terminal-event",
   remoteChanged: "flixa:remote-changed",
+  updatesChanged: "flixa:updates-changed",
 } as const;
 
 /** Request/response methods; each is invoked on the channel `flixa:<method>`. */
@@ -320,7 +340,12 @@ export const INVOKE_METHODS = [
   "openDataFolder",
   "listLicenses",
   "openChromiumLicenses",
+  "updatesState",
   "checkForUpdate",
+  "installUpdate",
+  "readAgentVersions",
+  "checkAgentUpdates",
+  "updateAgent",
   "listEditors",
   "openProjectIn",
   "getSettings",

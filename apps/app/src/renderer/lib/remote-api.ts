@@ -336,5 +336,6 @@ export function createRemoteApi(): AppApi {
     onFlixaLogin: () => () => undefined,
     onTerminalEvent: () => () => undefined,
     onRemoteChanged: () => () => undefined,
+    onUpdatesChanged: () => () => undefined,
   };
 }

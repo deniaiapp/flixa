@@ -10,7 +10,7 @@ import {
 import { useMessages } from "../lib/i18n";
 import { useShortcut } from "../lib/keybindings";
 import { IS_REMOTE, MOD_KEY } from "../lib/platform";
-import { useProviderLabel } from "../lib/settings";
+import { showSettingsTab, useProviderLabel } from "../lib/settings";
 import { projectThreads, sidebarProjects } from "../lib/thread-order";
 import { keyActionMessages } from "../messages/keyboard";
 import { remoteMessages } from "../messages/remote";
@@ -18,6 +18,7 @@ import { sidebarMessages } from "../messages/sidebar";
 import { useContextMenu, type ContextMenuItem } from "./ContextMenu";
 import { formatRelativeTime } from "../lib/time";
 import { RemoteIndicator } from "./RemoteIndicator";
+import { UpdateIndicator } from "./UpdateIndicator";
 import {
   ArchiveIcon,
   ChatIcon,
@@ -586,6 +587,12 @@ export function Sidebar(props: SidebarProps) {
       </nav>
 
       <div className="border-t border-line p-2">
+        <UpdateIndicator
+          onOpen={() => {
+            showSettingsTab("updates");
+            props.onSelect({ kind: "settings" });
+          }}
+        />
         <RemoteIndicator onOpen={() => props.onSelect({ kind: "settings" })} />
         <button
           type="button"

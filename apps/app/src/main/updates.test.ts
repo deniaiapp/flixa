@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { checkForUpdate, compareVersions, newestRelease, parseVersion } from "./updates";
+import {
+  checkForUpdate,
+  compareVersions,
+  installerName,
+  newestRelease,
+  parseVersion,
+} from "./updates";
 
 function release(version: string, extra: Record<string, unknown> = {}) {
   return {
@@ -38,7 +44,7 @@ describe("compareVersions", () => {
 describe("newestRelease", () => {
   it("picks the newest release that is newer than the installed one", () => {
     const releases = [release("0.1.0-beta.2"), release("0.1.0-beta.3"), release("0.1.0-beta.1")];
-    expect(newestRelease("0.1.0-beta.1", releases)).toEqual({
+    expect(newestRelease("0.1.0-beta.1", releases)?.release).toEqual({
       version: "0.1.0-beta.3",
       url: "https://github.com/deniaiapp/flixa/releases/tag/app-v0.1.0-beta.3",
       publishedAt: "2026-11-28T13:36:34Z",
@@ -54,8 +60,8 @@ describe("newestRelease", () => {
 
   it("does not offer a prerelease to a stable version", () => {
     const releases = [release("0.2.0-beta.1"), release("0.1.1")];
-    expect(newestRelease("0.1.0", releases)?.version).toBe("0.1.1");
-    expect(newestRelease("0.1.0-beta.2", releases)?.version).toBe("0.2.0-beta.1");
+    expect(newestRelease("0.1.0", releases)?.release.version).toBe("0.1.1");
+    expect(newestRelease("0.1.0-beta.2", releases)?.release.version).toBe("0.2.0-beta.1");
   });
 
   it("skips drafts, other products, and links that are not the repository's release pages", () => {
@@ -72,6 +78,38 @@ describe("newestRelease", () => {
   });
 });
 
+describe("the files of a release", () => {
+  const base = "https://github.com/deniaiapp/flixa/releases/download/app-v0.2.0/";
+  const asset = (name: string, extra: Record<string, unknown> = {}) => ({
+    name,
+    size: 10,
+    digest: `sha256:${"a".repeat(64)}`,
+    browser_download_url: `${base}${name}`,
+    ...extra,
+  });
+
+  it("keeps only those with a checksum, at the release's own address", () => {
+    const assets = [
+      asset("good.exe"),
+      asset("no-digest.exe", { digest: null }),
+      asset("md5.exe", { digest: "md5:abc" }),
+      asset("elsewhere.exe", { browser_download_url: "https://example.com/elsewhere.exe" }),
+      asset("huge.exe", { size: 5e9 }),
+      asset("../up.exe"),
+    ];
+    expect(newestRelease("0.1.0", [release("0.2.0", { assets })])?.assets).toEqual([
+      { name: "good.exe", url: `${base}good.exe`, size: 10, sha256: "a".repeat(64) },
+    ]);
+  });
+
+  it("names the installer of each computer as electron-builder does", () => {
+    expect(installerName("0.15.0", "win32", "x64")).toBe("Flixa-App-0.15.0-win-x64.exe");
+    expect(installerName("0.15.0", "darwin", "arm64")).toBe("Flixa-App-0.15.0-mac-arm64.dmg");
+    expect(installerName("0.15.0", "linux", "x64")).toBe("Flixa-App-0.15.0-linux-x86_64.AppImage");
+    expect(installerName("0.15.0", "linux", "arm64")).toBeNull();
+  });
+});
+
 describe("checkForUpdate", () => {
   it("asks GitHub for the release list without saying who asks", async () => {
     const requests: Array<{ url: string; init: RequestInit | undefined }> = [];
@@ -83,7 +121,7 @@ describe("checkForUpdate", () => {
     const result = await checkForUpdate("0.1.0-beta.1", fetchImpl);
 
     expect(result.current).toBe("0.1.0-beta.1");
-    expect(result.latest?.version).toBe("0.1.0-beta.2");
+    expect(result.latest?.release.version).toBe("0.1.0-beta.2");
     expect(requests).toHaveLength(1);
     expect(requests[0]!.url).toBe(
       "https://api.github.com/repos/deniaiapp/flixa/releases?per_page=100",

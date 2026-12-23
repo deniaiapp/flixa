@@ -1,4 +1,5 @@
 import { spawn as nodeSpawn } from "node:child_process";
+import { stripVTControlCharacters } from "node:util";
 import { findOnPath } from "./executables";
 
 /** How an agent's own installer is started, and the command as the user is shown it. */
@@ -6,6 +7,10 @@ export interface InstallerLaunch {
   command: string;
   args: string[];
   shown: string;
+  /** The process's environment; the app's own when it is not set. */
+  env?: NodeJS.ProcessEnv;
+  /** Windows: `args` are quoted already (a command line for `cmd.exe`). */
+  verbatim?: boolean;
 }
 
 /** The installer may take this long: it downloads a few hundred megabytes. */
@@ -36,14 +41,20 @@ export function claudeInstaller(
 
 export type InstallResult = { ok: boolean; error: string | null };
 
-/**
- * Run an installer to its end. It gets no input and no window; what it printed last is the
- * error when it fails.
- */
-export function runInstaller(
+/** Run an installer to its end; what it printed last is the error when it fails. */
+export async function runInstaller(
   launch: InstallerLaunch,
   timeoutMs: number = INSTALL_TIMEOUT_MS,
 ): Promise<InstallResult> {
+  const { ok, error } = await runToEnd(launch, timeoutMs);
+  return { ok, error };
+}
+
+/** Run an installer or updater, without input or a window, and keep the end of its output. */
+export function runToEnd(
+  launch: InstallerLaunch,
+  timeoutMs: number = INSTALL_TIMEOUT_MS,
+): Promise<InstallResult & { output: string }> {
   return new Promise((resolve) => {
     let output = "";
     let settled = false;
@@ -51,15 +62,17 @@ export function runInstaller(
       if (!settled) {
         settled = true;
         clearTimeout(timer);
-        resolve({ ok, error });
+        resolve({ ok, error, output: output.trim() });
       }
     };
     const child = nodeSpawn(launch.command, launch.args, {
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
+      ...(launch.env ? { env: launch.env } : {}),
+      ...(launch.verbatim ? { windowsVerbatimArguments: true } : {}),
     });
     const keep = (chunk: Buffer) => {
-      output = (output + chunk.toString("utf8")).slice(-OUTPUT_TAIL);
+      output = stripVTControlCharacters(output + chunk.toString("utf8")).slice(-OUTPUT_TAIL);
     };
     child.stdout.on("data", keep);
     child.stderr.on("data", keep);

@@ -29,7 +29,8 @@ asarUnpack:
   - dist/native/**
 # Nothing is compiled: every native module comes prebuilt for its platform.
 npmRebuild: false
-# No auto-update feed and no publish target: updates are manual downloads.
+# No publish target and no feed: the app reads GitHub's release list (src/main/updates.ts) and
+# finds its installer by the names below.
 publish: null
 # One file name per platform and CPU, the same in every release, so INSTALL.md can name them.
 artifactName: Flixa-App-${version}-${os}-${arch}.${ext}

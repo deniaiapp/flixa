@@ -1,18 +1,43 @@
-import type { UpdateCheck } from "../shared/types";
+import type { AppRelease } from "../shared/types";
 
 /**
- * The update check. It runs only when the user clicks "Check for updates" in the settings:
- * one anonymous request for the public release list of the app's repository. Nothing is
- * downloaded or installed; the user gets a link to the release page. Never call this on a
- * timer or at startup (see the "No telemetry" rule in AGENTS.md).
+ * The update check: one anonymous request for the public release list of the app's
+ * repository. It runs when the user clicks "Check for updates", and by itself only with
+ * `Settings.autoCheckAppUpdates`, which is off by default (see the "No telemetry" rule in
+ * AGENTS.md). Nothing is downloaded here; `app-update.ts` does that, on the user's click.
  */
 const RELEASES_URL = "https://api.github.com/repos/deniaiapp/flixa/releases?per_page=100";
 const RELEASE_PAGE_PREFIX = "https://github.com/deniaiapp/flixa/releases/";
+const DOWNLOAD_PREFIX = "https://github.com/deniaiapp/flixa/releases/download/";
 /** Releases of the app are tagged `app-v<version>`; the repository has other products too. */
 const TAG_PREFIX = "app-v";
 const TIMEOUT_MS = 15_000;
+/** Far more than an installer takes; a release that claims more is not downloaded. */
+const MAX_ASSET_BYTES = 1024 * 1024 * 1024;
 
-interface Version {
+/** An installer of a release, with what its download is checked against. */
+export interface ReleaseAsset {
+  name: string;
+  url: string;
+  /** Bytes. */
+  size: number;
+  /** Hexadecimal. */
+  sha256: string;
+}
+
+export interface FoundRelease {
+  release: AppRelease;
+  assets: ReleaseAsset[];
+}
+
+export interface UpdateCheck {
+  /** The installed version. */
+  current: string;
+  /** The newest release that is newer than the installed one; null when there is none. */
+  latest: FoundRelease | null;
+}
+
+export interface Version {
   numbers: [number, number, number];
   /** Empty for a stable version. */
   prerelease: string[];
@@ -63,15 +88,58 @@ export function compareVersions(a: Version, b: Version): number {
 }
 
 /**
+ * The files of a release that the app may download: under the release's own address, with a
+ * size and the SHA-256 that GitHub computed when they were uploaded.
+ */
+function releaseAssets(value: unknown, tag: string): ReleaseAsset[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.flatMap((entry: unknown): ReleaseAsset[] => {
+    const asset = (entry ?? {}) as Record<string, unknown>;
+    const { name, size, digest, browser_download_url: url } = asset;
+    const sha256 = /^sha256:([0-9a-f]{64})$/.exec(typeof digest === "string" ? digest : "")?.[1];
+    if (
+      typeof name !== "string" ||
+      !/^[A-Za-z0-9._-]+$/.test(name) ||
+      url !== `${DOWNLOAD_PREFIX}${tag}/${name}` ||
+      typeof size !== "number" ||
+      !(size > 0 && size <= MAX_ASSET_BYTES) ||
+      !sha256
+    ) {
+      return [];
+    }
+    return [{ name, url, size, sha256 }];
+  });
+}
+
+/** The name of the installer for a computer (`artifactName` in electron-builder.yml). */
+export function installerName(
+  version: string,
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): string | null {
+  const suffix =
+    platform === "win32" && arch === "x64"
+      ? "win-x64.exe"
+      : platform === "darwin" && (arch === "arm64" || arch === "x64")
+        ? `mac-${arch}.dmg`
+        : platform === "linux" && arch === "x64"
+          ? "linux-x86_64.AppImage"
+          : null;
+  return suffix ? `Flixa-App-${version}-${suffix}` : null;
+}
+
+/**
  * The newest release that is newer than `current`, from GitHub's release list. Someone on
  * a stable version is not offered a prerelease; someone on a beta is offered either.
  */
-export function newestRelease(current: string, releases: unknown): UpdateCheck["latest"] {
+export function newestRelease(current: string, releases: unknown): FoundRelease | null {
   const installed = parseVersion(current);
   if (!installed || !Array.isArray(releases)) {
     return null;
   }
-  let best: { version: Version; release: NonNullable<UpdateCheck["latest"]> } | null = null;
+  let best: { version: Version; found: FoundRelease } | null = null;
   for (const value of releases) {
     const release = (value ?? {}) as Record<string, unknown>;
     const tag = release["tag_name"];
@@ -97,15 +165,18 @@ export function newestRelease(current: string, releases: unknown): UpdateCheck["
       const publishedAt = release["published_at"];
       best = {
         version,
-        release: {
-          version: text,
-          url,
-          publishedAt: typeof publishedAt === "string" ? publishedAt : "",
+        found: {
+          release: {
+            version: text,
+            url,
+            publishedAt: typeof publishedAt === "string" ? publishedAt : "",
+          },
+          assets: releaseAssets(release["assets"], tag),
         },
       };
     }
   }
-  return best?.release ?? null;
+  return best?.found ?? null;
 }
 
 export async function checkForUpdate(

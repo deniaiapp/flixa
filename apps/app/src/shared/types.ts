@@ -953,6 +953,13 @@ export interface Settings {
   flixaCompactAt: CompactSize;
   /** Remote access from a browser on another device; off unless the user turns it on. */
   remoteAccess: RemoteSettings;
+  /**
+   * Look for a newer release of the app at startup and once a day. Off unless the user turns
+   * it on: the app then asks GitHub by itself. It never installs one without a click.
+   */
+  autoCheckAppUpdates: boolean;
+  /** The same for the installed coding agents, at the places their versions are published. */
+  autoCheckAgentUpdates: boolean;
   /** The version of the app's settings these were last saved by (`SETTINGS_VERSION`). */
   settingsVersion: number;
 }
@@ -1107,6 +1114,8 @@ export const DEFAULT_SETTINGS: Settings = {
   diffIgnoreWhitespace: false,
   flixaCompactAt: 200_000,
   remoteAccess: DEFAULT_REMOTE_SETTINGS,
+  autoCheckAppUpdates: false,
+  autoCheckAgentUpdates: false,
   settingsVersion: SETTINGS_VERSION,
 };
 
@@ -1156,18 +1165,90 @@ export interface LicenseList {
   chromiumNotices: boolean;
 }
 
-/** What "Check for updates" found. */
-export interface UpdateCheck {
+/** A release of the app that is newer than the installed one. */
+export interface AppRelease {
+  version: string;
+  /** The release's page on GitHub, where its installers are. */
+  url: string;
+  /** ISO date; empty when GitHub gave none. */
+  publishedAt: string;
+}
+
+/** Why an update did not happen. */
+export type UpdateError =
+  /** Threads are running (or have background tasks) that the update would end. */
+  | { kind: "busy" }
+  /** The update command finished, and the program is still the version it was. */
+  | { kind: "unchanged"; output: string }
+  | { kind: "failed"; message: string };
+
+/** The app's own update: what the last check found, and how its installation goes. */
+export interface AppUpdateState {
   /** The installed version. */
   current: string;
+  checking: boolean;
+  /** When GitHub last answered (ms since 1970); null when it was not asked since the start. */
+  checkedAt: number | null;
   /** The newest release that is newer than the installed one; null when there is none. */
-  latest: {
-    version: string;
-    /** The release's page on GitHub, where its installers are. */
-    url: string;
-    /** ISO date; empty when GitHub gave none. */
-    publishedAt: string;
-  } | null;
+  latest: AppRelease | null;
+  /**
+   * The app can download and install `latest` itself. Not in a run from the source tree, for
+   * a copy it cannot replace, or a release without a checksum: those get the release page.
+   */
+  installable: boolean;
+  installing:
+    | { phase: "downloading"; received: number; total: number }
+    /** The download is checked and goes in; the app restarts by itself. */
+    | { phase: "installing" }
+    | null;
+  error: UpdateError | null;
+}
+
+/** The programs of coding agents whose versions the app can compare and update. */
+export type AgentProgramId =
+  | Extract<BuiltinProviderId, "codex" | "claude-code" | "antigravity">
+  | AcpPresetId
+  /** The adapter between the app and Pi, a program of its own. */
+  | "pi-acp";
+
+export const AGENT_PROGRAM_IDS: readonly AgentProgramId[] = [
+  "codex",
+  "claude-code",
+  "antigravity",
+  "opencode",
+  "grok",
+  "pi",
+  "pi-acp",
+];
+
+/** An agent's program found on this computer. */
+export interface AgentProgram {
+  id: AgentProgramId;
+  /** The provider that runs it. */
+  provider: BuiltinProviderId;
+  label: string;
+  /** Null when the program did not say. */
+  version: string | null;
+  /** The newest version its maker offers; null until a check found it. */
+  latest: string | null;
+  updateAvailable: boolean;
+  /** The command that updates it, as the user would type it; null when the app knows none. */
+  command: string | null;
+  updating: boolean;
+  error: UpdateError | null;
+}
+
+export interface AgentUpdatesState {
+  checking: boolean;
+  /** When the newest versions were last looked up (ms since 1970). */
+  checkedAt: number | null;
+  /** The installed ones; null before they were looked for. */
+  programs: AgentProgram[] | null;
+}
+
+export interface UpdatesState {
+  app: AppUpdateState;
+  agents: AgentUpdatesState;
 }
 
 export type ProviderStatus =

@@ -154,7 +154,7 @@ jobs:
             echo "| Mac with an Intel processor | \`Flixa-App-${VERSION}-mac-x64.dmg\` |"
             echo "| Linux (64-bit) | \`Flixa-App-${VERSION}-linux-x86_64.AppImage\` |"
             echo
-            echo "The app has no telemetry and does not update itself: install a newer release over this one to update."
+            echo "To update from 0.15.0 or later, use **Settings → Updates**; from an older version, install this release over the one you have. The app has no telemetry, and checks for updates by itself only if you turn that on."
           } > notes.md
           gh release create "${GITHUB_REF_NAME}" installers/* \
             --draft "${PRERELEASE[@]}" \

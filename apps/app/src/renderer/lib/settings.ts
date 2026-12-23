@@ -35,6 +35,7 @@ export const SETTINGS_TABS = [
   { id: "git", label: "tabGit" },
   { id: "providers", label: "tabProviders" },
   { id: "remote", label: "tabRemote" },
+  { id: "updates", label: "tabUpdates" },
   { id: "licenses", label: "tabLicenses" },
   { id: "about", label: "tabAbout" },
 ] as const satisfies ReadonlyArray<{ id: string; label: SettingsMessageKey }>;
@@ -43,6 +44,17 @@ export type SettingsTabId = (typeof SETTINGS_TABS)[number]["id"];
 
 export function isSettingsTabId(value: unknown): value is SettingsTabId {
   return SETTINGS_TABS.some((tab) => tab.id === value);
+}
+
+/** Where the tab last open is kept. */
+export const SETTINGS_TAB_KEY = "flixa.settings.tab";
+/** Sent to the window when something else than a click on a tab picks one. */
+export const SETTINGS_TAB_EVENT = "flixa:settings-tab";
+
+/** Have Settings show a tab, whether it is open now or is opened next. */
+export function showSettingsTab(tab: SettingsTabId): void {
+  localStorage.setItem(SETTINGS_TAB_KEY, tab);
+  window.dispatchEvent(new Event(SETTINGS_TAB_EVENT));
 }
 
 /** The tab an arrow, Home, or End key moves to from `current`; null for other keys. */

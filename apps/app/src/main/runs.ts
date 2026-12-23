@@ -256,6 +256,12 @@ export class RunManager {
     return new Set(this.runs.keys());
   }
 
+  /** Threads whose agent is at work: a run, or background tasks after one. */
+  busyThreadIds(): ReadonlySet<string> {
+    const withTasks = [...this.tasks].filter(([, tasks]) => tasks.length > 0).map(([id]) => id);
+    return new Set([...this.runs.keys(), ...this.starting, ...withTasks]);
+  }
+
   isRunning(threadId: string): boolean {
     return this.runs.has(threadId) || this.starting.has(threadId);
   }

@@ -14,6 +14,7 @@ export const settingsMessages = defineMessages({
     tabGit: "Git",
     tabProviders: "Providers",
     tabRemote: "Remote access",
+    tabUpdates: "Updates",
     tabLicenses: "Licenses",
     tabAbout: "About",
     save: "Save",
@@ -100,7 +101,7 @@ export const settingsMessages = defineMessages({
     ignoreWhitespaceHint: "Leaves out lines that differ only in spaces or tabs.",
     privacy: "Privacy",
     privacyText:
-      "Flixa App has {noTelemetry}. Threads and settings stay on this computer, and the app talks only to the providers you use. It checks for updates only when you click {checkForUpdates}.",
+      "Flixa App has {noTelemetry}. Threads and settings stay on this computer, and the app talks only to the providers you use. It looks for updates only when you ask, unless you turn on automatic checks under {updates}.",
     noTelemetry: "no telemetry",
     openDataFolder: "Open the data folder",
     viewSource: "View the source code",
@@ -116,6 +117,7 @@ export const settingsMessages = defineMessages({
     tabGit: "Git",
     tabProviders: "プロバイダー",
     tabRemote: "リモートアクセス",
+    tabUpdates: "アップデート",
     tabLicenses: "ライセンス",
     tabAbout: "アプリ情報",
     save: "保存",
@@ -203,7 +205,7 @@ export const settingsMessages = defineMessages({
     ignoreWhitespaceHint: "スペースやタブだけが異なる行を表示しません。",
     privacy: "プライバシー",
     privacyText:
-      "Flixa App に{noTelemetry}。スレッドと設定はこのコンピューターに保存され、通信先は利用中のプロバイダーだけです。アップデートは{checkForUpdates}を押したときだけ確認します。",
+      "Flixa App に{noTelemetry}。スレッドと設定はこのコンピューターに保存され、通信先は利用中のプロバイダーだけです。アップデートの確認は、{updates}で自動確認をオンにしない限り、操作したときだけ行います。",
     noTelemetry: "テレメトリはありません",
     openDataFolder: "データフォルダーを開く",
     viewSource: "ソースコードを見る",

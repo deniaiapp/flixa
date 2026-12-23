@@ -24,6 +24,7 @@ const api: AppApi = {
     | "onSettingsChanged"
     | "onTerminalEvent"
     | "onRemoteChanged"
+    | "onUpdatesChanged"
     | "onResync"
     | "remote"
   >),
@@ -34,6 +35,7 @@ const api: AppApi = {
   onSettingsChanged: (listener) => subscribe(PUSH_CHANNELS.settingsChanged, () => listener()),
   onTerminalEvent: (listener) => subscribe(PUSH_CHANNELS.terminalEvent, listener),
   onRemoteChanged: (listener) => subscribe(PUSH_CHANNELS.remoteChanged, () => listener()),
+  onUpdatesChanged: (listener) => subscribe(PUSH_CHANNELS.updatesChanged, listener),
 };
 
 contextBridge.exposeInMainWorld("flixa", api);

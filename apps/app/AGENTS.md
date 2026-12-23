@@ -298,11 +298,24 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
   its dependencies. `src/main/licenses.ts` reads it for the Licenses tab
   (`components/LicensesPanel.tsx`). A package shipped some other way must be added to the
   script by hand.
-- `src/main/updates.ts` — the update check of **Settings → About**: one anonymous request
-  for the repository's release list (`app-v*` tags), run only by the user's click
-  (`checkForUpdate`, `components/UpdateCheckRow.tsx`). It links to the release page and
-  downloads nothing. Never call it at startup or on a timer, and send nothing about the
-  installation with it.
+- Updates (**Settings → Updates**, `components/UpdatesPanel.tsx`; the sidebar's
+  `UpdateIndicator.tsx`). One state, `UpdatesState`, pushed as `updatesChanged`; none of it is
+  open to remote devices.
+  - `src/main/updates.ts` — the app's check: one anonymous request for the repository's
+    release list (`app-v*` tags), and which of a release's files this computer takes. Send
+    nothing about the installation with it.
+  - `src/main/app-update.ts` — `AppUpdater`: downloads that file, holds it to the size and
+    SHA-256 GitHub lists, and replaces this copy (the NSIS installer in silent mode, a swap
+    of the Mac bundle, or of the AppImage). `installTarget` says whether it can. The file
+    names come from `artifactName` in `electron-builder.yml`: change both together, and
+    remember that released versions look for the old names.
+  - `src/main/agent-updates.ts` — `AgentUpdates`: the installed agents (`AGENT_SPECS`), their
+    newest versions, and their updates, through the package manager that installed them
+    (`packageOf`) or the agent's own command. A provider's processes are ended first and none
+    starts until the update is done (`settledProvider`, `assertNotUpdating` in `ipc.ts`).
+  - `src/main/update-service.ts` — the app's own checks, at startup and once a day, each only
+    while its setting is on (`autoCheckAppUpdates`, `autoCheckAgentUpdates`, both off by
+    default). Never check otherwise without a click, and never install without one.
 - `src/main/store.ts` / `secrets.ts` — JSON files and `safeStorage`-encrypted keys in the
   app data folder.
 - Remote access (`Settings.remoteAccess`, off by default): a browser on a paired device
@@ -355,8 +368,8 @@ sides share in `src/shared`. See `README.md` for features, privacy, and commands
   The one plain HTTP there is beside it is the authority's setup page
   (`RemoteServer.setup`, `src/main/remote/setup-page.ts`): the page and the authority,
   nothing else. Never give it a script, a cookie, the API, or anything of pairing.
-- **No telemetry.** Never add analytics, crash/error reporting, auto-update, or "phone
-  home" code or packages; `scripts/check-no-telemetry.mjs` (part of `pnpm test`) enforces
+- **No telemetry.** Never add analytics, crash/error reporting, or "phone home" code or
+  packages, nor an updater that acts without the user (see Updates above); `scripts/check-no-telemetry.mjs` (part of `pnpm test`) enforces
   the obvious cases. New network calls must be ones the user asked for, and must be listed
   in the README privacy table. Agents the app starts get their documented telemetry
   switches turned off (`CODEX_PRIVACY_CONFIG`, `CLAUDE_CODE_PRIVACY_ENV`,

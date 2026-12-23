@@ -35,6 +35,9 @@ import { RunManager, type RunNotice } from "./runs";
 import { Secrets } from "./secrets";
 import { Store } from "./store";
 import { TerminalManager, type PtySpawn } from "./terminals";
+import { AgentUpdates } from "./agent-updates";
+import { AppUpdater, installTarget } from "./app-update";
+import { UpdateService } from "./update-service";
 
 /** Vite dev server URL, set by `pnpm dev` only. */
 const DEV_SERVER_URL = process.env["FLIXA_APP_DEV_URL"];
@@ -42,8 +45,9 @@ const RENDERER_FILE = join(import.meta.dirname, "../renderer/index.html");
 const PRELOAD_FILE = join(import.meta.dirname, "../preload/index.cjs");
 
 // No telemetry: Electron reports nothing unless its crash reporter is started (it never
-// is), there is no auto-updater, and spellcheck is off (see webPreferences) because
-// Chromium downloads its dictionaries from Google's CDN.
+// is), the app looks for updates by itself only when the user turned that on (Settings →
+// Updates), and spellcheck is off (see webPreferences) because Chromium downloads its
+// dictionaries from Google's CDN.
 
 // A run from the source tree (`pnpm dev`, `pnpm start`) keeps its data beside the installed
 // app's, in a folder of its own: the two then run at the same time (the single-instance lock
@@ -272,6 +276,7 @@ async function main(): Promise<void> {
     broadcast(PUSH_CHANNELS.settingsChanged);
     void remote.apply();
     void store.getSettings().then((current) => {
+      updates.follow(current);
       const before = mainLocale();
       followLanguage(current.language);
       if (mainLocale() !== before) {
@@ -436,7 +441,54 @@ async function main(): Promise<void> {
     (event: TerminalEvent) => broadcast(PUSH_CHANNELS.terminalEvent, event),
   );
 
+  const updatesChanged = () => broadcast(PUSH_CHANNELS.updatesChanged, updates.state());
+  /** The provider and the ones added again for it, which start the same kind of program. */
+  const providersOf = async (base: ProviderId) =>
+    (await providers.list()).filter(({ id }) => baseProviderId(id) === base);
+  const agentUpdates = new AgentUpdates({
+    settings,
+    env: envOf,
+    busy: async (provider) => {
+      const threads = await Promise.all(
+        [...runs.busyThreadIds()].map((threadId) => store.getThread(threadId)),
+      );
+      return threads.some(
+        (stored) => stored && baseProviderId(stored.thread.provider) === provider,
+      );
+    },
+    release: async (base) => {
+      for (const { id } of await providersOf(base)) {
+        const provider = await providers.get(id);
+        provider.dispose?.();
+        provider.restart?.();
+      }
+    },
+    updated: providersChanged,
+    changed: updatesChanged,
+  });
+  const updates = new UpdateService(
+    new AppUpdater({
+      current: app.getVersion(),
+      target: installTarget({ packaged: app.isPackaged, execPath: process.execPath }),
+      downloadDir: join(dataDir, "updates"),
+      busy: () => runs.busyThreadIds().size > 0 || agentUpdates.anyUpdating,
+      changed: updatesChanged,
+      quit: (relaunch) => {
+        if (relaunch) {
+          app.relaunch(relaunch);
+        }
+        app.quit();
+      },
+    }),
+    agentUpdates,
+  );
+  void updates.app
+    .cleanUp()
+    .then(settings)
+    .then((current) => updates.follow(current));
+
   invokeIpc = registerIpc({
+    updates,
     store,
     terminals,
     worktreesDir: join(dataDir, "worktrees"),
@@ -487,6 +539,7 @@ async function main(): Promise<void> {
     providers.dispose();
     terminals.dispose();
     remote.dispose();
+    updates.dispose();
   });
   app.on("window-all-closed", () => {
     if (process.platform !== "darwin") {

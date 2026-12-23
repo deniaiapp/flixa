@@ -60,11 +60,12 @@ import { MOD_KEY } from "../lib/platform";
 import {
   isSettingsTabId,
   nextSettingsTab,
+  SETTINGS_TAB_EVENT,
+  SETTINGS_TAB_KEY,
   SETTINGS_TABS,
   type SettingsTabId,
 } from "../lib/settings";
 import { usePresence } from "../lib/use-presence";
-import { licensesMessages } from "../messages/licenses";
 import { modelsMessages } from "../messages/models";
 import { settingsMessages, type SettingsMessageKey } from "../messages/settings";
 import {
@@ -79,6 +80,7 @@ import {
   BranchIcon,
   ChatIcon,
   DevicesIcon,
+  DownloadIcon,
   InfoIcon,
   KeyboardIcon,
   PlugIcon,
@@ -96,10 +98,8 @@ import { scrollParent } from "../lib/scroll-parent";
 import { ProviderLogo } from "./ProviderLogo";
 import { RemoteAccessPanel } from "./RemoteAccessPanel";
 import { TopBar } from "./TopBar";
-import { UpdateCheckRow } from "./UpdateCheckRow";
+import { UpdatesPanel } from "./UpdatesPanel";
 import { describeUsage, UsageBar, UsageLegend, useFlixaUsage } from "./UsageMeter";
-
-const TAB_KEY = "flixa.settings.tab";
 
 /** One icon per tab; the record's type makes a new tab without one a compile error. */
 const TAB_ICONS: Record<SettingsTabId, (props: { className?: string }) => ReactNode> = {
@@ -109,6 +109,7 @@ const TAB_ICONS: Record<SettingsTabId, (props: { className?: string }) => ReactN
   git: BranchIcon,
   providers: PlugIcon,
   remote: DevicesIcon,
+  updates: DownloadIcon,
   licenses: ScaleIcon,
   about: InfoIcon,
 };
@@ -1619,7 +1620,7 @@ function TabIcon({ id, selected }: { id: SettingsTabId; selected: boolean }) {
 }
 
 function loadTab(): SettingsTabId {
-  const saved = localStorage.getItem(TAB_KEY);
+  const saved = localStorage.getItem(SETTINGS_TAB_KEY);
   // API keys used to have a tab of their own; they are pages of Providers now.
   return isSettingsTabId(saved) ? saved : saved === "api-keys" ? "providers" : "general";
 }
@@ -1634,7 +1635,6 @@ export function SettingsView(props: {
   const { settings, providersVersion, onSettingsChange, onError } = props;
   const t = useMessages(settingsMessages);
   const tp = useMessages(settingsProvidersMessages);
-  const tl = useMessages(licensesMessages);
   const [tab, setTab] = useState<SettingsTabId>(loadTab);
   const [statuses, setStatuses] = useState(lastStatuses);
   const [info, setInfo] = useState<AppInfo | null>(null);
@@ -1663,6 +1663,12 @@ export function SettingsView(props: {
   useEffect(() => {
     refresh();
   }, [refresh, providersVersion]);
+
+  useEffect(() => {
+    const follow = () => setTab(loadTab());
+    window.addEventListener(SETTINGS_TAB_EVENT, follow);
+    return () => window.removeEventListener(SETTINGS_TAB_EVENT, follow);
+  }, []);
 
   useEffect(() => {
     api.appInfo().then(setInfo, onError);
@@ -1712,7 +1718,7 @@ export function SettingsView(props: {
 
   const selectTab = (next: SettingsTabId) => {
     setTab(next);
-    localStorage.setItem(TAB_KEY, next);
+    localStorage.setItem(SETTINGS_TAB_KEY, next);
   };
 
   const { usage: flixaUsage } = useFlixaUsage(statuses.flixa?.state === "ready", providersVersion);
@@ -2218,6 +2224,8 @@ export function SettingsView(props: {
         onError={onError}
       />
     );
+  } else if (tab === "updates") {
+    panel = <UpdatesPanel settings={settings} onSettings={updateSettings} onError={onError} />;
   } else if (tab === "licenses") {
     panel = <LicensesPanel onError={onError} />;
   } else {
@@ -2227,7 +2235,7 @@ export function SettingsView(props: {
           <p>
             {t.rich("privacyText", {
               noTelemetry: <strong>{t("noTelemetry")}</strong>,
-              checkForUpdates: <strong>{tl("checkForUpdates")}</strong>,
+              updates: <strong>{t("tabUpdates")}</strong>,
             })}
           </p>
           <div className="flex flex-wrap gap-2">
@@ -2263,7 +2271,11 @@ export function SettingsView(props: {
               <dt className="text-dim">{t("license")}</dt>
               <dd>MIT</dd>
             </dl>
-            <UpdateCheckRow onError={onError} />
+            <div className="flex border-t border-line pt-3">
+              <button type="button" className={buttonClass} onClick={() => selectTab("updates")}>
+                {t("tabUpdates")}
+              </button>
+            </div>
           </Section>
         ) : null}
       </>
@@ -2288,7 +2300,7 @@ export function SettingsView(props: {
               tabsRef.current?.querySelector<HTMLElement>(`#settings-tab-${next}`)?.focus();
             }
           }}
-          className="mx-auto flex max-w-3xl gap-1 overflow-x-auto overflow-y-hidden px-5"
+          className="mx-auto flex w-fit max-w-full gap-1 overflow-x-auto overflow-y-hidden px-5"
         >
           {SETTINGS_TABS.map((item) => (
             <button
