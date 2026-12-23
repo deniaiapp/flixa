@@ -45,6 +45,14 @@ export interface ClaudeResponseContext {
 /** What a failed stream tells the client: never the upstream's own words. */
 const STREAM_FAILED_MESSAGE = "The model's response was interrupted. Please try again.";
 
+/**
+ * How long a stream may stay silent before the client hears that the reply is still being
+ * written. Claude Opus 5.6 and Claude Sonnet 5.6 send their thinking summary only once they
+ * are done thinking and an empty `thinking_delta` about every second until then, while Codex
+ * gives up on a stream after five minutes without an event.
+ */
+export const KEEP_ALIVE_INTERVAL_MS = 15_000;
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -308,8 +316,14 @@ export class ClaudeResponseStream {
   private readonly output: OutputItem[] = [];
   private readonly blocks = new Map<number, OpenBlock>();
   private openMessage: Responses.ResponseOutputMessage | null = null;
+  private lastEventAt: number;
 
-  constructor(private readonly context: ClaudeResponseContext) {}
+  constructor(
+    private readonly context: ClaudeResponseContext,
+    private readonly now: () => number = Date.now,
+  ) {
+    this.lastEventAt = now();
+  }
 
   push(event: unknown): StreamEvent[] {
     if (!isRecord(event) || this.finished) return [];
@@ -354,7 +368,23 @@ export class ClaudeResponseStream {
       default:
         break;
     }
+    this.keepAlive(out.length > 0, emit);
     return out;
+  }
+
+  /**
+   * Repeats `response.in_progress` when upstream events (an empty thinking delta, a ping) have
+   * given the client nothing for a while. It has to be an event: a client that parses the
+   * stream, such as Codex, does not see an SSE comment and lets its idle timer run on.
+   */
+  private keepAlive(sent: boolean, emit: (event: UnnumberedEvent) => void): void {
+    const now = this.now();
+    if (!sent) {
+      if (!this.started || now - this.lastEventAt < KEEP_ALIVE_INTERVAL_MS) return;
+      const response = this.response("in_progress");
+      emit({ type: "response.in_progress", response: response as Responses.Response });
+    }
+    this.lastEventAt = now;
   }
 
   /** The upstream closed: a stream that never reached its end is reported as failed. */

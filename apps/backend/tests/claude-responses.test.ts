@@ -11,6 +11,7 @@ import {
 } from "../utils/agent/claudeResponsesRequest";
 import {
   ClaudeResponseStream,
+  KEEP_ALIVE_INTERVAL_MS,
   claudeMessageToResponse,
   toResponsesUsage,
   type ClaudeResponseContext,
@@ -501,6 +502,41 @@ describe("Claude's stream as a Responses stream", () => {
       arguments: "",
       status: "in_progress",
     });
+  });
+
+  test("a client hears that the reply goes on while Claude thinks without a summary", () => {
+    let now = 0;
+    const writer = new ClaudeResponseStream(contextOf(), () => now);
+    // As Claude Opus 5.6 and Claude Sonnet 5.6 think: an empty delta a second, the summary last.
+    const [start, ping, open, ...rest] = streamOf(REPLY);
+    const out = [start, ping, open].flatMap((event) => writer.push(event));
+    const opened = out.length;
+    const seconds = (3 * KEEP_ALIVE_INTERVAL_MS) / 1000;
+    for (let second = 1; second <= seconds; second += 1) {
+      now = second * 1000;
+      out.push(
+        ...writer.push({
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "thinking_delta", thinking: "" },
+        }),
+      );
+    }
+    assert.deepEqual(
+      out.slice(opened).map((event) => event.type),
+      ["response.in_progress", "response.in_progress", "response.in_progress"],
+    );
+
+    // The reply itself is the one a stream without the wait gives.
+    out.push(...rest.flatMap((event) => writer.push(event)), ...writer.end());
+    const last = out[out.length - 1]!;
+    assert.deepEqual(last.type === "response.completed" && { ...last.response }, {
+      ...claudeMessageToResponse(REPLY, contextOf()),
+    });
+    assert.deepEqual(
+      out.map((event) => event.sequence_number),
+      out.map((_, index) => index),
+    );
   });
 
   test("an upstream error, or a stream that just stops, fails the response without its words", () => {
