@@ -43,7 +43,8 @@ jobs:
           - name: Windows
             os: windows-latest
           - name: macOS
-            os: macos-latest
+            # Not macos-latest: its machines can be out of capacity for longer than a job waits.
+            os: macos-15
           - name: Linux
             os: ubuntu-24.04
 
